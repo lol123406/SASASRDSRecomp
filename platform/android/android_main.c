@@ -104,6 +104,7 @@ static void surface_create(ANativeWindow *win)
         if (scale > 8) scale = 8;
         SasrGlConfig cfg = { 1, scale, ext && strstr(ext, "GL_OES_depth24") != NULL };
         g_sasr_glr_probe = prop_int("debug.sasr.probe", 0);
+        g_sasr_glr_exp = prop_int("debug.sasr.exp", 0);
         s_hash_every = prop_int("debug.sasr.hash", 0);
         s_state_dump_at = prop_int("debug.sasr.statedump", -1);
         g_sasr_div_log = prop_int("debug.sasr.divlog", 0);
@@ -189,7 +190,7 @@ static void game_vblank(void *user)
     s_wait_ms += t_last - t0;
     if (sasr_inscript_count()) apply_script();
     if (frame % 600 == 0) {
-        SLOG_I("frame %ld: emulation %.2f ms, handoff+pacing %.2f ms (GL issue %.2f ms, swap %.2f ms) per frame; keys btn %03X axis %03X",
+        SLOG_I("frame %ld: emulation %.2f ms, handoff+pacing %.2f ms (GL issue while stopped %.2f ms, present+swap %.2f ms) per frame; keys btn %03X axis %03X",
                s_frames, s_emu_ms / 600.0, s_wait_ms / 600.0, s_gl_ms / 600.0, s_swap_ms / 600.0, s_btn_keys, s_axis_keys);
         s_emu_ms = s_wait_ms = s_gl_ms = s_swap_ms = 0;
     }
@@ -368,7 +369,9 @@ static void render_if_pending(void)
     }
     pthread_mutex_unlock(&s_mx);
     if (pending) {
+        /* The game runs again: the window blit and swap (which wait for display buffers) overlap it. */
         double t1 = now_ms();
+        sasr_glr_present(s_win_w, s_win_h);
         eglSwapBuffers(s_dpy, s_surf);
         s_gl_ms += t1 - t0;
         s_swap_ms += now_ms() - t1;

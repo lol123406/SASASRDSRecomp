@@ -1,7 +1,7 @@
 /* Software reference rasterizer for the 3D polygon list (sasr/gx.h), at the DS's 256x192.
  *
  * Purpose: ground truth for the GPU renderer, headless frame dumps, and the 3D source for display
- * capture until capture is handled on the GPU. It is a scanline rasterizer like the hardware:
+ * captures the GPU cannot take (blended / partial captures). It is a scanline rasterizer like the hardware:
  * convex polygons, perspective-correct attributes, z or w buffering, the hardware's colour
  * combiners and translucency rules. Not yet: fog, edge marking, anti-aliasing, shadow polygons,
  * rear-plane bitmap. */

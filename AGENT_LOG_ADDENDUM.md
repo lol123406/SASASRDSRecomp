@@ -39,3 +39,15 @@
 4. GX command-stream decoder, then the GLES2/Vulkan renderer (`platform/android/`).
 5. (optional, high value) DS↔.so function matching via the 267 shared strings → name the game-layer functions (plan in `docs/ANDROID_APK_NOTES.md`). Also import `extract/apk/lib/armeabi/libssasrsa.so` into Ghidra as a named reference.
 6. Still open: bottom-screen content in race; the 3D renderer's dispatch tables (Sumo .stdl vs NNS G3D).
+
+
+## Archived 2026-12-17 (2nd session): device timings before native dual-screen 3D / ds2d fast paths / Tegra sync fixes
+### Device performance (2026-12-17, ms per frame; emulation = game thread incl. software 2D/3D, GL = glue-thread issue)
+| Device | Logos | Movie | Menus (dual-screen 3D) | Tutorial race |
+|---|---|---|---|---|
+| Thor (Adreno 740, 1080p, 3D 1280x960) | 2.5 + 0.9 | 2.8 + 0.4 | 2.6 + 2.2 | 3.7 + 0.75 |
+| Odin 3 (Adreno 830) | 2.4 | 2.4-2.8 | – | – |
+| RG Slide (Mali-G57) | 5.3 | 5.5 | – | – |
+| **Shield (Tegra 4, 720p, 3D 768x576; wide race 1024x576)** | 16 + 3.5 (after the layout rewrite) | 13 + 0.6 | **26 + 10** | **17 + 2.3 (≈52 fps)**; earlier 16.1 later in the race; -fno-strict-aliasing cost not measured separately |
+Shield: the race needs ~20% more; menus/logos need the most work (software 3D + capture path for dual-screen 3D, and heavy GL issue: per-frame texture re-decode suspected). Fixes in order: overlap GL with emulation, dual-screen 3D → GPU (item 3), emitter flag liveness (item 7).
+

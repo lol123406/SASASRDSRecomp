@@ -123,6 +123,7 @@ int sasr_win_frame(int throttle)
     while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); }
     if (s_closed) return 0;
     sasr_glr_frame(s_w > 0 ? s_w : 1, s_h > 0 ? s_h : 1);
+    sasr_glr_present(s_w > 0 ? s_w : 1, s_h > 0 ? s_h : 1);
     SwapBuffers(s_hdc);
     if (throttle && !s_fast) {
         /* DS frame rate: 33513982 Hz / (2130 * 263) = 59.8261 Hz. */

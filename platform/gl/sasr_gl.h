@@ -88,6 +88,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, glBufferData, (GLenum, GLsizeiptr, const void *, GLenum)) \
     X(GLenum, glCheckFramebufferStatus, (GLenum)) \
     X(void, glClear, (GLbitfield)) \
+    X(void, glFinish, (void)) \
     X(void, glClearColor, (GLclampf, GLclampf, GLclampf, GLclampf)) \
     X(void, glColorMask, (GLboolean, GLboolean, GLboolean, GLboolean)) \
     X(void, glCompileShader, (GLuint)) \

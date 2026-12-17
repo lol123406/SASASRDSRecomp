@@ -28,6 +28,12 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 #include "sasr/runtime.h"
 #include "sasr/gx.h"
 #include "sasr/video.h"
@@ -90,26 +96,38 @@ static const char *k_fs_2d =
     "  vec4 f = texture2D(u_front, v_uv);\n"
     "  gl_FragColor = vec4(f.rgb, u_cfg.w > 0.5 ? f.a : 1.0);\n"
     "}\n";
-/* Split composite over a rectangle (v_uv 0..1, top-down). u_k: x = width of a 4:3 layer as a
- * fraction of the rectangle, y = used u extent of the GPU layer's texture, z = master brightness
- * mode (1 up, 2 down), w = its factor. u_m.x = GPU layer alpha rule (SASR_VALPHA_*). back, the GPU
- * layer and fx stretch over the rectangle; the front layers keep the 4:3 pixel aspect, anchored to
- * the left edge, the centre and the right edge. */
+/* Split composite over a rectangle (a_uv 0..1, top-down). u_geo (vertex): x = width of a 4:3 layer as
+ * a fraction of the rectangle, y = used u extent of the GPU layer's texture. u_k (fragment): z =
+ * master brightness mode (1 up, 2 down), w = its factor. u_m.x = GPU layer alpha rule
+ * (SASR_VALPHA_*). back, the GPU layer and fx stretch over the rectangle; the front layers keep the
+ * 4:3 pixel aspect, anchored to the left edge, the centre and the right edge. Every texture
+ * coordinate is affine in a_uv, so all of them come from the vertex shader: no dependent texture
+ * reads (slow on Tegra-class GPUs). */
+static const char *k_vs_split =
+    "attribute vec2 a_pos; attribute vec2 a_uv; uniform HP vec4 u_geo;\n"
+    "varying HP vec2 v_uv; varying HP vec2 v_u3; varying HP vec2 v_fl; varying HP vec2 v_fc; varying HP vec2 v_fr;\n"
+    "void main() {\n"
+    "  gl_Position = vec4(a_pos, 0.0, 1.0); v_uv = a_uv;\n"
+    "  v_u3 = vec2(a_uv.x * u_geo.y, 1.0 - a_uv.y);\n"
+    "  v_fl = vec2(a_uv.x / u_geo.x, a_uv.y);\n"
+    "  v_fc = vec2((a_uv.x - 0.5) / u_geo.x + 0.5, a_uv.y);\n"
+    "  v_fr = vec2((a_uv.x - 1.0) / u_geo.x + 1.0, a_uv.y);\n"
+    "}\n";
 static const char *k_fs_split =
-    "varying HP vec2 v_uv;\n"
+    "varying HP vec2 v_uv; varying HP vec2 v_u3; varying HP vec2 v_fl; varying HP vec2 v_fc; varying HP vec2 v_fr;\n"
     "uniform sampler2D u_back; uniform sampler2D u_3d; uniform sampler2D u_fx;\n"
     "uniform sampler2D u_fl; uniform sampler2D u_fc; uniform sampler2D u_fr; uniform vec4 u_k; uniform vec4 u_m;\n"
     "void main() {\n"
-    "  HP vec2 uv = v_uv;\n"
-    "  vec3 c = texture2D(u_back, uv).rgb;\n"
-    "  vec4 t = texture2D(u_3d, vec2(uv.x * u_k.y, 1.0 - uv.y));\n"
+    "  vec3 c = texture2D(u_back, v_uv).rgb;\n"
+    "  vec4 t = texture2D(u_3d, v_u3);\n"
+    "  vec4 f = texture2D(u_fx, v_uv);\n"
+    "  vec4 l = texture2D(u_fl, v_fl);\n"
+    "  vec4 m = texture2D(u_fc, v_fc);\n"
+    "  vec4 r = texture2D(u_fr, v_fr);\n"
     "  if (u_m.x > 1.5) t.a = 1.0; else if (u_m.x > 0.5) t.a = step(0.004, t.a);\n"
     "  c = mix(c, t.rgb, t.a);\n"
-    "  vec4 f = texture2D(u_fx, uv); c = mix(c, f.rgb, f.a);\n"
-    "  HP float ul = uv.x / u_k.x, uc = (uv.x - 0.5) / u_k.x + 0.5, ur = (uv.x - 1.0) / u_k.x + 1.0;\n"
-    "  vec4 l = texture2D(u_fl, vec2(ul, uv.y)); l.a *= step(ul, 1.0);\n"
-    "  vec4 m = texture2D(u_fc, vec2(uc, uv.y)); m.a *= step(0.0, uc) * step(uc, 1.0);\n"
-    "  vec4 r = texture2D(u_fr, vec2(ur, uv.y)); r.a *= step(0.0, ur);\n"
+    "  c = mix(c, f.rgb, f.a);\n"
+    "  l.a *= step(v_fl.x, 1.0); m.a *= step(0.0, v_fc.x) * step(v_fc.x, 1.0); r.a *= step(0.0, v_fr.x);\n"
     "  c = mix(c, l.rgb, l.a); c = mix(c, m.rgb, m.a); c = mix(c, r.rgb, r.a);\n"
     "  if (u_k.z > 0.5 && u_k.z < 1.5) c = mix(c, vec3(1.0), u_k.w);\n"
     "  else if (u_k.z > 1.5) c = mix(c, vec3(0.0), u_k.w);\n"
@@ -154,19 +172,33 @@ static GLuint link(const char *vs, const char *fs, const char *const *attribs, i
 
 /* ------------------------------------------------------------------ state */
 static GLuint s_prog3d, s_prog2d, s_progsplit;
-static GLint u3_tex, u3_toon, u3_cfg, u2_front, u2_cfg, us_k, us_m;
-static GLuint s_vbo, s_quad_vbo;
+static GLint u3_tex, u3_toon, u3_cfg, u2_front, u2_cfg, us_k, us_m, us_geo;
+/* 3D vertices: a ring of buffers, so a frame never re-specifies a buffer the GPU may still read
+ * (drivers that do not rename, Tegra, stall on that). Quads use client-side arrays (64 bytes). */
+#define N_VBO 3
+static GLuint s_vbo[N_VBO];
+static int s_vbo_next;
 /* 3D targets: the live 3D of the frame being shown, plus the captures GPU-owned banks refer to. */
 #define N_T3D 4
-typedef struct { GLuint fbo, tex; int used_w; } Target3D;
+typedef struct { GLuint fbo, tex, depth; int used_w; } Target3D;
 static Target3D s_t3d[N_T3D];
 static int s_cur3d;                                 /* target with this frame's 3D */
 static int s_bank_t3d[4] = { -1, -1, -1, -1 };      /* VRAM bank A-D -> target holding its capture */
-static GLuint s_depth3d;
-static GLuint s_tex_toon, s_tex_frame[2], s_tex_clear, s_tex_black;
-static GLuint s_tex_back[2], s_tex_fx[2], s_tex_front[2][SASR_ANCHORS];    /* per engine split layers */
-static GLuint s_fbo_present, s_tex_present;
+static GLuint s_tex_toon, s_tex_clear, s_tex_black;
+/* Textures streamed from the 2D engines every frame, in rings: an upload never targets a texture
+ * that an in-flight frame may still sample (drivers stall or copy on that). */
+#define N_RING 3
+typedef struct { GLuint t[N_RING]; int cur; } Ring;
+static Ring s_ring_frame[2];                                         /* complete engine frames */
+static Ring s_ring_back[2], s_ring_fx[2], s_ring_front[2][SASR_ANCHORS];   /* per engine split layers */
+/* Present targets, in a ring: composing frame N must not wait for frame N-1's blit to the window,
+ * which is queued behind the display swap (that would tie the game thread to vsync). */
+#define N_PRES 3
+static GLuint s_pres_fbo[N_PRES], s_pres_tex[N_PRES];
+static int s_pres_cur;
 static int s_present_w, s_present_h;
+#define s_fbo_present (s_pres_fbo[s_pres_cur])
+#define s_tex_present (s_pres_tex[s_pres_cur])
 static int s_w3d, s_h3d;          /* allocation of every 3D target */
 static int s_layout = SASR_LAYOUT_DUAL;
 static u32 s_movie_seen;           /* g_sasr_movie_calls at the last frame */
@@ -178,11 +210,29 @@ static int width_3d(s32 xscale) { return (int)(((s64)256 * s_cfg.scale * (xscale
 /* Widening factor for an output aspect: (W/H) / (4/3). */
 static s32 wide_factor(int W, int H) { return (s32)(4096.0 * ((double)W / (double)H) / (4.0 / 3.0)); }
 int g_sasr_glr_probe;
+int g_sasr_glr_exp;     /* debug experiments: bit 0 = glFinish after each section (GPU time per section),
+                           bit 1 = skip the 3D draw calls, bit 2 = skip the split composite draws */
 SasrLayoutParams g_sasr_layout = { 0.42f, 0.015f, 0x3u, 1, 1, 1 };
 static u32 s_frame_counter, s_last_frame_no = ~0u;
 /* Work counters, logged every 600 frames: texture decodes / texels, 3D frames / polygons / draw
  * calls, 2D layer uploads. */
-static struct { u32 dec, texels, hashed, frames3d, polys, batches, up2d; } s_st;
+static struct { u32 dec, texels, hashed, frames3d, polys, batches, up2d; double ms[6]; } s_st;
+enum { T_UP2D, T_COMPOSE, T_PRESENT, T_BUILD3D, T_DRAW3D, T_TOTAL };   /* s_st.ms sections */
+
+static double now_ms(void)
+{
+#ifdef _WIN32
+    static LARGE_INTEGER f;
+    LARGE_INTEGER c;
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * 1000.0 / (double)f.QuadPart;
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
+#endif
+}
 static const SasrGxFrame *s_last_frame;
 static int s_rect[2][4];
 
@@ -291,6 +341,11 @@ static int cmp_translucent(const void *a, const void *b)
 
 static void upload_toon(void)
 {
+    static u16 last[32];
+    static int valid;
+    if (valid && !memcmp(last, &g_io[0x380], sizeof last)) return;     /* unchanged: no texture write */
+    memcpy(last, &g_io[0x380], sizeof last);
+    valid = 1;
     u32 px[32];
     for (int i = 0; i < 32; i++) {
         u32 c = IO16(0x380 + i * 2), r = c & 31u, g = (c >> 5) & 31u, b = (c >> 10) & 31u;
@@ -300,16 +355,17 @@ static void upload_toon(void)
     p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 32, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
 }
 
-/* (Re)allocate the 3D targets at w x 192*scale (wider than 256*scale for widescreen frames). They
- * share one depth buffer. Contents are lost, so bank aliases are dropped. */
+/* (Re)allocate the 3D targets at w x 192*scale (wider than 256*scale for widescreen frames). Each
+ * has its own depth buffer (sharing one between framebuffers serialises some drivers). Contents
+ * are lost, so bank aliases are dropped. */
 static int alloc_3d_targets(int w)
 {
     s_w3d = w; s_h3d = 192 * s_cfg.scale;
-    if (!s_depth3d) p_glGenRenderbuffers(1, &s_depth3d);
-    p_glBindRenderbuffer(GL_RENDERBUFFER, s_depth3d);
-    p_glRenderbufferStorage(GL_RENDERBUFFER, s_cfg.depth24 ? GL_DEPTH_COMPONENT24 : GL_DEPTH_COMPONENT16, s_w3d, s_h3d);
     for (int i = 0; i < N_T3D; i++) {
         Target3D *T = &s_t3d[i];
+        if (!T->depth) p_glGenRenderbuffers(1, &T->depth);
+        p_glBindRenderbuffer(GL_RENDERBUFFER, T->depth);
+        p_glRenderbufferStorage(GL_RENDERBUFFER, s_cfg.depth24 ? GL_DEPTH_COMPONENT24 : GL_DEPTH_COMPONENT16, s_w3d, s_h3d);
         if (!T->fbo) p_glGenFramebuffers(1, &T->fbo);
         p_glBindFramebuffer(GL_FRAMEBUFFER, T->fbo);
         if (T->tex) {
@@ -322,7 +378,7 @@ static int alloc_3d_targets(int w)
         T->used_w = 256 * s_cfg.scale;
         p_glBindFramebuffer(GL_FRAMEBUFFER, T->fbo);
         p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, T->tex, 0);
-        p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s_depth3d);
+        p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, T->depth);
         if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { SLOG_E("GL: 3D framebuffer incomplete"); return 0; }
         p_glClearColor(0, 0, 0, 0);
         p_glClear(GL_COLOR_BUFFER_BIT);
@@ -345,6 +401,7 @@ static int free_target(void)
 
 static void render_3d(const SasrGxFrame *F)
 {
+    double t_start = now_ms();
     u32 disp3d = IO16(0x060);
     int textures_on = disp3d & 1u;
     /* Draw order. */
@@ -399,6 +456,8 @@ static void render_3d(const SasrGxFrame *F)
             s_batch[nb++] = cur;
     }
 
+    double t_built = now_ms();
+    s_st.ms[T_BUILD3D] += t_built - t_start;
     int want_w = width_3d(F->xscale);
     if (want_w > s_w3d) alloc_3d_targets(want_w);
     s_cur3d = free_target();
@@ -411,12 +470,13 @@ static void render_3d(const SasrGxFrame *F)
                    (float)((cc >> 16) & 31u) / 31.0f);
     p_glDepthMask(GL_TRUE);
     p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    if (!nb) return;
+    if (!nb) { s_st.ms[T_DRAW3D] += now_ms() - t_built; return; }
 
     s_st.frames3d++; s_st.polys += F->npoly; s_st.batches += (u32)nb;
     upload_toon();
     p_glUseProgram(s_prog3d);
-    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo);
+    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo[s_vbo_next]);
+    s_vbo_next = (s_vbo_next + 1) % N_VBO;
     p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * sizeof(GlVtx)), s_vtx, GL_STREAM_DRAW);
     p_glEnableVertexAttribArray(0); p_glEnableVertexAttribArray(1); p_glEnableVertexAttribArray(2);
     p_glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GlVtx), (const void *)offsetof(GlVtx, x));
@@ -445,12 +505,14 @@ static void render_3d(const SasrGxFrame *F)
         if (B->trans && blending) p_glEnable(GL_BLEND); else p_glDisable(GL_BLEND);
         p_glDepthMask(B->zwrite ? GL_TRUE : GL_FALSE);
         p_glDepthFunc(B->zequal ? GL_LEQUAL : GL_LESS);
-        p_glDrawArrays(GL_TRIANGLES, (GLint)B->first, (GLsizei)B->count);
+        if (!(g_sasr_glr_exp & 2)) p_glDrawArrays(GL_TRIANGLES, (GLint)B->first, (GLsizei)B->count);
     }
     p_glDisable(GL_BLEND);
     p_glDisable(GL_DEPTH_TEST);
     p_glDepthMask(GL_TRUE);
     p_glDisableVertexAttribArray(0); p_glDisableVertexAttribArray(1); p_glDisableVertexAttribArray(2);
+    if (g_sasr_glr_exp & 1) p_glFinish();
+    s_st.ms[T_DRAW3D] += now_ms() - t_built;
 }
 
 /* ------------------------------------------------------------------ 2D + present */
@@ -458,20 +520,35 @@ static void draw_quad(float x0, float y0, float x1, float y1, float u0, float v0
 {
     /* NDC rectangle with texture coordinates; triangle strip order TL, BL, TR, BR. */
     float q[16] = { x0, y1, u0, v0, x0, y0, u0, v1, x1, y1, u1, v0, x1, y0, u1, v1 };
-    p_glBindBuffer(GL_ARRAY_BUFFER, s_quad_vbo);
-    p_glBufferData(GL_ARRAY_BUFFER, sizeof q, q, GL_STREAM_DRAW);
+    p_glBindBuffer(GL_ARRAY_BUFFER, 0);
     p_glEnableVertexAttribArray(0); p_glEnableVertexAttribArray(1);
-    p_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (const void *)0);
-    p_glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (const void *)8);
+    p_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, q);
+    p_glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, q + 2);
     p_glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     p_glDisableVertexAttribArray(0); p_glDisableVertexAttribArray(1);
 }
 
 static void upload_2d(GLuint tex, const u32 *px)
 {
+    double t0 = now_ms();
     s_st.up2d++;
     p_glBindTexture(GL_TEXTURE_2D, tex);
     p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, SASR_SCREEN_W, SASR_SCREEN_H, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (g_sasr_glr_exp & 1) p_glFinish();
+    s_st.ms[T_UP2D] += now_ms() - t0;
+}
+
+static GLuint ring_upload(Ring *r, const u32 *px)
+{
+    r->cur = (r->cur + 1) % N_RING;
+    upload_2d(r->t[r->cur], px);
+    return r->t[r->cur];
+}
+
+static void ring_init(Ring *r)
+{
+    for (int i = 0; i < N_RING; i++) r->t[i] = new_texture(SASR_SCREEN_W, SASR_SCREEN_H, GL_NEAREST, NULL);
+    r->cur = 0;
 }
 
 /* Window-pixel rectangle (top-left origin) -> NDC of the w x h target. */
@@ -531,9 +608,10 @@ static void draw_split(int e, const SasrSplitFrame *sp, const int r[4], int W, i
 {
     float x0, y0, x1, y1;
     rect_ndc(r, W, H, &x0, &y0, &x1, &y1);
-    if (sp->used & 16u) upload_2d(s_tex_back[e], sp->back);
-    if (sp->used & 8u) upload_2d(s_tex_fx[e], sp->fx);
-    for (int a = 0; a < SASR_ANCHORS; a++) if (sp->used & (1u << a)) upload_2d(s_tex_front[e][a], sp->front[a]);
+    GLuint tback = (sp->used & 16u) ? ring_upload(&s_ring_back[e], sp->back) : s_tex_black;
+    GLuint tfx = (sp->used & 8u) ? ring_upload(&s_ring_fx[e], sp->fx) : s_tex_clear;
+    GLuint tfront[SASR_ANCHORS];
+    for (int a = 0; a < SASR_ANCHORS; a++) tfront[a] = (sp->used & (1u << a)) ? ring_upload(&s_ring_front[e][a], sp->front[a]) : s_tex_clear;
     /* The GPU layer: live 3D, or the capture a GPU-owned bank refers to. */
     const Target3D *T = sp->vsrc == SASR_VSRC_3D ? &s_t3d[s_cur3d]
                       : (sp->vsrc >= 0 && sp->vsrc < 4 && s_bank_t3d[sp->vsrc] >= 0) ? &s_t3d[s_bank_t3d[sp->vsrc]] : NULL;
@@ -541,17 +619,17 @@ static void draw_split(int e, const SasrSplitFrame *sp, const int r[4], int W, i
     p_glUseProgram(s_progsplit);
     for (int a = 0; a < SASR_ANCHORS; a++) {
         p_glActiveTexture(GL_TEXTURE0 + (GLenum)unit_of[a]);
-        p_glBindTexture(GL_TEXTURE_2D, (sp->used & (1u << a)) ? s_tex_front[e][a] : s_tex_clear);
+        p_glBindTexture(GL_TEXTURE_2D, tfront[a]);
     }
-    p_glActiveTexture(GL_TEXTURE2); p_glBindTexture(GL_TEXTURE_2D, (sp->used & 8u) ? s_tex_fx[e] : s_tex_clear);
+    p_glActiveTexture(GL_TEXTURE2); p_glBindTexture(GL_TEXTURE_2D, tfx);
     p_glActiveTexture(GL_TEXTURE1); p_glBindTexture(GL_TEXTURE_2D, T ? T->tex : s_tex_clear);
-    p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, (sp->used & 16u) ? s_tex_back[e] : s_tex_black);
+    p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, tback);
     u32 bm = sp->bright >> 14, f = sp->bright & 31u;
     float k43 = (float)r[3] * 4.0f / 3.0f / (float)r[2];
-    p_glUniform4f(us_k, k43 > 1.0f ? 1.0f : k43, T ? (float)T->used_w / (float)s_w3d : 1.0f, (float)(bm == 1 || bm == 2 ? bm : 0),
-                  (float)(f > 16 ? 16 : f) / 16.0f);
+    p_glUniform4f(us_geo, k43 > 1.0f ? 1.0f : k43, T ? (float)T->used_w / (float)s_w3d : 1.0f, 0.0f, 0.0f);
+    p_glUniform4f(us_k, 0.0f, 0.0f, (float)(bm == 1 || bm == 2 ? bm : 0), (float)(f > 16 ? 16 : f) / 16.0f);
     p_glUniform4f(us_m, (float)sp->valpha, 0.0f, 0.0f, 0.0f);
-    draw_quad(x0, y0, x1, y1, 0.0f, 0.0f, 1.0f, 1.0f);
+    if (!(g_sasr_glr_exp & 4)) draw_quad(x0, y0, x1, y1, 0.0f, 0.0f, 1.0f, 1.0f);
     if (g_sasr_glr_probe && s_frame_counter % 600 == 0 && T) {
         /* Diagnostics: composite centre, GPU layer centre, uniforms, GL error. */
         u8 px[4] = { 0 }, p3[4] = { 0 };
@@ -569,9 +647,9 @@ static void draw_frame(int e, const int r[4], int W, int H, int overlay, float v
 {
     float x0, y0, x1, y1;
     rect_ndc(r, W, H, &x0, &y0, &x1, &y1);
-    upload_2d(s_tex_frame[e], sasr_video_frame(e));
+    GLuint tex = ring_upload(&s_ring_frame[e], sasr_video_frame(e));
     p_glUseProgram(s_prog2d);
-    p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, s_tex_frame[e]);
+    p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, tex);
     p_glUniform4f(u2_cfg, 0.0f, 0.0f, 0.0f, overlay ? 1.0f : 0.0f);
     if (overlay) p_glEnable(GL_BLEND);
     draw_quad(x0, y0, x1, y1, 0.0f, v0, 1.0f, v1);
@@ -581,12 +659,19 @@ static void draw_frame(int e, const int r[4], int W, int H, int overlay, float v
 static void compose(int W, int H)
 {
     if (W != s_present_w || H != s_present_h) {
-        if (s_tex_present) p_glDeleteTextures(1, &s_tex_present);
-        s_tex_present = new_texture(W, H, GL_NEAREST, NULL);
-        p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);
-        p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_tex_present, 0);
+        for (int i = 0; i < N_PRES; i++) {
+            p_glBindFramebuffer(GL_FRAMEBUFFER, s_pres_fbo[i]);
+            if (s_pres_tex[i]) {
+                p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+                p_glDeleteTextures(1, &s_pres_tex[i]);
+            }
+            s_pres_tex[i] = new_texture(W, H, GL_NEAREST, NULL);
+            p_glBindFramebuffer(GL_FRAMEBUFFER, s_pres_fbo[i]);
+            p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_pres_tex[i], 0);
+        }
         s_present_w = W; s_present_h = H;
     }
+    s_pres_cur = (s_pres_cur + 1) % N_PRES;
     /* A 3D capture taken on the GPU during the frame: the bank now holds this frame's 3D target. */
     int cap = sasr_video_gpu_capture();
     if (cap >= 0 && cap < 4) s_bank_t3d[cap] = s_cur3d;
@@ -617,17 +702,17 @@ void sasr_glr_frame(int out_w, int out_h)
     if (s_frame_counter % 600 == 0) {
         SLOG_I("GL work per frame: %.1f texture decodes (%.0f texels), %.1f unchanged, %.2f 3D frames, %.0f polys, %.1f draws, %.1f 2D uploads",
                s_st.dec / 600.0, s_st.texels / 600.0, s_st.hashed / 600.0, s_st.frames3d / 600.0, s_st.polys / 600.0, s_st.batches / 600.0, s_st.up2d / 600.0);
+        SLOG_I("GL ms per frame: guest-facing %.2f = compose %.2f (2D uploads %.2f) + 3D build %.2f + 3D draw %.2f; present %.2f",
+               s_st.ms[T_TOTAL] / 600.0, s_st.ms[T_COMPOSE] / 600.0, s_st.ms[T_UP2D] / 600.0, s_st.ms[T_BUILD3D] / 600.0,
+               s_st.ms[T_DRAW3D] / 600.0, s_st.ms[T_PRESENT] / 600.0);
         memset(&s_st, 0, sizeof s_st);
     }
+    double t0 = now_ms();
+    if (g_sasr_glr_exp & 1) { p_glFinish(); t0 = now_ms(); }
     compose(out_w, out_h);
-    /* Show the present target on the window. */
-    p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    p_glViewport(0, 0, out_w, out_h);
-    p_glUseProgram(s_prog2d);
-    p_glActiveTexture(GL_TEXTURE0);
-    p_glBindTexture(GL_TEXTURE_2D, s_tex_present);
-    p_glUniform4f(u2_cfg, 0.0f, 0.0f, 0.0f, 0.0f);
-    draw_quad(-1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f);
+    if (g_sasr_glr_exp & 1) p_glFinish();
+    double t1 = now_ms();
+    s_st.ms[T_COMPOSE] += t1 - t0;
     /* Then the 3D for the next frame, from the list swapped in at this VBlank. */
     const SasrGxFrame *F = sasr_gx_render_frame();
     if (F != s_last_frame || F->frame_no != s_last_frame_no) {
@@ -635,6 +720,22 @@ void sasr_glr_frame(int out_w, int out_h)
         s_last_frame_no = F->frame_no;
         render_3d(F);
     }
+    s_st.ms[T_TOTAL] += now_ms() - t0;
+}
+
+void sasr_glr_present(int out_w, int out_h)
+{
+    /* The first draw into the window framebuffer is where drivers wait for a free window buffer
+     * (display backpressure), so it comes after the guest-facing work. */
+    double t0 = now_ms();
+    p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    p_glViewport(0, 0, out_w, out_h);
+    p_glUseProgram(s_prog2d);
+    p_glActiveTexture(GL_TEXTURE0);
+    p_glBindTexture(GL_TEXTURE_2D, s_tex_present);
+    p_glUniform4f(u2_cfg, 0.0f, 0.0f, 0.0f, 0.0f);
+    draw_quad(-1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f);
+    s_st.ms[T_PRESENT] += now_ms() - t0;
 }
 
 void sasr_glr_read(u32 *rgba, int w, int h)
@@ -666,7 +767,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     static const char *const a2[] = { "a_pos", "a_uv" };
     s_prog3d = link(k_vs_3d, k_fs_3d, a3, 3);
     s_prog2d = link(k_vs_2d, k_fs_2d, a2, 2);
-    s_progsplit = link(k_vs_2d, k_fs_split, a2, 2);
+    s_progsplit = link(k_vs_split, k_fs_split, a2, 2);
     u3_tex = p_glGetUniformLocation(s_prog3d, "u_tex");
     u3_toon = p_glGetUniformLocation(s_prog3d, "u_toon");
     u3_cfg = p_glGetUniformLocation(s_prog3d, "u_cfg");
@@ -674,25 +775,25 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     u2_cfg = p_glGetUniformLocation(s_prog2d, "u_cfg");
     us_k = p_glGetUniformLocation(s_progsplit, "u_k");
     us_m = p_glGetUniformLocation(s_progsplit, "u_m");
+    us_geo = p_glGetUniformLocation(s_progsplit, "u_geo");
     p_glUseProgram(s_prog2d);
     p_glUniform1i(u2_front, 0);
     p_glUseProgram(s_progsplit);
     static const char *const samplers[6] = { "u_back", "u_3d", "u_fx", "u_fl", "u_fc", "u_fr" };
     for (int i = 0; i < 6; i++) p_glUniform1i(p_glGetUniformLocation(s_progsplit, samplers[i]), i);
-    p_glGenBuffers(1, &s_vbo);
-    p_glGenBuffers(1, &s_quad_vbo);
+    p_glGenBuffers(N_VBO, s_vbo);
 
     /* 3D target: wide enough for 16:9 from the start (reallocated if a wider frame comes). */
     if (!alloc_3d_targets(width_3d(wide_factor(16, 9)))) return 0;
     s_cur3d = 0;
-    p_glGenFramebuffers(1, &s_fbo_present);
+    p_glGenFramebuffers(N_PRES, s_pres_fbo);
 
     s_tex_toon = new_texture(32, 1, GL_NEAREST, NULL);
-    for (int i = 0; i < 2; i++) s_tex_frame[i] = new_texture(SASR_SCREEN_W, SASR_SCREEN_H, GL_NEAREST, NULL);
+    for (int i = 0; i < 2; i++) ring_init(&s_ring_frame[i]);
     for (int e = 0; e < 2; e++) {
-        for (int a = 0; a < SASR_ANCHORS; a++) s_tex_front[e][a] = new_texture(SASR_SCREEN_W, SASR_SCREEN_H, GL_NEAREST, NULL);
-        s_tex_back[e] = new_texture(SASR_SCREEN_W, SASR_SCREEN_H, GL_NEAREST, NULL);
-        s_tex_fx[e] = new_texture(SASR_SCREEN_W, SASR_SCREEN_H, GL_NEAREST, NULL);
+        for (int a = 0; a < SASR_ANCHORS; a++) ring_init(&s_ring_front[e][a]);
+        ring_init(&s_ring_back[e]);
+        ring_init(&s_ring_fx[e]);
     }
     static const u32 clear_px = 0, black_px = 0xFF000000u;
     s_tex_clear = new_texture(1, 1, GL_NEAREST, &clear_px);

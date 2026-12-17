@@ -13,10 +13,13 @@ typedef struct {
 } SasrGlConfig;
 
 int sasr_glr_init(const SasrGlConfig *cfg);
-/* Once per emulated frame, at VBlank: composite the frame just scanned out (2D + the 3D rendered
- * from the previous list) into the present target of out_w x out_h, draw it to framebuffer 0,
- * then render the newly swapped 3D list for the next frame. */
+/* Once per emulated frame, at VBlank, while the game is stopped (reads guest state): composite the
+ * frame just scanned out (2D + the 3D rendered from the previous list) into the present target of
+ * out_w x out_h, then render the newly swapped 3D list for the next frame. */
 void sasr_glr_frame(int out_w, int out_h);
+/* Then, with the game running again: draw the present target to framebuffer 0 (the platform swaps
+ * afterwards). Touches no guest state. */
+void sasr_glr_present(int out_w, int out_h);
 /* Read the last composited frame (bottom-up rows flipped to top-down), RGBA8. */
 void sasr_glr_read(u32 *rgba, int w, int h);
 /* Screen rectangles of the last layout, in window pixels, top-left origin: [0] top, [1] bottom
@@ -39,6 +42,7 @@ typedef struct {
 } SasrLayoutParams;
 extern SasrLayoutParams g_sasr_layout;      /* defaults set here; platforms and mods may change */
 int sasr_glr_layout(void);
+extern int g_sasr_glr_exp;                  /* debug experiments (see gl_renderer.c) */
 extern int g_sasr_glr_probe;                /* debug: log composite/3D pixel probes every 600 frames */                  /* layout of the last composited frame */
 
 #endif

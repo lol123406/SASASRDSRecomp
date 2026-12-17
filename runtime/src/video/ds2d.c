@@ -97,13 +97,13 @@ static inline u32 c18_to_c15(u32 c)
 
 static inline u32 vram8(u32 a)
 {
-    const u8 *p = sasr_vram_ptr(a);
+    const u8 *p = sasr_vram_ptr_fast(a);
     return p ? *p : 0;
 }
 
 static inline u32 vram16(u32 a)
 {
-    const u8 *p = sasr_vram_ptr(a & ~1u);
+    const u8 *p = sasr_vram_ptr_fast(a & ~1u);
     return p ? (u32)(p[0] | (p[1] << 8)) : 0;
 }
 
@@ -165,26 +165,32 @@ static void render_text(Engine *E, int n, int y, u32 *out)
     int c256 = (cnt & 0x80u) != 0;
     int ext = c256 && (dispcnt & (1u << 30));
     int slot = (n < 2 && (cnt & 0x2000u)) ? n + 2 : n;
+    const u8 *extpal = ext ? sasr_vram_bgext_ptr(E->e, slot) : NULL;
     u32 rowbase = E->bg_vram + scrbase + (yy >> 8) * (w >> 8) * 0x800u + ((yy & 255u) >> 3) * 64u;
     for (int x = 0; x < 256;) {
         u32 xx = ((u32)x + hofs) & (w - 1u);
         u32 me = vram16(rowbase + (xx >> 8) * 0x800u + ((xx & 255u) >> 3) * 2u);
         u32 tile = me & 1023u, py = (me & 0x800u) ? 7u - (yy & 7u) : (yy & 7u);
-        /* Draw the rest of this tile row. */
-        for (u32 px0 = xx & 7u; px0 < 8u && x < 256; px0++, x++) {
-            u32 px = (me & 0x400u) ? 7u - px0 : px0;
-            u32 idx, col;
-            if (c256) {
-                idx = vram8(E->bg_vram + charbase + tile * 64u + py * 8u + px);
+        u32 flip = (me & 0x400u) ? 7u : 0u;
+        /* One tile row is 4 or 8 aligned bytes, so it never crosses a 16 KB page: one lookup. */
+        const u8 *row = sasr_vram_ptr_fast(E->bg_vram + charbase + (c256 ? tile * 64u + py * 8u : tile * 32u + py * 4u));
+        u32 px0 = xx & 7u;
+        if (!row) { for (; px0 < 8u && x < 256; px0++, x++) out[x] = 0; continue; }
+        if (c256) {
+            const u8 *ep = extpal ? extpal + (me >> 12) * 512u : NULL;
+            for (; px0 < 8u && x < 256; px0++, x++) {
+                u32 idx = row[px0 ^ flip];
                 if (!idx) { out[x] = 0; continue; }
-                col = ext ? ext_color(E, slot, me >> 12, idx) : E->bgpal[idx];
-            } else {
-                u32 b = vram8(E->bg_vram + charbase + tile * 32u + py * 4u + (px >> 1));
-                idx = (px & 1u) ? b >> 4 : b & 15u;
-                if (!idx) { out[x] = 0; continue; }
-                col = E->bgpal[(me >> 12) * 16u + idx];
+                u32 col = ext ? (ep ? rd16le(ep + idx * 2u) : 0u) : E->bgpal[idx];
+                out[x] = c15_to_c18(col) | OPAQUE;
             }
-            out[x] = c15_to_c18(col) | OPAQUE;
+        } else {
+            const u16 *pal = E->bgpal + (me >> 12) * 16u;
+            for (; px0 < 8u && x < 256; px0++, x++) {
+                u32 px = px0 ^ flip;
+                u32 idx = (row[px >> 1] >> ((px & 1u) * 4u)) & 15u;
+                out[x] = idx ? (c15_to_c18(pal[idx]) | OPAQUE) : 0u;
+            }
         }
     }
 }
@@ -464,26 +470,40 @@ static void compose_line(Engine *E, int y, int vl)
     u32 *fr = E->front[SASR_ANCHOR_RIGHT] + y * 256, *fxl = E->fx + y * 256, *back = E->back + y * 256;
     int anchored = g_sasr_video_layout[E->e].anchor_objs;
     if (split) { E->split_lines++; E->bright_reg = IO16(io + 0x6C); E->used |= 16u; }
-    for (int x = 0; x < 256; x++) {
-        u32 mask = 0x3F;
-        if (wins) {
-            mask = IO16(io + 0x4A) & 0x3Fu;
-            if ((wins & 4) && E->objwin[x]) mask = (IO16(io + 0x4A) >> 8) & 0x3Fu;
-            if ((wins & 2) && in_window(IO16(io + 0x42), IO16(io + 0x46), x, y)) mask = (IO16(io + 0x48) >> 8) & 0x3Fu;
-            if ((wins & 1) && in_window(IO16(io + 0x40), IO16(io + 0x44), x, y)) mask = IO16(io + 0x48) & 0x3Fu;
+    /* Window masks for the whole line (precedence: WIN0 > WIN1 > OBJ window > outside). */
+    u8 winmask[256];
+    if (wins) {
+        u32 winin = IO16(io + 0x48), winout = IO16(io + 0x4A);
+        for (int x = 0; x < 256; x++) winmask[x] = (u8)(((wins & 4) && E->objwin[x]) ? (winout >> 8) & 0x3Fu : winout & 0x3Fu);
+        for (int w = 1; w >= 0; w--) {
+            if (!((wins >> w) & 1u)) continue;
+            u32 h = IO16(io + 0x40 + 2 * w), v = IO16(io + 0x44 + 2 * w);
+            u8 m = (u8)((winin >> (8 * w)) & 0x3Fu);
+            if (!in_window(0x00FFu, v, 0, y)) continue;      /* line outside the window's rows */
+            for (int x = 0; x < 256; x++) if (in_window(h, 0x00FFu, x, 0)) winmask[x] = m;
         }
+    }
+    /* Enabled BGs in drawing order (priority, then BG number); OBJs go in front of BGs of equal
+     * priority. Per pixel only these few candidates are visited. */
+    int order[4], nord = 0;
+    for (int p = 0; p < 4; p++)
+        for (int n = 0; n < 4; n++) if (bgprio[n] == p && (enabled & (1u << n))) order[nord++] = n;
+    int obj_on = (enabled & 0x10u) != 0;
+    for (int x = 0; x < 256; x++) {
+        u32 mask = wins ? winmask[x] : 0x3Fu;
         /* The top three layers, front to back (5 = backdrop). */
         int id[3] = { 5, 5, 5 };
         u32 col[3] = { backdrop, backdrop, backdrop };
         int found = 0;
-        for (int p = 0; p < 4 && found < 3; p++) {
-            if ((enabled & 0x10u) && (mask & 0x10u) && (E->obj[x] & OPAQUE) && E->objprio[x] == p) {
+        int op = (obj_on && (mask & 0x10u) && (E->obj[x] & OPAQUE)) ? E->objprio[x] : 4;
+        for (int i = 0; found < 3 && (i < nord || op < 4);) {
+            if (op < 4 && (i >= nord || op <= bgprio[order[i]])) {
                 id[found] = 4; col[found] = E->obj[x]; found++;
+                op = 4;
+                continue;
             }
-            for (int n = 0; n < 4 && found < 3; n++) {
-                if (bgprio[n] != p || !(enabled & (1u << n)) || !(mask & (1u << n)) || !(E->bg[n][x] & OPAQUE)) continue;
-                id[found] = n; col[found] = E->bg[n][x]; found++;
-            }
+            int n = order[i++];
+            if ((mask & (1u << n)) && (E->bg[n][x] & OPAQUE)) { id[found] = n; col[found] = E->bg[n][x]; found++; }
         }
         int top = id[0], second = id[1];
         u32 ctop = col[0], csec = col[1];
@@ -713,7 +733,8 @@ void sasr_video_line(int y)
         int vl = -1;
         for (int n = 0; n < 4; n++) {
             int type = k_bg_types[bgmode][n];
-            if (!(dispcnt & (0x100u << n)) || type == BG_NONE) { memset(E->bg[n], 0, sizeof E->bg[n]); continue; }
+            /* Disabled, or left out by the layout (hidden layers never reach composition). */
+            if (!(dispcnt & (0x100u << n)) || type == BG_NONE || ((g_sasr_video_layout[e].hide >> n) & 1u)) { memset(E->bg[n], 0, sizeof E->bg[n]); continue; }
             if (n == 0 && e == 0 && (dispcnt & 8u)) {
                 if (a_live) {
                     vl = 0;

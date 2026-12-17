@@ -14,7 +14,7 @@ static const u32 k_bank_size[9] = { 0x20000, 0x20000, 0x20000, 0x20000, 0x10000,
 static const u32 k_bank_lcdc[9] = { 0x06800000, 0x06820000, 0x06840000, 0x06860000, 0x06880000,
                                     0x06890000, 0x06894000, 0x06898000, 0x068A0000 };
 /* 16 KB pages over 0x06000000-0x06FFFFFF -> offset into g_vram + 1 (0 = unmapped). */
-static u32 s_page[1024];
+u32 g_sasr_vram_page[1024];       /* see sasr/video.h */
 
 static void map_pages(u32 base, int bank, u32 area_lo, u32 area_size, u32 mirror_span)
 {
@@ -24,7 +24,7 @@ static void map_pages(u32 base, int bank, u32 area_lo, u32 area_size, u32 mirror
         u32 rel = (a - area_lo) % area_size;
         for (u32 m = rel; m < mirror_span; m += area_size) {
             u32 page = ((area_lo + m) >> 14) & 1023u;
-            if (!s_page[page]) s_page[page] = k_bank_off[bank] + off + 1u;
+            if (!g_sasr_vram_page[page]) g_sasr_vram_page[page] = k_bank_off[bank] + off + 1u;
         }
     }
 }
@@ -116,7 +116,7 @@ u32 sasr_vram_texpal_gen(u32 off, u32 len)
 
 void sasr_vram_remap(void)
 {
-    memset(s_page, 0, sizeof s_page);
+    memset(g_sasr_vram_page, 0, sizeof g_sasr_vram_page);
     memset(s_tex_page, 0, sizeof s_tex_page);
     memset(s_texpal_page, 0, sizeof s_texpal_page);
     memset(s_bgext, 0, sizeof s_bgext);
@@ -159,7 +159,7 @@ void sasr_vram_remap(void)
 
 u8 *sasr_vram_ptr(u32 addr)
 {
-    u32 p = s_page[(addr >> 14) & 1023u];
+    u32 p = g_sasr_vram_page[(addr >> 14) & 1023u];
     return p ? g_vram + (p - 1u) + (addr & 0x3FFFu) : NULL;
 }
 

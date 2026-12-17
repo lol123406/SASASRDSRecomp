@@ -23,6 +23,14 @@ u8 *sasr_vram_texpal_ptr(u32 off);              /* texture palette, 0-0x17FFF */
 u8 *sasr_vram_bgext_ptr(int engine, int slot);  /* 8 KB BG extended palette slot 0-3 */
 u8 *sasr_vram_objext_ptr(int engine);           /* 8 KB OBJ extended palette */
 extern u32 g_sasr_vram_map_gen;
+/* CPU view of VRAM: 16 KB pages over 0x06000000-0x06FFFFFF -> offset into g_vram + 1 (0 = unmapped).
+ * Inline lookup for the per-pixel paths (same result as sasr_vram_ptr). */
+extern u32 g_sasr_vram_page[1024];
+static inline u8 *sasr_vram_ptr_fast(u32 addr)
+{
+    u32 p = g_sasr_vram_page[(addr >> 14) & 1023u];
+    return p ? g_vram + (p - 1u) + (addr & 0x3FFFu) : (u8 *)0;
+}
 #define SASR_VRAM_PAGES 41                      /* g_vram (656 KB) in 16 KB pages */
 void sasr_vram_touch(u32 vram_off);             /* note a write to g_vram + vram_off */
 /* Change detectors for texture data / texture palette ranges: the value differs whenever the
