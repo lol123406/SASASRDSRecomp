@@ -1,5 +1,6 @@
 /* Minimal stackful coroutines (one per guest OS thread). Backends: Win32 fibers (host),
- * ucontext (other desktop hosts); Android gets a hand-written switch (armv7/aarch64) later. */
+ * hand-written register swap (Android armv7/aarch64),
+ * ucontext (other desktop hosts). */
 #ifndef SASR_CORO_H
 #define SASR_CORO_H
 

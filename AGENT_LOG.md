@@ -22,6 +22,12 @@
 - `observations.txt`: user wishlist; re-check it each session. It includes rumble, 16:9, better/analog controls, Thor bottom-screen support, and **importing Mario Kart DS / other kart racer tracks** (→ keep the track/asset loading path data-driven and moddable).
 
 ## In-progress / partial work
+- **Android app layer (2026-12-17) runs on all 4 devices** (boot → logos → movie → title → menus → race). `platform/android/android_main.c`: NativeActivity, no Java/Gradle. Build: `.venv\Scripts\python.exe -I scripts\build_android.py [--abi arm64-v8a|armeabi-v7a] [--debug] [--install shield,thor,odin,rgslide] [--clean]` → `build/android/sasr.apk` (aapt2 + zipalign + apksigner, debug keystore in build/android; unstripped .so under `build/android/symbols/<abi>/`). r25c builds v7a/API19, r27d builds arm64/API21.
+  - ROM: `adb push <nds> /sdcard/Android/data/com.sasr.recomp/files/sasr.nds` (Git Bash: `MSYS_NO_PATHCONV=1`). **`input.txt` in the same dir = frame-timed input script** (`sasr/inscript.h`, same syntax as host `-input`; delete it for normal play). `scripts/race_input.txt` = the tutorial-race script (holds gas to ~16000).
+  - Threads: glue thread = EGL + input + `sasr_glr_frame`; game pthread blocks at each VBlank until the GL work is issued, then paces to 59.8261 Hz. Immersive mode: `ANativeActivity_onCreate` wraps the glue's (compiled as `sasr_glue_onCreate`) and sets system-UI flags through JNI on the UI thread, again on each focus gain.
+  - logcat tag `sasr` prints every 600 frames: emulation / handoff+pacing / GL issue / swap ms. Properties: `debug.sasr.scale` (3D multiplier; default surface_h/192), `debug.sasr.log`.
+  - Layout is the fixed "top 4:3 left + bottom in right column" from the host preview; 4:3 screens (RG Slide) waste space → layout must adapt to aspect.
+  - Measurements: see "Device performance" below.
 - **Video bring-up (2026-12-17): everything up to and including racing renders and plays** in headless dumps (logos, movie, title, license creation, portrait, tutorial race with 3D/HUD/minimap, driving works). Drive it with `build\host\sasr_host.exe <rom> -frames N -dump F1,F2 | -dumpevery N [-dumpdir D] -input F:KEY[:DUR],... [-regs]` (KEY = A B SELECT START RIGHT LEFT UP DOWN R L X Y or `Tx.y` touch). Then `.venv\Scripts\python.exe scripts\sheet.py <out.png> [dir] [cols] [scale]` makes a labelled contact sheet you can view. Timeline (no input): logos ~100-1000, movie ~1100-6750, title from ~7000 ("PRESS THE A BUTTON"). **Script to the tutorial race (fresh save):** `-input 7200:A,7400:A,7700:DOWN,7720:DOWN,7740:DOWN,7760:DOWN,7780:RIGHT,7800:RIGHT,7830:A,8100:A,8400:A,9700:A,9900:A,10000:A:1000,10300:LEFT:40` (title, new license, name DONE, portrait, tutorial YES, confirm hints, hold gas). The race is visible from ~9000. `-dump3d` also writes the raw 3D buffer (`_3d.bmp`, magenta = empty) and logs polygon/pixel stats plus the polygon that wrote a probe pixel. Every 60 frames the log prints 3D list stats (submitted/clipped/culled).
 - **GPU renderer (2026-12-17) works**: `platform/gl/` (GLES2 feature level, own function loader `sasr_gl.h`, GLSL ES 1.00 + desktop 1.20 preamble) draws the polygon list at 256*scale x 192*scale (default 3) and composites the 2D. Host: `-window` (live, throttled to 59.83 Hz; keys X=A Z=B S=X A=Y Q=L W=R Enter=Start Backspace=Select, arrows, mouse on bottom screen = touch, Tab = fast, Esc = quit) or `-glhidden` (offscreen; dumps also write `frame_N_gl.bmp`, the 1280x720 GPU composite). Preview layout: top screen 4:3 left, bottom screen in a right column.
   - Texture cache: keyed by TEXIMAGE_PARAM (minus wrap bits) and PLTT_BASE, validated with VRAM page write generations (`sasr_vram_tex_gen` / `sasr_vram_texpal_gen`, bumped in `mem.c` slow writes + capture). Decoding lives in `video/texture.c` (shared with raster3d).
@@ -38,7 +44,7 @@
   - `sched.c`: events (video, timers, `EV_SND_ALARM`).
   - `io.c`: timers, div/sqrt, DMA, IPC.
   - `mem.c`, `card.c`, `swi.c`, `boot.c`, `log.c`.
-  - `coro.c`: Win32 fibers. **No Android backend yet: `#error`**.
+  - `coro.c`: Win32 fibers (host) / hand-written register swap for armv7 + aarch64 on mmap'd stacks with a guard page (Android). Other ABIs `#error`.
   - `threads.c`: guest threads = coroutines; resume tokens 0xFFFE0000+16k (save) / +8 (IRQ).
   - `hle/nitro_os.c`: OS_Save/LoadContext.
 - **ARM7 HLE (`arm7hle.c`, NitroSDK PXI; word = tag | err<<5 | data<<6):**
@@ -65,12 +71,21 @@
   - The loader pops a **GUI dialog asking ARM7 or ARM9 even in headless mode**. Pick ARM9.
   - One decompiler warning: pcode error at 0x0206B8B4 in `func_0206b4c0` (the emitter also reports a dead end there: the code falls off at 0x0206B8B4).
 
+## Device performance (2026-12-17, ms per frame; emulation = game thread incl. software 2D/3D, GL = glue-thread issue)
+| Device | Logos | Movie | Menus (dual-screen 3D) | Tutorial race |
+|---|---|---|---|---|
+| Thor (Adreno 740, 1080p, 3D 1280x960) | 2.5 + 0.9 | 2.8 + 0.4 | 2.6 + 2.2 | 3.7 + 0.75 |
+| Odin 3 (Adreno 830) | 2.4 | 2.4-2.8 | – | – |
+| RG Slide (Mali-G57) | 5.3 | 5.5 | – | – |
+| **Shield (Tegra 4, 720p, 3D 768x576)** | **21 + 14** | 13 + 0.6 | **30 + 20** | **16.1 + 2.3 (≈53 fps)** |
+Shield: the race needs ~20% more; menus/logos need the most work (software 3D + capture path for dual-screen 3D, and heavy GL issue: per-frame texture re-decode suspected). Fixes in order: overlap GL with emulation, dual-screen 3D → GPU (item 3), emitter flag liveness (item 7).
+
 ## Next up
 1. Quick checks still open: shadow polygons (the karts' drop shadows: mode 3 is skipped), fog, edge marking. Also the main menu and Grand Prix flow beyond the tutorial (`-input` further). Face culling convention (front = CCW in NDC, y up) verified in-race.
-2. **Android platform layer**: `platform/android/` (NativeActivity or GLSurfaceView + JNI), EGL GLES2 context driving `platform/gl/gl_renderer.c`, coroutine backend for armv7/aarch64 (`coro.c` is Win32 fibers only), input, then test on the Shield/Thor/Odin.
+2. **Android follow-ups:** Shield performance (see table), decouple GL from the game thread (snapshot 2D layers + GX list so emulation of frame N+1 overlaps GL of frame N), aspect-adaptive layout, save persistence to the external files dir, controller remap/UI, audio.
 3. **Dual-screen 3D → native:** identify the game's per-screen render passes (capture/POWCNT toggling) and render both per frame into separate targets for the single-screen 16:9 layout.
 4. Intro on device: play the APK's 16:9 `res/raw/intro_full.m4v` via MediaCodec. The recompiled Mobiclip path stays as the host/fallback.
 5. Native sound: SSEQ/SBNK/SWAR sequencer + mixer from the SND command stream (OpenSL ES on 4.4, AAudio on 13+).
-6. Host save persistence (`g_sasr_save` + the NVRAM image); Android coroutine backend; `platform/android/`.
+6. Save persistence (`g_sasr_save` + the NVRAM image), host and Android.
 7. Performance: flag liveness and register locals in `emit.py` (headless ~400 fps host with the software video paths).
 8. (optional) DS↔.so function matching via shared strings; dsd-ghidra `SyncDsd` (user, GUI).

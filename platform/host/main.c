@@ -11,6 +11,7 @@
 #include "sasr/runtime.h"
 #include "sasr/video.h"
 #include "sasr/gx.h"
+#include "sasr/inscript.h"
 #include "win_gl.h"
 #include "../gl/gl_renderer.h"
 
@@ -24,43 +25,6 @@ static long s_dump_list[64];
 static int s_ndump;
 static long s_dump_every;
 static const char *s_dump_dir = "build/frames";
-
-/* Scripted input: "-input F:KEY[:DUR],..." holds KEY for DUR frames (default 6) from frame F.
- * KEY is A B SELECT START RIGHT LEFT UP DOWN R L X Y, or Tx.y for a touch at screen (x, y). */
-typedef struct { long frame, dur; int key, tx, ty; } InputEv;
-static InputEv s_input[256];
-static int s_ninput;
-static const char *k_key_names[12] = { "A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L", "X", "Y" };
-
-static void parse_input(char *spec)
-{
-    for (char *t = strtok(spec, ","); t && s_ninput < 256; t = strtok(NULL, ",")) {
-        InputEv ev = { atol(t), 6, -1, 0, 0 };
-        char *k = strchr(t, ':');
-        if (!k) continue;
-        k++;
-        char *d = strchr(k, ':');
-        if (d) { *d = 0; ev.dur = atol(d + 1); }
-        if (k[0] == 'T') { ev.key = 100; sscanf(k + 1, "%d.%d", &ev.tx, &ev.ty); }
-        else for (int i = 0; i < 12; i++) if (!strcmp(k, k_key_names[i])) ev.key = i;
-        if (ev.key < 0) { fprintf(stderr, "unknown key %s\n", k); exit(2); }
-        s_input[s_ninput++] = ev;
-    }
-}
-
-static void apply_input(long frame)
-{
-    u32 keys = 0;
-    int touch = 0, tx = 0, ty = 0;
-    for (int i = 0; i < s_ninput; i++) {
-        const InputEv *ev = &s_input[i];
-        if (frame < ev->frame || frame >= ev->frame + ev->dur) continue;
-        if (ev->key == 100) { touch = 1; tx = ev->tx; ty = ev->ty; }
-        else keys |= 1u << ev->key;
-    }
-    g_sasr_keys = keys;
-    g_sasr_touch_x = tx; g_sasr_touch_y = ty; g_sasr_touch_down = touch;
-}
 
 static int s_dump3d;
 static int s_gl, s_gl_visible = 1, s_gl_scale = 3, s_throttle = 1;
@@ -184,7 +148,13 @@ static void on_vblank(void *user)
                IO16(12), IO16(14), IO16(0x1008), IO16(0x100A), IO16(0x100C), IO16(0x100E), IO16(0x50), IO16(0x52),
                IO16(0x1050), IO16(0x1052));
     }
-    apply_input(s_frames);
+    {
+        u32 keys = 0;
+        int touch = 0, tx = 0, ty = 0;
+        sasr_inscript_apply(s_frames, &keys, &touch, &tx, &ty);
+        g_sasr_keys = keys;
+        g_sasr_touch_x = tx; g_sasr_touch_y = ty; g_sasr_touch_down = touch;
+    }
     if (s_gl) {
         int touch, tx, ty;
         u32 k = sasr_win_keys(&touch, &tx, &ty);
@@ -250,7 +220,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-glhidden")) { s_gl = 1; s_gl_visible = 0; s_throttle = 0; }
         else if (!strcmp(argv[i], "-nothrottle")) s_throttle = 0;
         else if (!strcmp(argv[i], "-scale") && i + 1 < argc) s_gl_scale = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "-input") && i + 1 < argc) parse_input(argv[++i]);
+        else if (!strcmp(argv[i], "-input") && i + 1 < argc) { if (!sasr_inscript_parse(argv[++i])) return 2; }
         else if (!strcmp(argv[i], "-dumpevery") && i + 1 < argc) s_dump_every = atol(argv[++i]);
         else if (!strcmp(argv[i], "-dumpdir") && i + 1 < argc) s_dump_dir = argv[++i];
         else if (!strcmp(argv[i], "-dump") && i + 1 < argc) {
