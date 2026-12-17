@@ -93,6 +93,13 @@ void sasr_ipc_set_sync_in(u32 bits4);
 void sasr_ipc_sync_irq(void);                   /* ARM7 requested an IPCSYNC IRQ */
 void sasr_ipc_fifo_push_to_arm9(u32 word);
 
+/* Cartridge save memory (backup chip contents, emulated by the ARM7 HLE). The platform fills it
+ * before boot (0xFF = blank) and persists it when g_sasr_save_dirty is set. */
+#define SASR_SAVE_MAX (1u << 20)
+extern u8 g_sasr_save[SASR_SAVE_MAX];
+extern u32 g_sasr_save_size;          /* device size reported by the game (0 until identified) */
+extern volatile int g_sasr_save_dirty;
+
 /* ------------------------------------------------------------------ GX (3D engine) */
 void sasr_gx_reset(void);
 void sasr_gx_fifo_write(u32 word);              /* packed command words via GXFIFO / DMA */

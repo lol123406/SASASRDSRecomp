@@ -4,6 +4,8 @@
 #include <time.h>
 #include "sasr/runtime.h"
 
+void sasr_trace_dump(int n);
+
 static u32 s_sync_out;
 /* PXI FIFO init handshake (ARM9 side at 0x020D87B0): the ARM9 echoes our 4-bit IPCSYNC value and
  * finishes once it has seen it change more than 4 times and reach 0. Step 0 -> 15 -> ... -> 0 once. */
@@ -80,15 +82,107 @@ static void rtc_request(u32 data)
     reply(TAG_RTC, cmd << 8);
 }
 
+/* ------------------------------------------------------------------ CARD backup (NitroSDK card, tag 11)
+ * ARM9 side: CARDi_Request at 0x020C9944, FIFO callback 0x020C991C (any tag-11 word with the error
+ * bit = "request done": clears CARD_STAT_REQ and wakes the waiting thread). Request word = request
+ * type; CARD_REQ_INIT (0) is followed by a second word holding the shared command buffer address.
+ * CARDiCommandArg: +0 result, +4 backup type, +8 id, +0C src, +10 dest, +14 len,
+ * +18 spec.total_size, +1C spec.page_size (this game: type 0x1001 = 64 KB EEPROM, 128 B pages). */
+u8 g_sasr_save[SASR_SAVE_MAX];
+u32 g_sasr_save_size;
+volatile int g_sasr_save_dirty;
+static u32 s_card_cmd;              /* guest address of CARDiCommandArg */
+static int s_card_want_addr;
+
+enum { CARD_OK = 0, CARD_FAILURE = 1, CARD_INVALID_PARAM = 2 };
+
+static u32 card_do(u32 req)
+{
+    u32 cmd = s_card_cmd;
+    u32 src = rd32(cmd + 0x0Cu), dst = rd32(cmd + 0x10u), len = rd32(cmd + 0x14u);
+    switch (req) {
+    case 1: case 3: case 13: case 14: return CARD_OK;          /* ACK, READ_ID, status */
+    case 2:                                                     /* IDENTIFY */
+        g_sasr_save_size = rd32(cmd + 0x18u);
+        if (g_sasr_save_size > SASR_SAVE_MAX) g_sasr_save_size = SASR_SAVE_MAX;
+        SLOG_I("ARM7 HLE: backup type %08X, %u bytes", rd32(cmd + 4u), g_sasr_save_size);
+        return CARD_OK;
+    case 6:                                                     /* READ_BACKUP: save[src] -> guest dst */
+        if ((u64)src + len > SASR_SAVE_MAX) return CARD_INVALID_PARAM;
+        for (u32 i = 0; i < len; i++) wr8(dst + i, g_sasr_save[src + i]);
+        return CARD_OK;
+    case 7: case 8:                                             /* WRITE / PROGRAM: guest src -> save[dst] */
+        if ((u64)dst + len > SASR_SAVE_MAX) return CARD_INVALID_PARAM;
+        for (u32 i = 0; i < len; i++) g_sasr_save[dst + i] = (u8)rd8(src + i);
+        g_sasr_save_dirty = 1;
+        return CARD_OK;
+    case 9:                                                     /* VERIFY */
+        if ((u64)dst + len > SASR_SAVE_MAX) return CARD_INVALID_PARAM;
+        for (u32 i = 0; i < len; i++) if (g_sasr_save[dst + i] != (u8)rd8(src + i)) return CARD_FAILURE;
+        return CARD_OK;
+    case 10: case 11: case 12: case 15: {                       /* ERASE page / sector / chip / subsector */
+        u32 off = req == 12 ? 0 : dst, n = req == 12 ? g_sasr_save_size : len;
+        if ((u64)off + n > SASR_SAVE_MAX) return CARD_INVALID_PARAM;
+        for (u32 i = 0; i < n; i++) g_sasr_save[off + i] = 0xFF;
+        g_sasr_save_dirty = 1;
+        return CARD_OK;
+    }
+    default:
+        sasr_log_once(0xCA0D0000u | req, "CARD request %u not handled (src %08X dst %08X len %u)", req, src, dst, len);
+        return CARD_OK;
+    }
+}
+
+static void card_request(u32 data)
+{
+    if (s_card_want_addr) {
+        s_card_cmd = data;
+        s_card_want_addr = 0;
+        wr32(s_card_cmd, CARD_OK);
+    } else if (data == 0) {
+        s_card_want_addr = 1;       /* INIT: the buffer address comes next, reply after it */
+        return;
+    } else if (s_card_cmd) {
+        wr32(s_card_cmd, card_do(data));
+    }
+    sasr_ipc_fifo_push_to_arm9(11u | 0x20u | (data << 6));
+}
+
+/* ------------------------------------------------------------------ SOUND (NitroSDK snd, tag 7)
+ * The ARM9 sends the address of a linked list of SNDCommand {next, id, arg[4]} (24 bytes). The
+ * ARM7 driver executes them and advances SNDSharedWork.finishCommandTag (+0), which the ARM9 polls.
+ * Stage 1 (bring-up): no audio yet. Commands are walked, the shared work area is learned and the
+ * finish tag advanced; each command id is logged once. The native sequencer/mixer replaces this. */
+static u32 s_snd_shared;
+
+static void snd_commands(u32 list)
+{
+    for (int guard = 0; list && guard < 4096; guard++) {
+        u32 next = rd32(list), id = rd32(list + 4u);
+        u32 a0 = rd32(list + 8u), a1 = rd32(list + 12u), a2 = rd32(list + 16u), a3 = rd32(list + 20u);
+        sasr_log_once(0x5D000000u | id, "SND command %u args %08X %08X %08X %08X", id, a0, a1, a2, a3);
+        if (id == 29 && (a0 >> 24) == 0x02) {       /* SND_COMMAND_SHARED_WORK (to be confirmed) */
+            s_snd_shared = a0;
+            SLOG_I("ARM7 HLE: sound shared work at %08X", a0);
+        }
+        list = next;
+    }
+    if (s_snd_shared) wr32(s_snd_shared, rd32(s_snd_shared) + 1u);
+}
+
 void sasr_arm7_fifo_recv(u32 word)
 {
     u32 tag = word & 31u, data = word >> 6;
     switch (tag) {
     case TAG_RTC: rtc_request(data); return;
+    case 7: if (data) snd_commands(data); return;
+    case 11: card_request(data); return;
     default: break;
     }
+    static u32 s_seen;
     sasr_log_once(0xF1F00000u | tag, "PXI ARM9->ARM7 tag %s (%u) data %07X%s: no ARM7 handler yet",
                   tag_name(tag), tag, data, (word & 0x20u) ? " [err]" : "");
+    if (!(s_seen & (1u << tag))) { s_seen |= 1u << tag; sasr_trace_dump(12); }
 }
 
 void sasr_arm7_vblank(void) {}

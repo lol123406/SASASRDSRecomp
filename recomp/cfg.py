@@ -25,6 +25,11 @@ class FuncCode:
     # Addresses reached only by falling through (typically after a call that never returns)
     # where no valid instruction follows. The emitter makes them fault if ever reached.
     dead_ends: set[int] = field(default_factory=set)
+    # `bl` to the function's own interior (mwcc uses Thumb bl as a far branch inside big functions;
+    # it may also be a genuine local subroutine): emitted as `lr = ret; goto target`. Their return
+    # addresses are also dispatch targets for indirect jumps (a local subroutine's `bx lr`).
+    local_calls: set[int] = field(default_factory=set)
+    local_returns: set[int] = field(default_factory=set)
     problems: list[str] = field(default_factory=list)
 
 
@@ -41,6 +46,13 @@ def writes_pc(ins: Insn) -> bool:
     if k in ('mul', 'mull', 'clz', 'qarith', 'dspmul', 'mrs', 'swp', 'mrc'):
         return f.get('rd') == PC
     return False
+
+
+def is_local_call(fc: FuncCode, ins: Insn) -> bool:
+    """bl/blx-immediate into this function's interior (not recursion on the entry), same mode."""
+    t = ins.f['target'] & 0xFFFFFFFF
+    return (ins.kind == 'b' and ins.f['link'] and fc.addr < (t & ~1) < fc.end
+            and bool(t & 1) == fc.thumb)
 
 
 def analyze(read, addr: int, size: int, thumb: bool, entries: list[int]) -> FuncCode:
@@ -69,6 +81,14 @@ def analyze(read, addr: int, size: int, thumb: bool, entries: list[int]) -> Func
                 prev_call = False
             fc.insns[a] = ins
             k, f = ins.kind, ins.f
+            if k == 'b' and f['link'] and is_local_call(fc, ins):
+                tgt = f['target'] & ~1
+                fc.labels.add(tgt)
+                work.append((tgt, False))
+                fc.local_calls.add(a)
+                fc.local_returns.add(ins.next)
+                fc.labels.add(ins.next)
+                prev_call = False
             if k == 'b' and not f['link']:
                 tgt = f['target'] & ~1
                 if fc.addr <= tgt < fc.end and bool(f['target'] & 1) == thumb:
@@ -107,26 +127,61 @@ def _prev(fc: FuncCode, ins: Insn, n: int):
     return out
 
 
-def _cmp_bound(prev, reg):
-    for p in prev:
-        if p.kind == 'dp' and p.f['op'] == 'CMP' and p.f['rn'] == reg and p.f['op2'][0] == 'imm':
-            return p.f['op2'][1]
+def _cmp_bound(prev, reg, user=None):
+    """Upper bound N (max index) from the nearest `cmp reg, #imm` whose flags are used as an upper
+    bound check. prev is nearest-first; prev[k-1] is the instruction right after prev[k], and
+    `user` (the dispatch itself) follows prev[0]. Lower-bound checks (blt/bmi/bcc) are skipped."""
+    seq = list(reversed(prev)) + ([user] if user is not None else [])     # program order
+    for idx in range(len(seq) - 1 - (user is not None), -1, -1):
+        p = seq[idx]
+        if not (p.kind == 'dp' and p.f['op'] == 'CMP' and p.f['rn'] == reg and p.f['op2'][0] == 'imm'):
+            continue
+        n = p.f['op2'][1]
+        # The flag consumer: first conditional instruction after the cmp (no flag writes between).
+        q = None
+        for cand in seq[idx + 1:]:
+            if cand.cond != 'AL':
+                q = cand
+                break
+            if cand.kind == 'dp' and cand.f.get('s'):
+                break
+        if q is None:
+            continue
+        cond = q.cond
+        if q is user:                                   # conditional dispatch (ARM addls pc / ldrls pc)
+            into = True
+        elif q.kind == 'b' and not q.f['link']:
+            t = q.f['target'] & ~1
+            into = user is not None and q.addr < t <= user.addr   # branch towards the dispatch
+        else:
+            continue
+        if into:
+            if cond in ('LS', 'LE'):
+                return n
+            if cond in ('CC', 'LT'):
+                return n - 1
+        else:
+            if cond in ('HI', 'GT'):
+                return n                                # exits when idx > N
+            if cond in ('CS', 'GE'):
+                return n - 1                            # exits when idx >= N
+        # lower-bound check or unrelated: keep looking further back
     return None
 
 
 def _jump_table(fc: FuncCode, ins: Insn, read):
     f = ins.f
-    prev = _prev(fc, ins, 8)
+    prev = _prev(fc, ins, 12)
     # ARM: cmp rX,#N ; addls pc, pc, rX, lsl #2 ; b default ; b case0 ; ...
     if (not fc.thumb and ins.kind == 'dp' and f['op'] == 'ADD' and f['rn'] == PC
             and f['op2'][0] == 'reg' and f['op2'][2] == 'LSL' and f['op2'][3] == ('imm', 2)):
-        n = _cmp_bound(prev, f['op2'][1])
+        n = _cmp_bound(prev, f['op2'][1], ins)
         if n is not None:
             return [ins.addr + 8 + 4 * i for i in range(n + 1)]
     # ARM: ldr pc, [pc, rX, lsl #2] ; (pool of absolute addresses)
     if (not fc.thumb and ins.kind == 'mem' and f['rn'] == PC and f['off'][0] == 'reg'
             and f['off'][2] == 'LSL' and f['off'][3] == 2):
-        n = _cmp_bound(prev, f['off'][1])
+        n = _cmp_bound(prev, f['off'][1], ins)
         if n is not None:
             base = ins.addr + 8
             import struct
@@ -153,9 +208,9 @@ def _jump_table(fc: FuncCode, ins: Insn, read):
                 if p.f['op2'][0] == 'reg' and p.f['op2'][1] != PC:
                     idx_reg = p.f['op2'][1]
                     break
-            n = _cmp_bound(prev, idx_reg)
+            n = _cmp_bound(prev, idx_reg, ins)
             if n is None:
-                n = _cmp_bound(prev, rx)
+                n = _cmp_bound(prev, rx, ins)
             base = addpc.addr + 4 + ldrh.f['off'][1]
             signed = any(p.kind == 'dp' and p.f['op'] == 'MOV' and p.f['op2'][0] == 'reg'
                          and p.f['op2'][2] == 'ASR' for p in prev)
@@ -188,7 +243,7 @@ def _jump_table(fc: FuncCode, ins: Insn, read):
             and f['op2'][2] == 'LSL' and f['op2'][3][0] == 'imm'):
         out = []
         a = ins.addr + 8
-        while a < fc.end and len(out) < 64:
+        while a < fc.end and len(out) < 1024:
             nxt = decode(read, a, False)
             if nxt is None or nxt.kind == 'undef':
                 break

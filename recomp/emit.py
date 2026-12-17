@@ -59,7 +59,12 @@ class FuncEmitter:
             cases = ' '.join(f'case 0x{x:08X}u: goto L_{x:08X};' for x in sorted(set(self.fc.jump_tables[ins.addr])))
             return (f'{{ u32 t_ = {t} & ~1u; switch (t_) {{ {cases} default: break; }} '
                     f'sasr_fault_bad_target(c, 0x{ins.addr:08X}u, t_); }}')
-        return f'{{ u32 t_ = {t}; if ((t_ ^ entry_lr) <= 1u) return; c->ret = entry_lr; sasr_call(c, t_); return; }}'
+        local = ''
+        if self.fc.local_returns:
+            cases = ' '.join(f'case 0x{x:08X}u: goto L_{x:08X};' for x in sorted(self.fc.local_returns))
+            local = f'switch (t_ & ~1u) {{ {cases} default: break; }} '
+        return (f'{{ u32 t_ = {t}; if ((t_ ^ entry_lr) <= 1u) return; {local}'
+                f'c->ret = entry_lr; sasr_call(c, t_); return; }}')
 
     # ------------------------------------------------------------ operand 2
     def op2(self, ins: Insn, op2, want_carry: bool) -> str:
@@ -292,6 +297,10 @@ class FuncEmitter:
         f = ins.f
         tgt = f['target'] & 0xFFFFFFFF
         a, tthumb = tgt & ~1, bool(tgt & 1)
+        if f['link'] and ins.addr in self.fc.local_calls:
+            ret = f'0x{ins.next | (1 if ins.thumb else 0):08X}u'
+            poll = f'RT_POLL(c, 0x{ins.addr:08X}u); ' if a <= ins.addr else ''
+            return f'c->r[14] = {ret}; {poll}goto L_{a:08X}; /* bl inside own function */'
         if f['link']:
             ret = f'0x{ins.next | (1 if ins.thumb else 0):08X}u'
             fn = self.callee(tgt)
