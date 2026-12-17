@@ -35,6 +35,8 @@ static SasrGxFrame *s_build = &s_frames[0], *s_pending = NULL, *s_render = &s_fr
 SasrGxSwapHook g_sasr_gx_on_swap;
 static u32 s_frame_no;
 static u64 s_cmd_count, s_swap_count;
+/* Debug counters for the frame being built: polygons submitted / rejected per reason. */
+u32 g_sasr_gx_stat[4];   /* 0 submitted, 1 far-plane drop, 2 clipped away, 3 culled */
 
 /* FIFO unpacking */
 static u32 s_pending_cmds;
@@ -182,12 +184,13 @@ static s64 plane_dist(const SasrGxVertex *v, int plane)
 static void emit_polygon(const SasrGxVertex *in, int n)
 {
     SasrGxFrame *F = s_build;
+    g_sasr_gx_stat[0]++;
     if (F->npoly >= SASR_GX_MAX_POLYS) return;
     u32 attr = s_attr_latched;
     /* Far plane: polygons crossing it are dropped unless attr bit 12 asks for clipping. */
     int far_clip = (attr >> 12) & 1u;
     if (!far_clip)
-        for (int i = 0; i < n; i++) if (in[i].z > in[i].w) return;
+        for (int i = 0; i < n; i++) if (in[i].z > in[i].w) { g_sasr_gx_stat[1]++; return; }
     SasrGxVertex buf[2][SASR_GX_MAX_CLIPPED_VERTS + 2];
     int cnt = n;
     memcpy(buf[0], in, sizeof(SasrGxVertex) * (size_t)n);
@@ -207,7 +210,7 @@ static void emit_polygon(const SasrGxVertex *in, int n)
         cur ^= 1;
         cnt = on;
     }
-    if (cnt < 3) return;
+    if (cnt < 3) { g_sasr_gx_stat[2]++; return; }
     const SasrGxVertex *v = buf[cur];
 
     /* Facing from the projected outline (signed area, y up). */
@@ -223,8 +226,7 @@ static void emit_polygon(const SasrGxVertex *in, int n)
         area += (double)sx[i] * sy[j] - (double)sx[j] * sy[i];
     }
     int front = area >= 0;
-    if (front && !(attr & 0x80u)) return;
-    if (!front && !(attr & 0x40u)) return;
+    if ((front && !(attr & 0x80u)) || (!front && !(attr & 0x40u))) { g_sasr_gx_stat[3]++; return; }
 
     if (F->nvtx + (u32)cnt > SASR_GX_VTX_POOL) return;
     SasrGxPoly *P = &F->poly[F->npoly++];

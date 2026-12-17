@@ -8,6 +8,7 @@
 #include <time.h>
 #include "sasr/runtime.h"
 #include "sasr/video.h"
+#include "sasr/gx.h"
 
 u64 sasr_gx_stat_commands(void);
 u64 sasr_gx_stat_swaps(void);
@@ -57,8 +58,66 @@ static void apply_input(long frame)
     g_sasr_touch_x = tx; g_sasr_touch_y = ty; g_sasr_touch_down = touch;
 }
 
+static int s_dump3d;
+
+static void write_bmp(const char *path, const u32 *px, int w, int h)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) { SLOG_W("cannot write %s", path); return; }
+    unsigned char hdr[54] = { 'B', 'M' };
+    unsigned size = 54u + (unsigned)(w * h * 4);
+    #define PUT32(o, v) do { hdr[o] = (unsigned char)(v); hdr[o + 1] = (unsigned char)((v) >> 8); hdr[o + 2] = (unsigned char)((v) >> 16); hdr[o + 3] = (unsigned char)((v) >> 24); } while (0)
+    PUT32(2, size); PUT32(10, 54u); PUT32(14, 40u); PUT32(18, (unsigned)w); PUT32(22, (unsigned)(-h));
+    #undef PUT32
+    hdr[26] = 1; hdr[28] = 32;
+    fwrite(hdr, 1, sizeof hdr, f);
+    for (int i = 0; i < w * h; i++) {
+        u32 p = px[i];
+        unsigned char b[4] = { (unsigned char)(p >> 16), (unsigned char)(p >> 8), (unsigned char)p, 255 };
+        fwrite(b, 1, 4, f);
+    }
+    fclose(f);
+}
+
+/* The raw 3D buffer: colour where alpha > 0, magenta where nothing was drawn. */
+static void dump_3d(long n)
+{
+    static u32 px[SASR_SCREEN_W * SASR_SCREEN_H];
+    for (int y = 0; y < SASR_SCREEN_H; y++) {
+        const u32 *l = sasr_raster3d_line(y);
+        for (int x = 0; x < SASR_SCREEN_W; x++) {
+            u32 c = l[x];
+            if (!((c >> 18) & 31u)) { px[y * SASR_SCREEN_W + x] = 0xFF00FFu; continue; }
+            u32 r = (c & 63u) << 2, g = ((c >> 6) & 63u) << 2, b = ((c >> 12) & 63u) << 2;
+            px[y * SASR_SCREEN_W + x] = r | (g << 8) | (b << 16);
+        }
+    }
+    char path[512];
+    snprintf(path, sizeof path, "%s/frame_%06ld_3d.bmp", s_dump_dir, n);
+    write_bmp(path, px, SASR_SCREEN_W, SASR_SCREEN_H);
+}
+
 static void dump_frame(long n)
 {
+    if (s_dump3d) {
+        dump_3d(n);
+        extern u32 g_sasr_r3d_pixels, g_sasr_r3d_depthfail;
+        const SasrGxFrame *F = sasr_gx_render_frame();
+        SLOG_I("3D frame: %u polys, %u pixels written, %u depth-rejected, swap %u, DISP3DCNT %04X CLEAR %08X/%04X",
+               F->npoly, g_sasr_r3d_pixels, g_sasr_r3d_depthfail, F->swap_param, IO16(0x060), IO32(0x350), IO16(0x354));
+        extern int g_sasr_r3d_probe_poly;
+        extern u32 g_sasr_r3d_probe_info[8];
+        SLOG_I("  probe pixel: poly %d vtx %06X out %06X a %u st %d,%d", g_sasr_r3d_probe_poly, g_sasr_r3d_probe_info[0],
+               g_sasr_r3d_probe_info[1], g_sasr_r3d_probe_info[2], (s32)g_sasr_r3d_probe_info[3], (s32)g_sasr_r3d_probe_info[4]);
+        for (u32 k = 0; k < F->npoly && k < 6; k++) {
+            u32 i = k == 0 && g_sasr_r3d_probe_poly >= 0 ? (u32)g_sasr_r3d_probe_poly : k;
+            const SasrGxPoly *P = &F->poly[i];
+            const SasrGxVertex *v = &F->vtx[P->first];
+            SLOG_I("  poly %u: n %u attr %08X tex %08X pltt %04X vp %u,%u,%u,%u v0 (%d %d %d %d) st (%d %d) rgb %u %u %u",
+                   i, P->count, P->attr, P->tex, P->pltt, P->vp[0], P->vp[1], P->vp[2], P->vp[3], v->x, v->y, v->z, v->w,
+                   v->s, v->t, v->r, v->g, v->b);
+        }
+    }
     char path[512];
     snprintf(path, sizeof path, "%s/frame_%06ld.bmp", s_dump_dir, n);
     FILE *f = fopen(path, "wb");
@@ -93,6 +152,10 @@ static void on_vblank(void *user)
         SLOG_I("frame %ld (%.1f fps host), gx cmds %llu, swaps %llu", s_frames, s_frames / (sec > 0 ? sec : 1),
                (unsigned long long)sasr_gx_stat_commands(), (unsigned long long)sasr_gx_stat_swaps());
         sasr_prof_report(5, 1);
+        extern u32 g_sasr_gx_stat[4];
+        SLOG_I("  3D: last list %u polys; since last report submitted %u, far-drop %u, clipped %u, culled %u",
+               sasr_gx_render_frame()->npoly, g_sasr_gx_stat[0], g_sasr_gx_stat[1], g_sasr_gx_stat[2], g_sasr_gx_stat[3]);
+        memset(g_sasr_gx_stat, 0, sizeof g_sasr_gx_stat);
     }
     if (s_dump_regs && s_frames % 300 == 0) {
         SLOG_I("frame %ld CAPCNT %08X", s_frames, IO32(0x064));
@@ -157,6 +220,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-v")) g_sasr_log_level = SASR_LOG_DEBUG;
         else if (!strcmp(argv[i], "-regs")) s_dump_regs = 1;
+        else if (!strcmp(argv[i], "-dump3d")) s_dump3d = 1;
         else if (!strcmp(argv[i], "-input") && i + 1 < argc) parse_input(argv[++i]);
         else if (!strcmp(argv[i], "-dumpevery") && i + 1 < argc) s_dump_every = atol(argv[++i]);
         else if (!strcmp(argv[i], "-dumpdir") && i + 1 < argc) s_dump_dir = argv[++i];

@@ -19,11 +19,15 @@ static u32 s_color[W * H];      /* C18 | alpha << 18 */
 static float s_depth[W * H];
 static u8 s_polyid[W * H];      /* bit 6: pixel is translucent; bits 0-5 polygon id */
 static u16 s_order[SASR_GX_MAX_POLYS];
+u32 g_sasr_r3d_pixels, g_sasr_r3d_depthfail;
+int g_sasr_r3d_probe = 128 + 96 * W, g_sasr_r3d_probe_poly = -1;   /* debug: last polygon to write the probe pixel */
+u32 g_sasr_r3d_probe_info[8];
+static int s_cur_poly;   /* debug: pixels written / depth-rejected in the last frame */
 
 /* ------------------------------------------------------------------ textures */
 static inline u32 vtex8(u32 off) { const u8 *p = sasr_vram_tex_ptr(off & 0x7FFFFu); return p ? *p : 0; }
 static inline u32 vtex16(u32 off) { const u8 *p = sasr_vram_tex_ptr(off & 0x7FFFEu); return p ? (u32)(p[0] | (p[1] << 8)) : 0; }
-static inline u32 vpal16(u32 off) { const u8 *p = sasr_vram_texpal_ptr(off & 0x17FFEu); return p ? (u32)(p[0] | (p[1] << 8)) : 0; }
+static inline u32 vpal16(u32 off) { const u8 *p = sasr_vram_texpal_ptr(off & 0x1FFFEu); return p ? (u32)(p[0] | (p[1] << 8)) : 0; }
 
 static inline int wrap_coord(int c, int size, int repeat, int flip)
 {
@@ -170,7 +174,7 @@ static void draw_poly(const SasrGxFrame *F, const SasrGxPoly *P, u32 disp3d, int
             float depth = wbuf ? w : z;
             int idx = py * W + px;
             float dd = s_depth[idx];
-            if (depth_equal ? fabsf(depth - dd) > 512.0f : !(depth < dd)) continue;
+            if (depth_equal ? fabsf(depth - dd) > 512.0f : !(depth < dd)) { g_sasr_r3d_depthfail++; continue; }
             u32 vr = (u32)((L.r + (R.r - L.r) * f) * w + 0.5f), vg = (u32)((L.g + (R.g - L.g) * f) * w + 0.5f),
                 vb = (u32)((L.b + (R.b - L.b) * f) * w + 0.5f);
             if (vr > 63) vr = 63;
@@ -215,6 +219,13 @@ static void draw_poly(const SasrGxFrame *F, const SasrGxPoly *P, u32 disp3d, int
             if (ca == 0) continue;
             if (alpha_test && ca <= alpha_ref) continue;
             u32 col = cr | (cg << 6) | (cb << 12);
+            g_sasr_r3d_pixels++;
+            if (idx == g_sasr_r3d_probe) {
+                g_sasr_r3d_probe_poly = s_cur_poly;
+                u32 *pi = g_sasr_r3d_probe_info;
+                pi[0] = vr | (vg << 8) | (vb << 16); pi[1] = cr | (cg << 8) | (cb << 16); pi[2] = ca;
+                pi[3] = (u32)(s32)((L.s + (R.s - L.s) * f) * w); pi[4] = (u32)(s32)((L.t + (R.t - L.t) * f) * w);
+            }
             if (ca >= 31) {
                 s_color[idx] = col | (31u << 18);
                 s_depth[idx] = depth;
@@ -258,14 +269,16 @@ void sasr_raster3d_draw(const SasrGxFrame *F)
     float cdepth = wbuf ? (float)(cd * 0x200u) : (float)(cd * 0x200u + (cd == 0x7FFFu ? 0x1FFu : 0u));
     u8 cid = (u8)((cc >> 24) & 63u);
     for (int i = 0; i < W * H; i++) { s_color[i] = clear; s_depth[i] = cdepth; s_polyid[i] = cid; }
+    g_sasr_r3d_pixels = g_sasr_r3d_depthfail = 0;
+    g_sasr_r3d_probe_poly = -1;
 
     int nt = 0;
     for (u32 i = 0; i < F->npoly; i++) {
         if (F->poly[i].flags & GXP_TRANSLUCENT) s_order[nt++] = (u16)i;
-        else draw_poly(F, &F->poly[i], disp3d, wbuf);
+        else { s_cur_poly = (int)i; draw_poly(F, &F->poly[i], disp3d, wbuf); }
     }
     if (!(F->swap_param & 1u)) { s_sort_frame = F; qsort(s_order, (size_t)nt, sizeof s_order[0], cmp_translucent); }
-    for (int i = 0; i < nt; i++) draw_poly(F, &F->poly[s_order[i]], disp3d, wbuf);
+    for (int i = 0; i < nt; i++) { s_cur_poly = s_order[i]; draw_poly(F, &F->poly[s_order[i]], disp3d, wbuf); }
 }
 
 const u32 *sasr_raster3d_line(int y) { return s_color + (y & 255) * W; }
@@ -278,3 +291,4 @@ void sasr_raster3d_init(void)
     g_sasr_gx_on_swap = on_swap;
     g_sasr_line3d = sasr_raster3d_line;
 }
+
