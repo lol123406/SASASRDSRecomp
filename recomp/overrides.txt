@@ -1,0 +1,4 @@
+# Native replacements for guest functions.
+# Format: 0xADDRESS  c_function_name   # what it is
+# The recompiled body is kept as O_<ADDR> so the replacement can still call the original.
+# (empty: no overrides yet)
