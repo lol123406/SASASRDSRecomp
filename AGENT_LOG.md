@@ -1,7 +1,7 @@
 # AGENT_LOG: current state (keep short; move stale items to AGENT_LOG_ADDENDUM.md)
 
 ## Snapshot (2026-12-17)
-- Phase: **1 (recompiler).** Tooling done, dsd config committed. **Recompiler MVP works**: `recomp/recomp.py` emits C for all 8,496 functions into `gen/` (git-ignored, ~40 MB, 4.5 s), and it compiles warning-free with zig cc. The instruction-level difftest vs Unicorn passes on every unique instruction (44,640).
+- Phase: **2 (runtime bring-up).** Recompiler done (`recomp/recomp.py` → `gen/`, 8,496 functions, difftest passes 44,640 instructions). Host runtime boots and renders: logos, movie, title, license menu.
 - Read first: `docs/RESEARCH.md` (ROM, devices, architecture, **dsd status §3a**), then `docs/ANDROID_PLATFORM_NOTES.md` (measured Android/GPU facts from the sibling ports MC3PSPPort / Sa2Recomp / MCLA360Port).
 - ROM: `Game/Sonic and Sega All Stars Racing.nds`, **CS3E (USA)**, NitroSDK 5.3. ARM9 uncompressed, no overlays. 8,204 Thumb + 265 ARM functions in main, 27 in ITCM. Empty C++ `.exceptix`.
 - **ARM code lives inside `.rodata` (≈0x020ED000–0x020FA000): the Mobiclip video decoder** (3 entry calls from the intro glue at 0x0205F424–0x02060C58). dsd treats it as data. Now recompiled through `recomp/code_regions.txt` (see below).
@@ -22,8 +22,13 @@
 - `observations.txt`: user wishlist; re-check it each session. It includes rumble, 16:9, better/analog controls, Thor bottom-screen support, and **importing Mario Kart DS / other kart racer tracks** (→ keep the track/asset loading path data-driven and moddable).
 
 ## In-progress / partial work
-- **Host bring-up (2026-12-17): boots, plays the whole intro movie through the recompiled Mobiclip decoder, and reaches the title/menu** (steady 1 swap/frame, ~500 GX cmds/frame, sequenced music started). 9,000 headless frames, no faults. Build: `scripts\build_host.bat`, or `build_host_trace.bat` for the `SASR_TRACE` function-entry ring buffer. Run: `build\host*\sasr_host.exe <rom> [-v] [-frames N]`. The poll-site profile prints every 60 frames.
-- Nothing is drawn or heard yet: `gx.c` only unpacks and counts commands, and SND commands are only parsed. Save memory (`g_sasr_save`, 64 KB EEPROM) is served to CARD requests but not loaded or persisted by the host.
+- **Video bring-up (2026-12-17): boot logos, intro movie, title screen and the license (save profile) menu render** in headless dumps. Drive it with `build\host\sasr_host.exe <rom> -frames N -dump F1,F2 | -dumpevery N [-dumpdir D] -input F:KEY[:DUR],... [-regs]` (KEY = A B SELECT START RIGHT LEFT UP DOWN R L X Y or `Tx.y` touch). Then `.venv\Scripts\python.exe scripts\sheet.py <out.png> [dir] [cols] [scale]` makes a labelled contact sheet you can view. Timeline (no input): logos ~100-1000, movie ~1100-6750, title from ~7000 ("PRESS THE A BUTTON"); `-input 7200:A` reaches the license menu by ~7300.
+- Video architecture:
+  - `video/ds2d.c`: both 2D engines, rendered per scanline from `sched.c`. Also display capture and VRAM display mode. It is the reference path; the native path will composite layers on the GPU.
+  - `gx.c`: the geometry engine. It produces the backend-neutral **clip-space polygon list** in `sasr/gx.h` (resolution independent: the GPU renderer consumes the same list). SWAP_BUFFERS closes the frame immediately (triple-buffered), because the stream never stalls.
+  - `video/raster3d.c`: software reference rasterizer at 256x192. Feeds BG0 and capture via `g_sasr_line3d`. Missing: fog, edge marking, AA, shadow polygons, rear-plane bitmap.
+- **The game uses dual-screen 3D** (menus/title): 3D is rendered every frame, captured into bank C or D alternately (DISPCAPCNT source = 3D), and POWCNT swaps the screens. Engine A shows the capture through VRAM display mode; engine B shows the other bank as a direct-colour BG. Each screen effectively gets 30 Hz 3D. For the native single-screen 16:9 port this must become "render both scenes per frame into GPU targets", with VRAM-capture banks aliased to render targets.
+- Save memory (`g_sasr_save`, 64 KB EEPROM) is served to CARD requests but not loaded or persisted by the host. The NVRAM firmware image (`arm7hle.c`, DWC writes its user data at 0x3FA00) is memory-only too.
 - Runtime (`runtime/src/`):
   - `cpu.c`: banking, CP15, `sasr_call`, BIOS-style IRQ frame, poll profiler.
   - `sched.c`: events (video, timers, `EV_SND_ALARM`).
@@ -57,10 +62,11 @@
   - One decompiler warning: pcode error at 0x0206B8B4 in `func_0206b4c0` (the emitter also reports a dead end there: the code falls off at 0x0206B8B4).
 
 ## Next up
-1. **GX command decoder + renderer.** Decode the stream in `gx.c`, then add a renderer abstraction (GLES2 for the Shield, Vulkan/GLES3 for the Thor and Odin), then the 2D engines (BG/OBJ, needed for the menus and the movie frames). Host preview window first (Win32 + GL) so progress is visible.
-2. **Intro on device:** play the APK's 16:9 `res/raw/intro_full.m4v` via MediaCodec (user-provided research). The recompiled Mobiclip path stays as the host/fallback (it works end to end).
-3. Native sound: SSEQ/SBNK/SWAR sequencer + mixer from the SND command stream (OpenSL ES on 4.4, AAudio on 13+). Mobiclip PCM goes through the same channel commands (14 SETUP_CHANNEL_PCM).
-4. Host save persistence (`g_sasr_save`); input mapping; Android coroutine backend (armv7/aarch64 asm); `platform/android/`.
-5. Performance: flag liveness and register locals in `emit.py` (headless already ~2,000+ fps host).
-6. (optional, high value) DS↔.so function matching via the 267 shared strings (plan in `docs/ANDROID_APK_NOTES.md`); import `libssasrsa.so` into Ghidra.
-7. (user, GUI) Run dsd-ghidra `SyncDsd` against `config/arm9/config.yaml`. Still open: bottom-screen content in race; the 3D renderer's dispatch tables (Sumo .stdl vs NNS G3D).
+1. **Navigate further with `-input`:** create a license (name entry, likely touch keyboard), then main menu, then a race. Fix whatever blocks or misrenders. Check the 3D in a race against expectations (facing convention: front = CCW in NDC y-up, unverified; shadow polys; fog).
+2. **GPU renderer + host preview window** (Win32 + GL, GLSL ES 1.00-compatible so the Shield shares it): consume `SasrGxFrame` at native res, decode textures to a cache keyed by VRAM contents, composite 2D layers. Use `raster3d.c` output as the reference.
+3. **Dual-screen 3D → native:** identify the game's per-screen render passes (capture/POWCNT toggling) and render both per frame into separate targets for the single-screen 16:9 layout.
+4. Intro on device: play the APK's 16:9 `res/raw/intro_full.m4v` via MediaCodec. The recompiled Mobiclip path stays as the host/fallback.
+5. Native sound: SSEQ/SBNK/SWAR sequencer + mixer from the SND command stream (OpenSL ES on 4.4, AAudio on 13+).
+6. Host save persistence (`g_sasr_save` + the NVRAM image); Android coroutine backend; `platform/android/`.
+7. Performance: flag liveness and register locals in `emit.py` (headless ~400 fps host with the software video paths).
+8. (optional) DS↔.so function matching via shared strings; dsd-ghidra `SyncDsd` (user, GUI).
