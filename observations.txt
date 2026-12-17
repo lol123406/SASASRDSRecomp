@@ -6,7 +6,15 @@
 
 # -- wishlist --
 - Full single screen integration with no weird stretching or cropping for both menus and race UI
-- support the game's vibration
+- support the game's vibration on devices that have haptics
 - native 16:9 support
 - improved controls (improve drift reliability, analog triggers, analog steering, right analog stick support)
 - AYN Thor bottom screen support
+- maybe see how compatible mario kart DS tracks are and port them
+- try compatibility with other ds kart racer maps
+- improve render distance, implement anisotropic filtering
+- extend the amount of racers to 8 and laps to 9 through settings
+- implement a second item box system with the ability to switch, like mario kart double dash
+- frame interpolation for 120fps support
+- implement basic, low-res fitting eyecandy, like stencil shadows, tire tracks and ambient particles
+- natively port android models, textures and maps, toggleable
