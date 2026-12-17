@@ -102,6 +102,17 @@ static const char *k_fs_2d =
     "  vec3 c = mix(mix(f.rgb, vec3(1.0), u_cfg.x), vec3(0.0), u_cfg.y);\n"
     "  gl_FragColor = vec4(c, u_cfg.w > 0.5 ? f.a : 1.0);\n"
     "}\n";
+/* UI backdrop layer: brightness as k_fs_2d (u_cfg.x, .y); u_ramp: z = 1 fades the layer out from
+ * window x = u_ramp.x to u_ramp.y. */
+static const char *k_fs_bg =
+    "varying HP vec2 v_uv;\n"
+    "uniform sampler2D u_front; uniform vec4 u_cfg; uniform HP vec4 u_ramp;\n"
+    "void main() {\n"
+    "  vec4 f = texture2D(u_front, v_uv);\n"
+    "  vec3 c = mix(mix(f.rgb, vec3(1.0), u_cfg.x), vec3(0.0), u_cfg.y);\n"
+    "  float a = u_ramp.z > 0.5 ? clamp((u_ramp.y - gl_FragCoord.x) / max(u_ramp.y - u_ramp.x, 1.0), 0.0, 1.0) : 1.0;\n"
+    "  gl_FragColor = vec4(c, f.a * a);\n"
+    "}\n";
 /* Split composite over a rectangle (a_uv 0..1, top-down). u_geo (vertex): x = width of a 4:3 layer as
  * a fraction of the rectangle, y = used u extent of the GPU layer's texture. u_k (fragment): z =
  * master brightness mode (1 up, 2 down), w = its factor. u_m.x = GPU layer alpha rule
@@ -177,8 +188,8 @@ static GLuint link(const char *vs, const char *fs, const char *const *attribs, i
 }
 
 /* ------------------------------------------------------------------ state */
-static GLuint s_prog3d, s_prog2d, s_progsplit;
-static GLint u3_tex, u3_toon, u3_cfg, u3_br, u2_front, u2_cfg, us_k, us_m, us_geo;
+static GLuint s_prog3d, s_prog2d, s_progsplit, s_progbg;
+static GLint u3_tex, u3_toon, u3_cfg, u3_br, u2_front, u2_cfg, us_k, us_m, us_geo, ub_cfg, ub_ramp;
 /* 3D vertices: a ring of buffers, so a frame never re-specifies a buffer the GPU may still read
  * (drivers that do not rename, Tegra, stall on that). Quads use client-side arrays (64 bytes). */
 #define N_VBO 3
@@ -197,6 +208,7 @@ typedef struct {
 typedef struct GlVtx GlVtx;
 typedef struct {
     int valid;                      /* the target's current contents came from this snapshot */
+    u32 gen;                        /* changes with every new list */
     u32 disp3d, tex_epoch;
     float aref;
     GlVtx *vtx; u32 nv, cap_v;
@@ -451,6 +463,8 @@ static void snapshot(Snapshot *S, u32 nv, int npr, u32 disp3d, float aref)
     memcpy(S->ui, s_uipoly, (size_t)npr * sizeof *s_uipoly);
     S->nv = nv; S->nrec = npr;
     S->disp3d = disp3d; S->aref = aref; S->tex_epoch = s_tc_epoch;
+    static u32 gen;
+    S->gen = ++gen;
     S->valid = 1;
 }
 
@@ -795,6 +809,105 @@ static Batch s_uibatch[2][SASR_GX_MAX_POLYS];
 static UiXform s_uixf[SASR_GX_MAX_POLYS];
 static u8 s_uivis[SASR_GX_MAX_POLYS];
 
+/* Backdrop layers (one per screen): the polygons the rules send to the backdrop, drawn at the 3D
+ * scale, re-drawn only when the screen shows a new list. */
+static GLuint s_bd_fbo[2], s_bd_tex[2];
+static int s_bd_w, s_bd_h;
+static u32 s_bd_gen[2], s_bd_ok[2];
+
+static void bind_ui_vbo(void)
+{
+    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_ui[(s_vbo_ui_next + N_VBO - 1) % N_VBO]);
+    p_glEnableVertexAttribArray(0); p_glEnableVertexAttribArray(1); p_glEnableVertexAttribArray(2);
+    p_glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GlVtx), (const void *)offsetof(GlVtx, x));
+    p_glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GlVtx), (const void *)offsetof(GlVtx, r));
+    p_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GlVtx), (const void *)offsetof(GlVtx, s));
+}
+
+static void unbind_ui_vbo(void)
+{
+    p_glDisableVertexAttribArray(0); p_glDisableVertexAttribArray(1); p_glDisableVertexAttribArray(2);
+    p_glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+/* Draw one pass's batches (3D program, UI vertex buffer bound). */
+static void draw_ui_batches(const Batch *bt, int n, const Snapshot *P, float up, float down)
+{
+    p_glUseProgram(s_prog3d);
+    p_glActiveTexture(GL_TEXTURE1);
+    p_glBindTexture(GL_TEXTURE_2D, s_tex_toon);
+    p_glActiveTexture(GL_TEXTURE0);
+    p_glUniform4f(u3_br, up, down, 0.0f, 0.0f);
+    int blending = (P->disp3d & 8u) != 0;
+    for (int b = 0; b < n; b++) {
+        const Batch *B = &bt[b];
+        if (B->tex) {
+            p_glBindTexture(GL_TEXTURE_2D, B->tex->id);
+            if (B->tex->wrap != (B->wrap | 0x100u)) {
+                B->tex->wrap = B->wrap | 0x100u;
+                p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (B->wrap & 1u) ? ((B->wrap & 4u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
+                p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (B->wrap & 2u) ? ((B->wrap & 8u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
+            }
+        }
+        u32 mode = B->mode == 2 ? ((P->disp3d & 2u) ? 3u : 2u) : B->mode;
+        p_glUniform4f(u3_cfg, B->tex ? 1.0f : 0.0f, (float)mode, P->aref, 0.0f);
+        if (B->trans && blending) p_glEnable(GL_BLEND); else p_glDisable(GL_BLEND);
+        p_glDepthMask(B->zwrite ? GL_TRUE : GL_FALSE);
+        p_glDepthFunc(B->zequal ? GL_LEQUAL : GL_LESS);
+        p_glDrawArrays(GL_TRIANGLES, (GLint)B->first, (GLsizei)B->count);
+    }
+    p_glDisable(GL_BLEND);
+    p_glDepthMask(GL_TRUE);
+}
+
+/* Background quad with the backdrop shader: pixel rectangle (top-left origin) of the output. */
+static void bg_quad(float x0, float y0, float x1, float y1, int W, int H)
+{
+    draw_quad(x0 / (float)W * 2.0f - 1.0f, 1.0f - y1 / (float)H * 2.0f, x1 / (float)W * 2.0f - 1.0f, 1.0f - y0 / (float)H * 2.0f,
+              0.0f, 1.0f, 1.0f, 0.0f);
+}
+
+/* The screens' backdrops over the whole output: the right layer first, then the left one fading
+ * out between x0 and x1. Returns 0 when a layer is missing (the caller draws the gradient). */
+static int draw_backdrop(int W, int H, const float up[2], const float down[2])
+{
+    int scr[2], mode[2];
+    float fx0, fx1;
+    if (!ui_layout_backdrop(scr, mode, &fx0, &fx1) || !s_bd_ok[scr[0]] || !s_bd_ok[scr[1]]) return 0;
+    p_glUseProgram(s_progbg);
+    p_glActiveTexture(GL_TEXTURE0);
+    p_glEnable(GL_BLEND);
+    for (int pass = 1; pass >= 0; pass--) {
+        int sc = scr[pass];
+        int r[4];
+        ui_layout_screen_rect(sc, r);
+        p_glBindTexture(GL_TEXTURE_2D, s_bd_tex[sc]);
+        p_glUniform4f(ub_cfg, up[sc], down[sc], 0.0f, 0.0f);
+        if (pass == 0) p_glUniform4f(ub_ramp, fx0 * (float)W, fx1 * (float)W, 1.0f, 0.0f);
+        else p_glUniform4f(ub_ramp, 0.0f, 0.0f, 0.0f, 0.0f);
+        if (mode[pass] == 1) {
+            /* Cover: the full height at its own aspect, against its side; wider when needed to
+             * reach the other layer's fade. */
+            float s = (float)H / 192.0f, need = pass ? (1.0f - fx0) * (float)W : fx1 * (float)W;
+            if (256.0f * s < need) s = need / 256.0f;
+            float w = 256.0f * s, h = 192.0f * s, y0 = ((float)H - h) * 0.5f;
+            if (pass) bg_quad((float)W - w, y0, (float)W, y0 + h, W, H);
+            else bg_quad(0.0f, y0, w, y0 + h, W, H);
+        } else {
+            /* Tile: repeated at the screen's scale, aligned with the screen itself. */
+            float tw = r[2] > 0 ? (float)r[2] : 256.0f * (float)H / 192.0f, th = r[3] > 0 ? (float)r[3] : (float)H;
+            float ox = r[2] > 0 ? (float)r[0] : 0.0f, oy = r[3] > 0 ? (float)r[1] : 0.0f;
+            float xs = pass ? fx0 * (float)W : 0.0f, xe = pass ? (float)W : fx1 * (float)W;
+            for (float y = oy - th * ceilf(oy / th); y < (float)H; y += th)
+                for (float x = ox - tw * ceilf((ox - xs) / tw); x < xe; x += tw) bg_quad(x, y, x + tw, y + th, W, H);
+        }
+    }
+    p_glDisable(GL_BLEND);
+    return 1;
+}
+
+static Batch s_uibatch_bd[2][SASR_GX_MAX_POLYS];
+
 /* Shared background, then each screen's list re-drawn through the layout's per-polygon transforms
  * (DS screen pixel -> output pixel, applied in clip space so it stays perspective-correct). */
 static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
@@ -806,30 +919,26 @@ static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
         bright_of(&sp[e], &up[scr], &down[scr]);
         S[scr] = screen_snap(&sp[e]);
     }
-    const float *pos;
-    const u32 *rgb;
-    int ns = ui_layout_background(&pos, &rgb);
-    if (ns > 0) {
-        update_gradient(pos, rgb, ns);
-        p_glUseProgram(s_prog2d);
-        p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, s_tex_grad);
-        p_glUniform4f(u2_cfg, up[0] > up[1] ? up[0] : up[1], down[0] > down[1] ? down[0] : down[1], 0.0f, 0.0f);
-        draw_quad(-1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f);
-    }
-    /* Build both screens' vertices into one upload. */
+    /* Build all passes' vertices into one upload: output passes per screen, then the backdrop
+     * passes of screens that show a new list. */
     u32 nv = 0;
-    int nb[2] = { 0, 0 };
+    int nb[2] = { 0, 0 }, nbd[2] = { 0, 0 }, redraw_bd[2] = { 0, 0 };
     for (int scr = 0; scr < 2; scr++) {
         const Snapshot *P = S[scr];
         if (!P) continue;
+        redraw_bd[scr] = P->gen != s_bd_gen[scr] || !s_bd_ok[scr];
         ui_layout_screen(scr, P->ui, P->nrec, s_uixf, s_uivis);
         for (int i = 0; i < P->nrec; i++) {
-            if (!s_uivis[i]) continue;
+            int bd = s_uivis[i] == 2;
+            if (!s_uivis[i] || (bd && !redraw_bd[scr])) continue;
             const PolyRec *R = &P->rec[i];
             const UiXform *X = &s_uixf[i];
             if (nv + R->count > MAX_GL_VTX) break;
-            float ax = 256.0f * X->sx / (float)W, bx = 2.0f * (128.0f * X->sx + X->ox) / (float)W - 1.0f;
-            float ay = 192.0f * X->sy / (float)H, by = 1.0f - 2.0f * (96.0f * X->sy + X->oy) / (float)H;
+            float ax = 1.0f, bx = 0.0f, ay = 1.0f, by = 0.0f;
+            if (!bd) {
+                ax = 256.0f * X->sx / (float)W; bx = 2.0f * (128.0f * X->sx + X->ox) / (float)W - 1.0f;
+                ay = 192.0f * X->sy / (float)H; by = 1.0f - 2.0f * (96.0f * X->sy + X->oy) / (float)H;
+            }
             Batch cur = { nv, R->count, R->tex, R->wrap, R->mode, R->trans, R->zwrite, R->zequal };
             for (u32 k = 0; k < R->count; k++) {
                 GlVtx v = P->vtx[R->first + k];
@@ -843,60 +952,76 @@ static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
                 v.y = ay * v.y + by * v.w;
                 s_uivtx[nv++] = v;
             }
-            Batch *last = nb[scr] ? &s_uibatch[scr][nb[scr] - 1] : NULL;
+            Batch *list = bd ? s_uibatch_bd[scr] : s_uibatch[scr];
+            int *cnt = bd ? &nbd[scr] : &nb[scr];
+            Batch *last = *cnt ? &list[*cnt - 1] : NULL;
             if (last && last->tex == cur.tex && last->wrap == cur.wrap && last->mode == cur.mode && last->trans == cur.trans &&
                 last->zwrite == cur.zwrite && last->zequal == cur.zequal && last->first + last->count == cur.first)
                 last->count += cur.count;
             else
-                s_uibatch[scr][nb[scr]++] = cur;
+                list[(*cnt)++] = cur;
         }
     }
-    if (!nv) return;
     s_st.uipolys += (u32)((S[0] ? S[0]->nrec : 0) + (S[1] ? S[1]->nrec : 0));
-    s_st.uidraws += (u32)(nb[0] + nb[1]);
-    upload_toon();
-    p_glUseProgram(s_prog3d);
-    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_ui[s_vbo_ui_next]);
-    s_vbo_ui_next = (s_vbo_ui_next + 1) % N_VBO;
-    p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * sizeof(GlVtx)), s_uivtx, GL_STREAM_DRAW);
-    p_glEnableVertexAttribArray(0); p_glEnableVertexAttribArray(1); p_glEnableVertexAttribArray(2);
-    p_glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GlVtx), (const void *)offsetof(GlVtx, x));
-    p_glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GlVtx), (const void *)offsetof(GlVtx, r));
-    p_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GlVtx), (const void *)offsetof(GlVtx, s));
-    p_glActiveTexture(GL_TEXTURE1);
-    p_glBindTexture(GL_TEXTURE_2D, s_tex_toon);
-    p_glActiveTexture(GL_TEXTURE0);
+    s_st.uidraws += (u32)(nb[0] + nb[1] + nbd[0] + nbd[1]);
+    if (nv) {
+        p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_ui[s_vbo_ui_next]);
+        s_vbo_ui_next = (s_vbo_ui_next + 1) % N_VBO;
+        p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * sizeof(GlVtx)), s_uivtx, GL_STREAM_DRAW);
+        upload_toon();
+    }
+    /* Backdrop layers. */
+    int want_w = 256 * s_cfg.scale, want_h = 192 * s_cfg.scale;
+    for (int scr = 0; scr < 2; scr++) {
+        if (!S[scr] || !redraw_bd[scr]) continue;
+        if (!s_bd_fbo[scr] || s_bd_w != want_w) {
+            if (!s_bd_fbo[scr]) p_glGenFramebuffers(1, &s_bd_fbo[scr]);
+            p_glBindFramebuffer(GL_FRAMEBUFFER, s_bd_fbo[scr]);
+            if (s_bd_tex[scr]) {
+                p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+                p_glDeleteTextures(1, &s_bd_tex[scr]);
+            }
+            s_bd_tex[scr] = new_texture(want_w, want_h, GL_LINEAR, NULL);
+            p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_bd_tex[scr], 0);
+            if (scr == 1) { s_bd_w = want_w; s_bd_h = want_h; }
+        }
+        p_glBindFramebuffer(GL_FRAMEBUFFER, s_bd_fbo[scr]);
+        p_glViewport(0, 0, want_w, want_h);
+        p_glClearColor(0, 0, 0, 0);
+        p_glClear(GL_COLOR_BUFFER_BIT);
+        s_bd_gen[scr] = S[scr]->gen;
+        s_bd_ok[scr] = nbd[scr] > 0;
+        if (!nbd[scr]) continue;
+        bind_ui_vbo();
+        draw_ui_batches(s_uibatch_bd[scr], nbd[scr], S[scr], 0.0f, 0.0f);
+        unbind_ui_vbo();
+    }
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);
+    p_glViewport(0, 0, W, H);
+    /* Background: the screens' backdrops, else the gradient. */
+    if (!draw_backdrop(W, H, up, down)) {
+        const float *pos;
+        const u32 *rgb;
+        int ns = ui_layout_background(&pos, &rgb);
+        if (ns > 0) {
+            update_gradient(pos, rgb, ns);
+            p_glUseProgram(s_prog2d);
+            p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, s_tex_grad);
+            p_glUniform4f(u2_cfg, up[0] > up[1] ? up[0] : up[1], down[0] > down[1] ? down[0] : down[1], 0.0f, 0.0f);
+            draw_quad(-1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+        }
+    }
+    if (!nb[0] && !nb[1]) return;
+    bind_ui_vbo();
     p_glEnable(GL_DEPTH_TEST);
     for (int scr = 0; scr < 2; scr++) {
-        const Snapshot *P = S[scr];
-        if (!P || !nb[scr]) continue;
+        if (!S[scr] || !nb[scr]) continue;
         p_glDepthMask(GL_TRUE);
         p_glClear(GL_DEPTH_BUFFER_BIT);         /* each screen's list has its own depth */
-        p_glUniform4f(u3_br, up[scr], down[scr], 0.0f, 0.0f);
-        int blending = (P->disp3d & 8u) != 0;
-        for (int b = 0; b < nb[scr]; b++) {
-            const Batch *B = &s_uibatch[scr][b];
-            if (B->tex) {
-                p_glBindTexture(GL_TEXTURE_2D, B->tex->id);
-                if (B->tex->wrap != (B->wrap | 0x100u)) {
-                    B->tex->wrap = B->wrap | 0x100u;
-                    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (B->wrap & 1u) ? ((B->wrap & 4u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
-                    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (B->wrap & 2u) ? ((B->wrap & 8u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
-                }
-            }
-            u32 mode = B->mode == 2 ? ((P->disp3d & 2u) ? 3u : 2u) : B->mode;
-            p_glUniform4f(u3_cfg, B->tex ? 1.0f : 0.0f, (float)mode, P->aref, 0.0f);
-            if (B->trans && blending) p_glEnable(GL_BLEND); else p_glDisable(GL_BLEND);
-            p_glDepthMask(B->zwrite ? GL_TRUE : GL_FALSE);
-            p_glDepthFunc(B->zequal ? GL_LEQUAL : GL_LESS);
-            p_glDrawArrays(GL_TRIANGLES, (GLint)B->first, (GLsizei)B->count);
-        }
+        draw_ui_batches(s_uibatch[scr], nb[scr], S[scr], up[scr], down[scr]);
     }
-    p_glDisable(GL_BLEND);
     p_glDisable(GL_DEPTH_TEST);
-    p_glDepthMask(GL_TRUE);
-    p_glDisableVertexAttribArray(0); p_glDisableVertexAttribArray(1); p_glDisableVertexAttribArray(2);
-    p_glBindBuffer(GL_ARRAY_BUFFER, 0);
+    unbind_ui_vbo();
 }
 
 static void compose(int W, int H)
@@ -1038,6 +1163,11 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     s_prog3d = link(k_vs_3d, k_fs_3d, a3, 3);
     s_prog2d = link(k_vs_2d, k_fs_2d, a2, 2);
     s_progsplit = link(k_vs_split, k_fs_split, a2, 2);
+    s_progbg = link(k_vs_2d, k_fs_bg, a2, 2);
+    ub_cfg = p_glGetUniformLocation(s_progbg, "u_cfg");
+    ub_ramp = p_glGetUniformLocation(s_progbg, "u_ramp");
+    p_glUseProgram(s_progbg);
+    p_glUniform1i(p_glGetUniformLocation(s_progbg, "u_front"), 0);
     u3_tex = p_glGetUniformLocation(s_prog3d, "u_tex");
     u3_toon = p_glGetUniformLocation(s_prog3d, "u_toon");
     u3_cfg = p_glGetUniformLocation(s_prog3d, "u_cfg");

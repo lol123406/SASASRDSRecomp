@@ -12,6 +12,14 @@
  *   layout NAME pair|single     pair: both screens side by side (bottom left, top right);
  *                               single: the top screen alone at full height
  *   background NAME none|gradient POS:RRGGBB ...   shared background behind both screens
+ *   background NAME backdrop LEFT:MODE RIGHT:MODE X0 X1
+ *                               the screens' own backgrounds (polygons with the 'backdrop'
+ *                               action, e.g. the scrolling SEGA pattern and clouds) fill the
+ *                               output: LEFT/RIGHT = top|bottom, MODE = tile (repeated at the
+ *                               screen scale, aligned with that screen) | cover (fills the
+ *                               height, keeps its aspect, anchored to its side); the left layer
+ *                               fades out between X0 and X1 (fractions of the width). The
+ *                               gradient, if given too, shows when a screen has no backdrop.
  *   set NAME KEY VALUE          pair_top, pair_width, margin (fractions of the output)
  *   rule NAME top|bottom|any [conditions] : ACTION
  *       conditions: in X0 Y0 X1 Y1 (bounding box inside, DS pixels), cover (bounding box covers
@@ -19,7 +27,8 @@
  *                   20.12: the UI draws its layers at w 4096, 4064, 4032, ...; 4096 = background),
  *                   wider N / narrower N (bounding box width)
  *       actions: keep | hide | stretch (to the output width) | fill (the whole output) |
- *                corner SCALE | move top|bottom DX DY
+ *                corner SCALE | bar SCALE | move top|bottom DX DY | backdrop
+ *       bar: like corner, but stretched across the output width (between the margins).
  *       corner: touching polygons form groups; a group is anchored to the bottom-left, bottom
  *       centre or bottom-right output corner by its centre (thirds of the screen), at SCALE times
  *       the screen scale. The first matching rule wins; no match = keep. */
@@ -41,10 +50,14 @@ const char *ui_layout_scene(void);          /* current scene name ("" = none) */
 
 /* Per composited frame, before the screens. */
 void ui_layout_begin(int W, int H);
-/* One screen's polygons (0 top, 1 bottom): a transform per polygon; vis[i] = 0 when hidden. */
+/* One screen's polygons (0 top, 1 bottom): a transform per polygon; vis[i] = 0 hidden, 1 drawn
+ * into the output, 2 drawn into the screen's backdrop layer (untransformed). */
 void ui_layout_screen(int screen, const UiPoly *p, int n, UiXform *xf, u8 *vis);
 /* Background: number of gradient stops (0 = none), positions 0..1 and RGB. */
 int ui_layout_background(const float **pos, const u32 **rgb);
+/* Backdrop composition (see "background ... backdrop"): returns 0 when the scene has none.
+ * scr = screen (0 top, 1 bottom), mode 0 tile / 1 cover; [0] left layer, [1] right layer. */
+int ui_layout_backdrop(int scr[2], int mode[2], float *x0, float *x1);
 /* Output rectangle of a screen's own area ({x, y, w, h}; w = 0 when the screen has none). */
 void ui_layout_screen_rect(int screen, int r[4]);
 /* Window point -> bottom-screen touch coordinates, through moved and anchored elements. */

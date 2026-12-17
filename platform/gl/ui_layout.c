@@ -27,20 +27,23 @@ static const char *k_default_rules =
     "rule title bottom in 0 140 256 172 w<4096 : move top 0 16\n"
     "rule title bottom : hide\n"
     "\n"
-    "# Menus: both screens side by side on one shared background; the bottom strip's button\n"
-    "# prompts to the output corners, larger; the strip's full-width bar dropped. Full-screen\n"
-    "# quads in front of the background (modal dims, fades) cover the whole output.\n"
+    "# Menus (docs/crudetemplate2.png, crudebuycarscreen.png, crudetrackselect.png): both\n"
+    "# screens side by side, each half the output wide; behind them the screens' own scrolling\n"
+    "# backgrounds (SEGA pattern left, clouds right, crossfaded); the bottom strip's button\n"
+    "# prompts to the output corners, larger, under its bar stretched across the output.\n"
+    "# Full-screen quads in front of the background (modal dims, fades) cover the whole output.\n"
     "layout menu pair\n"
+    "background menu backdrop bottom:tile top:cover 0.31 0.68\n"
     "background menu gradient 0:010745 0.31:010745 0.5:013E77 0.68:0092C1 1:00D7FF\n"
-    "set menu pair_top 0.04\n"
-    "set menu pair_width 0.96\n"
+    "set menu pair_top 0.015\n"
+    "set menu pair_width 1.0\n"
     "set menu margin 0.02\n"
-    "rule menu any w>=4096 : hide\n"
+    "rule menu any w>=4096 : backdrop\n"
     "rule menu any cover notex : fill\n"
-    "rule menu bottom in 0 150 256 192 wider 128 : hide\n"
+    "rule menu bottom in 0 150 256 192 wider 128 : bar 1.35\n"
     "rule menu bottom in 0 150 256 192 : corner 1.35\n";
 
-enum { A_KEEP, A_HIDE, A_STRETCH, A_FILL, A_CORNER, A_MOVE };
+enum { A_KEEP, A_HIDE, A_STRETCH, A_FILL, A_CORNER, A_BAR, A_MOVE, A_BACKDROP };
 #define MAX_SCENES 16
 #define MAX_PATTERNS 64
 #define MAX_RULES 128
@@ -54,6 +57,8 @@ typedef struct {
     float stop_pos[MAX_STOPS];
     u32 stop_rgb[MAX_STOPS];
     float pair_top, pair_width, margin;
+    int backdrop, bd_scr[2], bd_mode[2];
+    float bd_x0, bd_x1;
 } Scene;
 typedef struct { int scene; char pat[96]; } Pattern;     /* scene -1 = no change */
 typedef struct {
@@ -121,6 +126,19 @@ static int parse(RuleSet *rs, const char *text)
             int s = find_scene(rs, tok[1], 1);
             if (s < 0) { bad = 1; goto done; }
             Scene *S = &rs->scene[s];
+            if (!strcmp(tok[2], "backdrop")) {
+                if (nt != 7) { bad = 1; goto done; }
+                for (int k = 0; k < 2; k++) {
+                    const char *t = tok[3 + k];
+                    S->bd_scr[k] = !strncmp(t, "top:", 4) ? 0 : !strncmp(t, "bottom:", 7) ? 1 : -1;
+                    const char *m = strchr(t, ':');
+                    S->bd_mode[k] = m && !strcmp(m + 1, "cover") ? 1 : m && !strcmp(m + 1, "tile") ? 0 : -1;
+                    if (S->bd_scr[k] < 0 || S->bd_mode[k] < 0) { bad = 1; goto done; }
+                }
+                S->bd_x0 = (float)atof(tok[5]); S->bd_x1 = (float)atof(tok[6]);
+                S->backdrop = 1;
+                goto done;
+            }
             S->nstops = 0;
             if (!strcmp(tok[2], "gradient"))
                 for (int i = 3; i < nt && S->nstops < MAX_STOPS; i++) {
@@ -167,6 +185,8 @@ static int parse(RuleSet *rs, const char *text)
             else if (!strcmp(a, "stretch")) r->action = A_STRETCH;
             else if (!strcmp(a, "fill")) r->action = A_FILL;
             else if (!strcmp(a, "corner") && i + 2 < nt) { r->action = A_CORNER; r->a0 = (float)atof(tok[i + 2]); }
+            else if (!strcmp(a, "bar") && i + 2 < nt) { r->action = A_BAR; r->a0 = (float)atof(tok[i + 2]); }
+            else if (!strcmp(a, "backdrop")) r->action = A_BACKDROP;
             else if (!strcmp(a, "move") && i + 4 < nt) {
                 r->action = A_MOVE;
                 r->a0 = !strcmp(tok[i + 2], "bottom") ? 1.0f : 0.0f;
@@ -213,6 +233,15 @@ int ui_layout_load(const char *text)
 static const Scene *cur_scene(void) { int s = s_scene; return s >= 0 && s < s_rs.nscene ? &s_rs.scene[s] : NULL; }
 int ui_layout_kind(void) { const Scene *S = cur_scene(); return S ? S->layout : UI_LAYOUT_NONE; }
 const char *ui_layout_scene(void) { const Scene *S = cur_scene(); return S ? S->name : ""; }
+
+int ui_layout_backdrop(int scr[2], int mode[2], float *x0, float *x1)
+{
+    const Scene *S = cur_scene();
+    if (!S || !S->backdrop) return 0;
+    for (int k = 0; k < 2; k++) { scr[k] = S->bd_scr[k]; mode[k] = S->bd_mode[k]; }
+    *x0 = S->bd_x0; *x1 = S->bd_x1;
+    return 1;
+}
 
 int ui_layout_background(const float **pos, const u32 **rgb)
 {
@@ -325,6 +354,15 @@ void ui_layout_screen(int scr, const UiPoly *p, int n, UiXform *xf, u8 *vis)
         vis[i] = 1;
         switch (action) {
         case A_HIDE: vis[i] = 0; break;
+        case A_BACKDROP: vis[i] = 2; xf[i] = *B; break;
+        case A_BAR: {
+            float cs = r->a0 * B->sx, wd = p[i].x1 - p[i].x0;
+            xf[i].sy = cs;
+            xf[i].oy = fh - m - 192.0f * cs;
+            xf[i].sx = wd > 0.0f ? (fw - 2.0f * m) / wd : cs;
+            xf[i].ox = m - p[i].x0 * xf[i].sx;
+            break;
+        }
         case A_STRETCH:
             xf[i] = *B;
             xf[i].sx = fw / 256.0f; xf[i].ox = 0.0f;
@@ -351,7 +389,7 @@ void ui_layout_screen(int scr, const UiPoly *p, int n, UiXform *xf, u8 *vis)
             if (s_rect[scr][2] == 0) vis[i] = 0;        /* the screen has no area of its own */
             break;
         }
-        if (scr == 1 && vis[i] && action != A_KEEP) add_touch(p[i].x0, p[i].y0, p[i].x1, p[i].y1, &xf[i]);
+        if (scr == 1 && vis[i] == 1 && action != A_KEEP && action != A_BAR) add_touch(p[i].x0, p[i].y0, p[i].x1, p[i].y1, &xf[i]);
     }
 }
 
