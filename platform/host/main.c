@@ -1,6 +1,8 @@
 /* Host (desktop) bring-up driver: boots the recompiled ARM9 code headless and reports progress.
  * Usage: sasr_host <rom.nds> [-v] [-regs] [-frames N] [-dump F1,F2,... | -dumpevery N] [-dumpdir DIR]
- *        [-input F:KEY[:DUR],...]
+ *        [-input F:KEY[:DUR],...] [-window | -glhidden] [-scale N] [-nothrottle]
+ * -window opens the GL preview (keys in win_gl.c); -glhidden renders GL offscreen so dumps also
+ * write frame_N_gl.bmp (the GPU composite).
  * Dumps are BMPs of both screens stacked (top screen first), named frame_NNNNNN.bmp. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +11,8 @@
 #include "sasr/runtime.h"
 #include "sasr/video.h"
 #include "sasr/gx.h"
+#include "win_gl.h"
+#include "../gl/gl_renderer.h"
 
 u64 sasr_gx_stat_commands(void);
 u64 sasr_gx_stat_swaps(void);
@@ -59,6 +63,7 @@ static void apply_input(long frame)
 }
 
 static int s_dump3d;
+static int s_gl, s_gl_visible = 1, s_gl_scale = 3, s_throttle = 1;
 
 static void write_bmp(const char *path, const u32 *px, int w, int h)
 {
@@ -95,6 +100,19 @@ static void dump_3d(long n)
     char path[512];
     snprintf(path, sizeof path, "%s/frame_%06ld_3d.bmp", s_dump_dir, n);
     write_bmp(path, px, SASR_SCREEN_W, SASR_SCREEN_H);
+}
+
+static void dump_gl(long n)
+{
+    int w, h;
+    sasr_win_size(&w, &h);
+    u32 *px = malloc((size_t)w * (size_t)h * 4u);
+    if (!px) return;
+    sasr_glr_read(px, w, h);
+    char path[512];
+    snprintf(path, sizeof path, "%s/frame_%06ld_gl.bmp", s_dump_dir, n);
+    write_bmp(path, px, w, h);
+    free(px);
 }
 
 static void dump_frame(long n)
@@ -167,9 +185,16 @@ static void on_vblank(void *user)
                IO16(0x1050), IO16(0x1052));
     }
     apply_input(s_frames);
+    if (s_gl) {
+        int touch, tx, ty;
+        u32 k = sasr_win_keys(&touch, &tx, &ty);
+        g_sasr_keys |= k;
+        if (touch && !g_sasr_touch_down) { g_sasr_touch_down = 1; g_sasr_touch_x = tx; g_sasr_touch_y = ty; }
+        if (!sasr_win_frame(s_throttle)) { SLOG_I("window closed at frame %ld", s_frames); exit(0); }
+    }
     int want = s_dump_every > 0 && s_frames % s_dump_every == 0;
     for (int i = 0; i < s_ndump && !want; i++) want = s_dump_list[i] == s_frames;
-    if (want) dump_frame(s_frames);
+    if (want) { dump_frame(s_frames); if (s_gl) dump_gl(s_frames); }
     if (s_max_frames >= 0 && s_frames >= s_max_frames) {
         SLOG_I("reached %ld frames, exiting", s_frames);
         exit(0);
@@ -221,6 +246,10 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "-v")) g_sasr_log_level = SASR_LOG_DEBUG;
         else if (!strcmp(argv[i], "-regs")) s_dump_regs = 1;
         else if (!strcmp(argv[i], "-dump3d")) s_dump3d = 1;
+        else if (!strcmp(argv[i], "-window")) s_gl = 1;
+        else if (!strcmp(argv[i], "-glhidden")) { s_gl = 1; s_gl_visible = 0; s_throttle = 0; }
+        else if (!strcmp(argv[i], "-nothrottle")) s_throttle = 0;
+        else if (!strcmp(argv[i], "-scale") && i + 1 < argc) s_gl_scale = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-input") && i + 1 < argc) parse_input(argv[++i]);
         else if (!strcmp(argv[i], "-dumpevery") && i + 1 < argc) s_dump_every = atol(argv[++i]);
         else if (!strcmp(argv[i], "-dumpdir") && i + 1 < argc) s_dump_dir = argv[++i];
@@ -241,6 +270,10 @@ int main(int argc, char **argv)
     fclose(f);
     setvbuf(stderr, NULL, _IONBF, 0);
 
+    if (s_gl) {
+        if (!sasr_win_open(1280, 720, s_gl_visible, s_gl_scale)) { fprintf(stderr, "GL window failed\n"); return 1; }
+        g_sasr_video_gpu3d = 1;
+    }
     g_sasr_platform.vblank = on_vblank;
     s_t0 = clock();
     Cpu *c = sasr_boot(rom, (size_t)size);

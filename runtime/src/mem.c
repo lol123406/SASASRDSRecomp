@@ -1,6 +1,7 @@
 /* Slow-path memory: everything that is not main RAM / ITCM / DTCM. */
 #include <string.h>
 #include "sasr/runtime.h"
+#include "sasr/video.h"
 
 u8 g_palette[0x800];
 u8 g_oam[0x800];
@@ -91,6 +92,28 @@ u8 *sasr_vram_objext_ptr(int engine)
 /* Bumped on every remap so renderers can invalidate cached views. */
 u32 g_sasr_vram_map_gen;
 
+/* Write generations per 16 KB page of g_vram: a page's value is the global write counter at its
+ * last write, so "max over the pages a texture covers" changes exactly when its bytes may have. */
+u32 g_sasr_vram_page_gen[SASR_VRAM_PAGES];
+static u32 s_vram_write_counter;
+void sasr_vram_touch(u32 vram_off) { g_sasr_vram_page_gen[(vram_off >> 14) % SASR_VRAM_PAGES] = ++s_vram_write_counter; }
+
+static u32 gen_of(u32 p) { return p ? g_sasr_vram_page_gen[((p - 1u) >> 14) % SASR_VRAM_PAGES] : 0; }
+
+u32 sasr_vram_tex_gen(u32 off, u32 len)
+{
+    u32 g = g_sasr_vram_map_gen << 20, m = 0;
+    for (u32 a = off & ~0x3FFFu; a < off + len; a += 0x4000) { u32 v = gen_of(s_tex_page[(a >> 14) & 31u]); if (v > m) m = v; }
+    return g ^ m;
+}
+
+u32 sasr_vram_texpal_gen(u32 off, u32 len)
+{
+    u32 g = g_sasr_vram_map_gen << 20, m = 0;
+    for (u32 a = off & ~0x3FFFu; a < off + len; a += 0x4000) { if ((a >> 14) < 6) { u32 v = gen_of(s_texpal_page[a >> 14]); if (v > m) m = v; } }
+    return g ^ m;
+}
+
 void sasr_vram_remap(void)
 {
     memset(s_page, 0, sizeof s_page);
@@ -172,6 +195,7 @@ static void slow_write(u32 a, u32 v, int size)
     if ((a >> 24) == 0x04) { sasr_io_write(a, v, size); return; }
     u8 *p = region_ptr(a, 1, size);
     if (p) {
+        if ((a >> 24) == 0x06) sasr_vram_touch((u32)(p - g_vram));
         if (size == 4) memcpy(p, &v, 4);
         else if (size == 2) { u16 h = (u16)v; memcpy(p, &h, 2); }
         else *p = (u8)v;

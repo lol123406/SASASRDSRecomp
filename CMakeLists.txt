@@ -43,6 +43,7 @@ add_library(sasr_runtime STATIC
   runtime/src/gx.c
   runtime/src/video/ds2d.c
   runtime/src/video/raster3d.c
+  runtime/src/video/texture.c
   runtime/src/arm7hle.c
   runtime/src/log.c
   runtime/src/coro.c
@@ -52,7 +53,10 @@ target_include_directories(sasr_runtime PUBLIC runtime/include)
 target_compile_options(sasr_runtime PRIVATE ${SASR_WARN} -fwrapv)
 
 if(SASR_BUILD_HOST)
-  add_executable(sasr_host platform/host/main.c)
+  add_executable(sasr_host platform/host/main.c platform/host/win_gl.c platform/gl/gl_renderer.c)
+  if(WIN32)
+    target_link_libraries(sasr_host PRIVATE opengl32 gdi32 user32)
+  endif()
   # Generated code and runtime reference each other.
   target_link_libraries(sasr_host PRIVATE sasr_runtime sasr_gen sasr_runtime)
   target_compile_options(sasr_host PRIVATE ${SASR_WARN})

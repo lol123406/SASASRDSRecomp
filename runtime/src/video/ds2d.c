@@ -7,6 +7,7 @@
 
 #define OPAQUE 0x80000000u
 #define C18_MASK 0x3FFFFu
+#define V3D 0x40000000u          /* virtual 3D layer pixel (GPU split mode) */
 
 SasrLine3D g_sasr_line3d;
 
@@ -23,7 +24,14 @@ typedef struct {
     u8 objprio[256], objflag[256], objwin[256];
     u32 line_c18[256];          /* composited line before master brightness (capture source) */
     u32 frame[SASR_SCREEN_W * SASR_SCREEN_H];
+    /* GPU split output (engine A only), RGBA8: 2D above the 3D layer (alpha = coverage/blend) and
+     * the 2D seen through transparent 3D. */
+    u32 front[SASR_SCREEN_W * SASR_SCREEN_H], back[SASR_SCREEN_W * SASR_SCREEN_H];
+    int split_lines;            /* lines of the current frame rendered in split mode */
+    u32 bright_reg;             /* MASTER_BRIGHT at the last split line */
 } Engine;
+
+int g_sasr_video_gpu3d;
 
 static Engine s_eng[2];
 static int s_capture_active;
@@ -315,7 +323,13 @@ static inline int in_window(u32 hreg, u32 vreg, int x, int y)
     return inx && iny;
 }
 
-static void compose_line(Engine *E, int y)
+static inline u32 c18_to_rgb8(u32 c)
+{
+    u32 r = c & 63u, g = (c >> 6) & 63u, b = (c >> 12) & 63u;
+    return ((r << 2) | (r >> 4)) | (((g << 2) | (g >> 4)) << 8) | (((b << 2) | (b >> 4)) << 16);
+}
+
+static void compose_line(Engine *E, int y, int split)
 {
     u32 dispcnt = IO32(E->io);
     u32 io = E->io;
@@ -331,6 +345,8 @@ static void compose_line(Engine *E, int y)
     if (bldy > 16) bldy = 16;
     u32 wins = (dispcnt >> 13) & 7u;
     u32 backdrop = c15_to_c18(E->bgpal[0]);
+    u32 *front = E->front + y * 256, *back = E->back + y * 256;
+    if (split) { E->split_lines++; E->bright_reg = IO16(io + 0x6C); }
     for (int x = 0; x < 256; x++) {
         u32 mask = 0x3F;
         if (wins) {
@@ -339,22 +355,49 @@ static void compose_line(Engine *E, int y)
             if ((wins & 2) && in_window(IO16(io + 0x42), IO16(io + 0x46), x, y)) mask = (IO16(io + 0x48) >> 8) & 0x3Fu;
             if ((wins & 1) && in_window(IO16(io + 0x40), IO16(io + 0x44), x, y)) mask = IO16(io + 0x48) & 0x3Fu;
         }
-        int top = 5, second = 5;
-        u32 ctop = backdrop, csec = backdrop;
+        /* The top three layers, front to back (5 = backdrop). */
+        int id[3] = { 5, 5, 5 };
+        u32 col[3] = { backdrop, backdrop, backdrop };
         int found = 0;
-        for (int p = 0; p < 4 && found < 2; p++) {
+        for (int p = 0; p < 4 && found < 3; p++) {
             if ((enabled & 0x10u) && (mask & 0x10u) && (E->obj[x] & OPAQUE) && E->objprio[x] == p) {
-                if (!found) { top = 4; ctop = E->obj[x]; } else { second = 4; csec = E->obj[x]; }
-                found++;
+                id[found] = 4; col[found] = E->obj[x]; found++;
             }
-            for (int n = 0; n < 4 && found < 2; n++) {
+            for (int n = 0; n < 4 && found < 3; n++) {
                 if (bgprio[n] != p || !(enabled & (1u << n)) || !(mask & (1u << n)) || !(E->bg[n][x] & OPAQUE)) continue;
-                if (!found) { top = n; ctop = E->bg[n][x]; } else { second = n; csec = E->bg[n][x]; }
-                found++;
+                id[found] = n; col[found] = E->bg[n][x]; found++;
+            }
+        }
+        int top = id[0], second = id[1];
+        u32 ctop = col[0], csec = col[1];
+        int sec_t2 = (t2 >> second) & 1u;
+        int fx = (mask & 0x20u) && ((t1 >> top) & 1u);
+        if (split) {
+            if (top == 0) {
+                /* 3D on top: the GPU draws it; fades of the 3D layer go in front as a mix. */
+                back[x] = c18_to_rgb8(csec) | 0xFF000000u;
+                if (fx && effect == 2) front[x] = 0x00FFFFFFu | (bldy * 255u / 16u) << 24;
+                else if (fx && effect == 3) front[x] = (bldy * 255u / 16u) << 24;
+                else front[x] = 0;
+                E->line_c18[x] = csec & C18_MASK;
+                continue;
+            }
+            if (second == 0) {
+                /* 2D over 3D: blends become a partial-alpha front layer. */
+                u32 a = 16;
+                if (top == 4 && (E->objflag[x] & OF_BITMAP) && sec_t2) a = ((ctop >> 18) & 15u) + 1u;
+                else if (top == 4 && (E->objflag[x] & OF_SEMI) && sec_t2) a = eva;
+                else if (fx && effect == 1 && sec_t2) a = eva;
+                u32 c = ctop & C18_MASK;
+                if (a == 16 && fx && effect == 2) c = brighten(c, bldy);
+                else if (a == 16 && fx && effect == 3) c = darken(c, bldy);
+                front[x] = c18_to_rgb8(c) | ((a * 255u / 16u) << 24);
+                back[x] = c18_to_rgb8(col[2]) | 0xFF000000u;
+                E->line_c18[x] = c;
+                continue;
             }
         }
         u32 out = ctop & C18_MASK;
-        int sec_t2 = (t2 >> second) & 1u;
         if (top == 4 && (E->objflag[x] & (OF_SEMI | OF_BITMAP)) && sec_t2) {
             if (E->objflag[x] & OF_BITMAP) {
                 u32 a = ((ctop >> 18) & 15u) + 1u;
@@ -368,12 +411,13 @@ static void compose_line(Engine *E, int y)
             for (int sh = 0; sh < 18; sh += 6)
                 o |= ((((ctop >> sh) & 63u) * (a + 1u) + ((csec >> sh) & 63u) * (31u - a)) >> 5) << sh;
             out = o;
-        } else if ((mask & 0x20u) && ((t1 >> top) & 1u)) {
+        } else if (fx) {
             if (effect == 1 && sec_t2) out = blend_alpha(ctop, csec, eva, evb);
             else if (effect == 2) out = brighten(out, bldy);
             else if (effect == 3) out = darken(out, bldy);
         }
         E->line_c18[x] = out;
+        if (split) { front[x] = c18_to_rgb8(out) | 0xFF000000u; back[x] = front[x]; }
     }
 }
 
@@ -438,6 +482,7 @@ static void capture_line(int y, const u32 *line3d)
             out |= (u32)((aa && eva) || (ba && evb)) << 15;
         }
         u8 *d = wbank + ((woff + x * 2u) & 0x1FFFFu);
+        if (x == 0 || ((woff + x * 2u) & 0x3FFFu) == 0) sasr_vram_touch((u32)(d - g_vram));
         d[0] = (u8)out; d[1] = (u8)(out >> 8);
     }
 }
@@ -472,11 +517,14 @@ void sasr_video_line(int y)
         Engine *E = &s_eng[e];
         u32 dispcnt = IO32(E->io);
         int bgmode = dispcnt & 7u;
+        int split = e == 0 && g_sasr_video_gpu3d && (dispcnt & 8u) && ((dispcnt >> 16) & 3u) == 1u && !(dispcnt & 0x80u);
+        if (y == 0) E->split_lines = 0;
         latch_affine(E, y);
         for (int n = 0; n < 4; n++) {
             int type = k_bg_types[bgmode][n];
             if (!(dispcnt & (0x100u << n)) || type == BG_NONE) { memset(E->bg[n], 0, sizeof E->bg[n]); continue; }
             if (n == 0 && e == 0 && (dispcnt & 8u)) {
+                if (split) { for (int x = 0; x < 256; x++) E->bg[0][x] = OPAQUE | V3D; continue; }
                 for (int x = 0; x < 256; x++) {
                     u32 p = line3d ? line3d[x] : 0;
                     E->bg[0][x] = ((p >> 18) & 31u) ? (p | OPAQUE) : 0;
@@ -487,7 +535,7 @@ void sasr_video_line(int y)
             else if (n >= 2) render_affine(E, n, type, E->bg[n]);
         }
         render_objs(E, y);
-        compose_line(E, y);
+        compose_line(E, y, split);
         step_affine(E);
         finish_line(E, y);
     }
@@ -503,4 +551,13 @@ void sasr_video_frame_done(void)
 }
 
 const u32 *sasr_video_frame(int engine) { return s_eng[engine & 1].frame; }
+
+int sasr_video_split(SasrSplitFrame *out)
+{
+    Engine *E = &s_eng[0];
+    out->front = E->front;
+    out->back = E->back;
+    out->bright = E->bright_reg;
+    return out->split = E->split_lines > 0;
+}
 int sasr_video_top_engine(void) { return (IO16(0x304) & 0x8000u) ? 0 : 1; }

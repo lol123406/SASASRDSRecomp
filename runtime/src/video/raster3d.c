@@ -24,85 +24,6 @@ int g_sasr_r3d_probe = 128 + 96 * W, g_sasr_r3d_probe_poly = -1;   /* debug: las
 u32 g_sasr_r3d_probe_info[8];
 static int s_cur_poly;   /* debug: pixels written / depth-rejected in the last frame */
 
-/* ------------------------------------------------------------------ textures */
-static inline u32 vtex8(u32 off) { const u8 *p = sasr_vram_tex_ptr(off & 0x7FFFFu); return p ? *p : 0; }
-static inline u32 vtex16(u32 off) { const u8 *p = sasr_vram_tex_ptr(off & 0x7FFFEu); return p ? (u32)(p[0] | (p[1] << 8)) : 0; }
-static inline u32 vpal16(u32 off) { const u8 *p = sasr_vram_texpal_ptr(off & 0x1FFFEu); return p ? (u32)(p[0] | (p[1] << 8)) : 0; }
-
-static inline int wrap_coord(int c, int size, int repeat, int flip)
-{
-    if (!repeat) return c < 0 ? 0 : c >= size ? size - 1 : c;
-    if (flip) {
-        int period = size * 2;
-        c = ((c % period) + period) % period;
-        return c >= size ? period - 1 - c : c;
-    }
-    return c & (size - 1);
-}
-
-static inline u32 mix15(u32 a, u32 b, int wa, int wb, int div)
-{
-    u32 o = 0;
-    for (int sh = 0; sh < 15; sh += 5) o |= ((((a >> sh) & 31u) * (u32)wa + ((b >> sh) & 31u) * (u32)wb) / (u32)div) << sh;
-    return o;
-}
-
-/* Returns the texel as RGB15 and sets *alpha (0-31). */
-static u32 texel(u32 tex, u32 pltt, int s, int t, u32 *alpha)
-{
-    u32 fmt = (tex >> 26) & 7u;
-    int w = 8 << ((tex >> 20) & 7u), h = 8 << ((tex >> 23) & 7u);
-    s = wrap_coord(s, w, (tex >> 16) & 1u, (tex >> 18) & 1u);
-    t = wrap_coord(t, h, (tex >> 17) & 1u, (tex >> 19) & 1u);
-    u32 addr = (tex & 0xFFFFu) * 8u;
-    u32 pal = pltt * 16u;
-    u32 i = (u32)t * (u32)w + (u32)s;
-    int c0t = (tex >> 29) & 1u;
-    *alpha = 31;
-    switch (fmt) {
-    case 1: { u32 b = vtex8(addr + i); u32 a3 = b >> 5; *alpha = a3 * 4u + a3 / 2u; return vpal16(pal + (b & 31u) * 2u); }
-    case 2: {
-        u32 idx = (vtex8(addr + (i >> 2)) >> ((i & 3u) * 2u)) & 3u;
-        if (!idx && c0t) *alpha = 0;
-        return vpal16(pltt * 8u + idx * 2u);
-    }
-    case 3: {
-        u32 idx = (vtex8(addr + (i >> 1)) >> ((i & 1u) * 4u)) & 15u;
-        if (!idx && c0t) *alpha = 0;
-        return vpal16(pal + idx * 2u);
-    }
-    case 4: {
-        u32 idx = vtex8(addr + i);
-        if (!idx && c0t) *alpha = 0;
-        return vpal16(pal + idx * 2u);
-    }
-    case 5: {
-        u32 blk = ((u32)t >> 2) * ((u32)w >> 2) + ((u32)s >> 2);
-        u32 bits = (vtex8(addr + blk * 4u + ((u32)t & 3u)) >> (((u32)s & 3u) * 2u)) & 3u;
-        u32 slot1 = 0x20000u + ((addr & 0x1FFFFu) >> 1) + (addr >= 0x40000u ? 0x10000u : 0u);
-        u32 info = vtex16(slot1 + blk * 2u);
-        u32 pb = pal + (info & 0x3FFFu) * 4u, mode = info >> 14;
-        u32 c0 = vpal16(pb), c1 = vpal16(pb + 2);
-        switch (bits) {
-        case 0: return c0;
-        case 1: return c1;
-        case 2:
-            if (mode == 1) return mix15(c0, c1, 1, 1, 2);
-            if (mode == 3) return mix15(c0, c1, 5, 3, 8);
-            return vpal16(pb + 4);
-        default:
-            if (mode == 2) return vpal16(pb + 6);
-            if (mode == 3) return mix15(c0, c1, 3, 5, 8);
-            *alpha = 0;
-            return 0;
-        }
-    }
-    case 6: { u32 b = vtex8(addr + i); *alpha = b >> 3; return vpal16(pal + (b & 7u) * 2u); }
-    case 7: { u32 c = vtex16(addr + i * 2u); *alpha = (c & 0x8000u) ? 31u : 0u; return c; }
-    default: *alpha = 31; return 0x7FFF;
-    }
-}
-
 /* ------------------------------------------------------------------ rasterization */
 typedef struct { float x, y, iw, z, s, t, r, g, b; } RVtx;   /* attributes pre-divided by w */
 
@@ -190,7 +111,7 @@ static void draw_poly(const SasrGxFrame *F, const SasrGxPoly *P, u32 disp3d, int
             if (textured) {
                 float s = (L.s + (R.s - L.s) * f) * w, t = (L.t + (R.t - L.t) * f) * w;
                 u32 ta;
-                u32 tc = texel(P->tex, P->pltt, (int)floorf(s / 16.0f), (int)floorf(t / 16.0f), &ta);
+                u32 tc = sasr_tex_texel(P->tex, P->pltt, (int)floorf(s / 16.0f), (int)floorf(t / 16.0f), &ta);
                 u32 tr = c5to6(tc & 31u), tg = c5to6((tc >> 5) & 31u), tb = c5to6((tc >> 10) & 31u);
                 if (mode == 1) {   /* decal */
                     if (ta == 0) { cr = vr; cg = vg; cb = vb; }
@@ -283,7 +204,15 @@ void sasr_raster3d_draw(const SasrGxFrame *F)
 
 const u32 *sasr_raster3d_line(int y) { return s_color + (y & 255) * W; }
 
-static void on_swap(const SasrGxFrame *f) { sasr_raster3d_draw(f); }
+static void on_swap(const SasrGxFrame *f)
+{
+    /* With a GPU renderer the software pass is only needed when the 3D image must exist in VRAM at
+     * DS resolution: engine A not showing 3D on BG0 directly (VRAM display / capture setups such as
+     * the menus' dual-screen 3D). */
+    u32 dispcnt = IO32(0);
+    if (g_sasr_video_gpu3d && (dispcnt & 8u) && ((dispcnt >> 16) & 3u) == 1u && !(IO32(0x64) & (1u << 31))) return;
+    sasr_raster3d_draw(f);
+}
 
 void sasr_raster3d_init(void)
 {
