@@ -32,8 +32,12 @@ typedef struct {
     u32 fx[SASR_SCREEN_W * SASR_SCREEN_H], back[SASR_SCREEN_W * SASR_SCREEN_H];
     u32 used;                   /* split layers with visible pixels this frame */
     int split_lines;            /* lines of the current frame rendered in split mode */
+    int prev_split;             /* the previous frame was split */
     u32 bright_reg;             /* MASTER_BRIGHT at the last split line */
+    int vsrc, valpha;           /* GPU layer of the current frame (SasrSplitFrame) */
 } Engine;
+
+#define VL_SCREEN 6             /* GPU layer = the whole screen (VRAM display of a GPU-owned bank) */
 
 int g_sasr_video_gpu3d;
 SasrEngineLayout g_sasr_video_layout[2];
@@ -41,6 +45,33 @@ SasrEngineLayout g_sasr_video_layout[2];
 static Engine s_eng[2];
 static int s_capture_active;
 static u32 s_capture_cnt;
+static int s_capture_gpu = -1;     /* bank this frame's 3D is captured into on the GPU */
+static int s_gpu_cap_event = -1;   /* the same, reported to the platform after the frame */
+
+/* ------------------------------------------------------------------ GPU-owned banks (see video.h) */
+extern u32 g_sasr_vram_page_gen[SASR_VRAM_PAGES];
+u32 sasr_vcount(void);
+static u32 s_gpu_banks;            /* bit b: bank b (A-D) holds a GPU capture */
+static u32 s_gpu_woff[4];          /* capture write offset inside the bank */
+static u32 s_gpu_gen[4][8];        /* the bank's 16 KB page write generations when it was claimed */
+
+static void gpu_bank_claim(int b, u32 woff)
+{
+    s_gpu_banks |= 1u << b;
+    s_gpu_woff[b] = woff;
+    memcpy(s_gpu_gen[b], &g_sasr_vram_page_gen[b * 8], sizeof s_gpu_gen[b]);
+}
+
+/* Is bank b GPU-owned with its image at byte offset `off`? Any other write to the bank ends it. */
+static int gpu_bank_ok(int b, u32 off)
+{
+    if (b < 0 || b > 3 || !((s_gpu_banks >> b) & 1u)) return 0;
+    if (memcmp(s_gpu_gen[b], &g_sasr_vram_page_gen[b * 8], sizeof s_gpu_gen[b])) {
+        s_gpu_banks &= ~(1u << b);
+        return 0;
+    }
+    return off == s_gpu_woff[b];
+}
 
 enum { OF_SEMI = 1, OF_BITMAP = 2 };
 
@@ -241,12 +272,19 @@ static void step_affine(Engine *E)
 static const u8 k_obj_w[3][4] = { { 8, 16, 32, 64 }, { 16, 32, 32, 64 }, { 8, 8, 16, 32 } };
 static const u8 k_obj_h[3][4] = { { 8, 16, 32, 64 }, { 8, 8, 16, 32 }, { 16, 32, 32, 64 } };
 
-static void render_objs(Engine *E, int y)
+/* allow_v: bitmap OBJ pixels that show a GPU-owned bank 1:1 (the pixel at screen x,y reads the
+ * capture's x,y, as when a grid of 64x64 bitmap OBJs displays a dual-screen 3D capture) become GPU
+ * layer pixels. Returns that bank, or -1. */
+static int render_objs(Engine *E, int y, int allow_v)
 {
     u32 dispcnt = IO32(E->io);
+    int vbank = -1;
     memset(E->obj, 0, sizeof E->obj);
     memset(E->objwin, 0, sizeof E->objwin);
-    if (!(dispcnt & 0x1000u) && !(dispcnt & 0x8000u)) return;
+    if (!(dispcnt & 0x1000u) && !(dispcnt & 0x8000u)) return -1;
+    u32 live = 0;
+    if (allow_v)
+        for (int b = 0; b < 4; b++) if (gpu_bank_ok(b, s_gpu_woff[b])) live |= 1u << b;
     const u8 *objext = (dispcnt & (1u << 31)) ? sasr_vram_objext_ptr(E->e) : NULL;
     u32 boundary = (dispcnt & 0x10u) ? 32u << ((dispcnt >> 20) & 3u) : 32u;
     for (int i = 0; i < 128; i++) {
@@ -291,6 +329,19 @@ static void render_objs(Engine *E, int y)
                 if (dispcnt & 0x40u) addr = tile * (128u << ((dispcnt >> 22) & 1u)) + ((u32)ty * (u32)w + (u32)tx) * 2u;
                 else if (dispcnt & 0x20u) addr = (((tile & 0x1Fu) * 8u) + ((tile >> 5) * 8u + (u32)ty) * 256u + (u32)tx) * 2u;
                 else addr = (((tile & 0x0Fu) * 8u) + ((tile >> 4) * 8u + (u32)ty) * 128u + (u32)tx) * 2u;
+                if (live) {
+                    const u8 *vp = sasr_vram_ptr(E->obj_vram + addr);
+                    u32 off = vp ? (u32)(vp - g_vram) : ~0u, b = off >> 17;
+                    if (b < 4 && ((live >> b) & 1u) && (off & 0x1FFFFu) == ((s_gpu_woff[b] + ((u32)y * 256u + (u32)x) * 2u) & 0x1FFFFu)) {
+                        if ((E->obj[x] & OPAQUE) && E->objprio[x] <= prio) continue;
+                        E->obj[x] = OPAQUE | V3D;
+                        E->objprio[x] = (u8)prio;
+                        E->objanc[x] = E->obj_anchor[i];
+                        E->objflag[x] = 0;
+                        vbank = (int)b;
+                        continue;
+                    }
+                }
                 col = vram16(E->obj_vram + addr);
                 if (!(col & 0x8000u)) continue;
             } else {
@@ -318,6 +369,7 @@ static void render_objs(Engine *E, int y)
             E->objflag[x] = (u8)(mode == 1 ? OF_SEMI : mode == 3 ? OF_BITMAP : 0);
         }
     }
+    return vbank;
 }
 
 /* OBJ groups for widescreen anchoring: OBJs whose boxes touch (within a few pixels) form one HUD
@@ -389,8 +441,11 @@ static inline u32 c18_to_rgb8(u32 c)
     return ((r << 2) | (r >> 4)) | (((g << 2) | (g >> 4)) << 8) | (((b << 2) | (b >> 4)) << 16);
 }
 
-static void compose_line(Engine *E, int y, int split)
+/* vl: the line's GPU layer (BG number, 4 = OBJ) in split mode, -1 for a complete composite. GPU
+ * layer pixels carry V3D. */
+static void compose_line(Engine *E, int y, int vl)
 {
+    int split = vl >= 0;
     u32 dispcnt = IO32(E->io);
     u32 io = E->io;
     int bgprio[4];
@@ -408,7 +463,7 @@ static void compose_line(Engine *E, int y, int split)
     u32 *fc = E->front[SASR_ANCHOR_CENTER] + y * 256, *fl = E->front[SASR_ANCHOR_LEFT] + y * 256;
     u32 *fr = E->front[SASR_ANCHOR_RIGHT] + y * 256, *fxl = E->fx + y * 256, *back = E->back + y * 256;
     int anchored = g_sasr_video_layout[E->e].anchor_objs;
-    if (split) { E->split_lines++; E->bright_reg = IO16(io + 0x6C); }
+    if (split) { E->split_lines++; E->bright_reg = IO16(io + 0x6C); E->used |= 16u; }
     for (int x = 0; x < 256; x++) {
         u32 mask = 0x3F;
         if (wins) {
@@ -437,8 +492,8 @@ static void compose_line(Engine *E, int y, int split)
         E->line_bd[x] = top == 5;
         if (split) {
             fc[x] = fl[x] = fr[x] = 0;
-            if (top == 0) {
-                /* 3D on top: the GPU draws it; fades of the 3D layer go to the fx layer as a mix. */
+            if (ctop & V3D) {
+                /* GPU layer on top: the GPU draws it; fades of that layer go to the fx layer as a mix. */
                 back[x] = c18_to_rgb8(csec) | 0xFF000000u;
                 if (fx && effect == 2) fxl[x] = 0x00FFFFFFu | (bldy * 255u / 16u) << 24;
                 else if (fx && effect == 3) fxl[x] = (bldy * 255u / 16u) << 24;
@@ -448,8 +503,8 @@ static void compose_line(Engine *E, int y, int split)
                 continue;
             }
             fxl[x] = 0;
-            if (second == 0) {
-                /* 2D over 3D: blends become a partial-alpha front layer. */
+            if (csec & V3D) {
+                /* 2D over the GPU layer: blends become a partial-alpha front layer. */
                 u32 a = 16;
                 if (top == 4 && (E->objflag[x] & OF_BITMAP) && sec_t2) a = ((ctop >> 18) & 15u) + 1u;
                 else if (top == 4 && (E->objflag[x] & OF_SEMI) && sec_t2) a = eva;
@@ -570,51 +625,138 @@ void sasr_video_reset(void)
         E->bgpal = (const u16 *)(g_palette + (e ? 0x400 : 0));
         E->objpal = (const u16 *)(g_palette + (e ? 0x600 : 0x200));
         E->oam = g_oam + (e ? 0x400 : 0);
+        E->vsrc = SASR_VSRC_3D;
     }
     s_capture_active = 0;
+    s_capture_gpu = s_gpu_cap_event = -1;
+    s_gpu_banks = 0;
+}
+
+/* A direct-colour bitmap BG that shows a GPU-owned bank 1:1 (identity affine, 256 wide, the bank's
+ * capture at its base): returns the bank, else -1. */
+static int gpu_bitmap_bank(Engine *E, int n, int y)
+{
+    u32 cnt = IO16(E->io + 8 + 2 * n);
+    if ((cnt & 0x84u) != 0x84u || (cnt >> 14) != 1u) return -1;
+    u32 r = E->io + 0x20 + (u32)(n - 2) * 0x10u;
+    if (IO16(r) != 0x100u || IO16(r + 2) != 0 || IO16(r + 4) != 0 || IO16(r + 6) != 0x100u) return -1;
+    if (E->ref[n - 2][0] != 0 || E->ref[n - 2][1] != y * 256) return -1;
+    const u8 *p = sasr_vram_ptr(E->bg_vram + ((cnt >> 8) & 31u) * 0x4000u);
+    if (!p) return -1;
+    u32 off = (u32)(p - g_vram);
+    int b = (int)(off >> 17);
+    return (b <= 3 && gpu_bank_ok(b, off & 0x1FFFFu)) ? b : -1;
+}
+
+static void set_gpu_layer(Engine *E, int vsrc, int valpha)
+{
+    if (E->split_lines > 0 && E->vsrc != vsrc)
+        sasr_log_once(0x6B10u + (u32)E->e, "video: GPU layer source changes mid-frame (engine %d: %d -> %d at line %u)", E->e, E->vsrc,
+                      vsrc, sasr_vcount());
+    E->vsrc = vsrc;
+    E->valpha = valpha;
 }
 
 void sasr_video_line(int y)
 {
-    const u32 *line3d = NULL;
-    if (g_sasr_line3d && ((IO32(0) & 8u) || (s_capture_cnt & (1u << 24)))) line3d = g_sasr_line3d(y);
     if (y == 0) {
         s_capture_cnt = IO32(0x64);
         s_capture_active = (s_capture_cnt >> 31) & 1u;
-        if (g_sasr_line3d && s_capture_active && (s_capture_cnt & (1u << 24)) && !line3d) line3d = g_sasr_line3d(y);
+        s_capture_gpu = -1;
+        s_gpu_cap_event = -1;
+        /* A full-size capture of 3D alone is taken on the GPU: the bank's content becomes this frame's
+         * hi-res 3D target. Anything else is captured in VRAM at DS resolution. */
+        if (s_capture_active && g_sasr_video_gpu3d && (s_capture_cnt & (1u << 24)) && ((s_capture_cnt >> 29) & 3u) == 0u &&
+            ((s_capture_cnt >> 20) & 3u) == 3u) {
+            s_capture_gpu = (int)((s_capture_cnt >> 16) & 3u);
+            gpu_bank_claim(s_capture_gpu, ((s_capture_cnt >> 18) & 3u) * 0x8000u);
+        } else if (s_capture_active && ((s_capture_cnt >> 29) & 3u) != 0u && gpu_bank_ok((int)((IO32(0) >> 18) & 3u), ((s_capture_cnt >> 26) & 3u) * 0x8000u)) {
+            sasr_log_once(0x6B12u, "video: capture reads a GPU-owned bank (content not in VRAM)");
+        }
     }
+    u32 dispA = IO32(0);
+    u32 modeA = (dispA & 0x80u) ? 0u : (dispA >> 16) & 3u;
+    int cap_cpu = s_capture_active && s_capture_gpu < 0;
+    int cap_src = (int)((s_capture_cnt >> 29) & 3u);
+    int cap_uses_a = cap_cpu && cap_src != 1;                       /* capture source A is read */
+    int cap_3d = cap_uses_a && (s_capture_cnt & (1u << 24));         /* ... and it is the 3D layer */
+    int a_live = g_sasr_video_gpu3d && (dispA & 8u) && modeA == 1u;  /* engine A 3D drawn by the GPU */
+    /* The software 3D image is only needed where it is shown or captured at DS resolution. */
+    int need3d = g_sasr_line3d && (cap_3d || ((dispA & 8u) && !a_live && (modeA == 1u || cap_uses_a)));
+    const u32 *line3d = need3d ? g_sasr_line3d(y) : NULL;
     for (int e = 0; e < 2; e++) {
         Engine *E = &s_eng[e];
         u32 dispcnt = IO32(E->io);
         int bgmode = dispcnt & 7u;
-        int split = e == 0 && g_sasr_video_gpu3d && (dispcnt & 8u) && ((dispcnt >> 16) & 3u) == 1u && !(dispcnt & 0x80u);
+        u32 dmode = (dispcnt & 0x80u) ? 0u : (dispcnt >> 16) & 3u;
+        if (e == 1 && dmode > 1u) dmode = 1u;
         if (y == 0) {
+            E->prev_split = E->split_lines > 0;
             E->split_lines = 0;
             E->used = 0;
+            E->vsrc = SASR_VSRC_3D;
+            E->valpha = SASR_VALPHA_3D;
             if (g_sasr_video_layout[e].anchor_objs) group_objs(E);
             else memset(E->obj_anchor, SASR_ANCHOR_CENTER, sizeof E->obj_anchor);
         }
         latch_affine(E, y);
+        /* Engine A in VRAM display mode showing a GPU-owned bank: the whole screen is the GPU layer. */
+        if (g_sasr_video_gpu3d && e == 0 && dmode == 2u && !cap_uses_a && gpu_bank_ok((int)((dispcnt >> 18) & 3u), 0)) {
+            set_gpu_layer(E, (int)((dispcnt >> 18) & 3u), SASR_VALPHA_OPAQUE);
+            for (int a = 0; a < SASR_ANCHORS; a++) memset(E->front[a] + y * 256, 0, 256 * 4);
+            memset(E->fx + y * 256, 0, 256 * 4);
+            E->split_lines++;
+            E->bright_reg = IO16(E->io + 0x6C);
+            step_affine(E);
+            continue;
+        }
+        int vl = -1;
         for (int n = 0; n < 4; n++) {
             int type = k_bg_types[bgmode][n];
             if (!(dispcnt & (0x100u << n)) || type == BG_NONE) { memset(E->bg[n], 0, sizeof E->bg[n]); continue; }
             if (n == 0 && e == 0 && (dispcnt & 8u)) {
-                if (split) { for (int x = 0; x < 256; x++) E->bg[0][x] = OPAQUE | V3D; continue; }
+                if (a_live) {
+                    vl = 0;
+                    set_gpu_layer(E, SASR_VSRC_3D, SASR_VALPHA_3D);
+                    for (int x = 0; x < 256; x++) E->bg[0][x] = OPAQUE | V3D;
+                    continue;
+                }
                 for (int x = 0; x < 256; x++) {
                     u32 p = line3d ? line3d[x] : 0;
                     E->bg[0][x] = ((p >> 18) & 31u) ? (p | OPAQUE) : 0;
                 }
                 continue;
             }
+            if (type == BG_EXT && vl < 0 && g_sasr_video_gpu3d && !(e == 0 && cap_uses_a)) {
+                int b = gpu_bitmap_bank(E, n, y);
+                if (b >= 0) {
+                    vl = n;
+                    set_gpu_layer(E, b, SASR_VALPHA_BINARY);
+                    for (int x = 0; x < 256; x++) E->bg[n][x] = OPAQUE | V3D;
+                    continue;
+                }
+            }
             if (type == BG_TEXT) render_text(E, n, y, E->bg[n]);
             else if (n >= 2) render_affine(E, n, type, E->bg[n]);
         }
-        render_objs(E, y);
-        compose_line(E, y, split);
+        int ob = render_objs(E, y, g_sasr_video_gpu3d && !(e == 0 && cap_uses_a));
+        if (ob >= 0) {
+            if (vl >= 0 && E->vsrc != ob) sasr_log_once(0x6B14u, "video: two GPU layer sources on one line (engine %d)", e);
+            else { vl = vl >= 0 ? vl : 4; set_gpu_layer(E, ob, SASR_VALPHA_BINARY); }
+        }
+        compose_line(E, y, vl);
+        if (vl < 0 && g_sasr_video_gpu3d && (E->split_lines > 0 || E->prev_split)) {
+            /* A complete line inside a split frame: it goes to the front layer, opaque. */
+            u32 *fc = E->front[SASR_ANCHOR_CENTER] + y * 256, *fl = E->front[SASR_ANCHOR_LEFT] + y * 256;
+            u32 *fr = E->front[SASR_ANCHOR_RIGHT] + y * 256;
+            for (int x = 0; x < 256; x++) { fc[x] = c18_to_rgb8(E->line_c18[x]) | 0xFF000000u; fl[x] = fr[x] = 0; }
+            memset(E->fx + y * 256, 0, 256 * 4);
+            E->used |= 1u;
+        }
         step_affine(E);
         finish_line(E, y);
     }
-    if (s_capture_active) capture_line(y, line3d);
+    if (cap_cpu) capture_line(y, line3d);
 }
 
 void sasr_video_frame_done(void)
@@ -623,18 +765,24 @@ void sasr_video_frame_done(void)
         IO32(0x64) &= ~(1u << 31);
         s_capture_active = 0;
     }
+    s_gpu_cap_event = s_capture_gpu;
+    s_capture_gpu = -1;
 }
 
 const u32 *sasr_video_frame(int engine) { return s_eng[engine & 1].frame; }
 
-int sasr_video_split(SasrSplitFrame *out)
+int sasr_video_split(int engine, SasrSplitFrame *out)
 {
-    Engine *E = &s_eng[0];
+    Engine *E = &s_eng[engine & 1];
     for (int a = 0; a < SASR_ANCHORS; a++) out->front[a] = E->front[a];
     out->fx = E->fx;
     out->back = E->back;
     out->used = E->used;
     out->bright = E->bright_reg;
+    out->vsrc = E->vsrc;
+    out->valpha = E->valpha;
     return out->split = E->split_lines > 0;
 }
+
+int sasr_video_gpu_capture(void) { return s_gpu_cap_event; }
 int sasr_video_top_engine(void) { return (IO16(0x304) & 0x8000u) ? 0 : 1; }

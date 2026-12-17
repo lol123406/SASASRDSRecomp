@@ -21,12 +21,13 @@ void sasr_prof_report(int top, int reset);
 
 static long s_frames, s_max_frames = -1;
 static int s_dump_regs;
+static long s_regs_lo = -1, s_regs_hi = -1;     /* -regsrange A:B: log the registers every frame in [A, B] */
 static long s_dump_list[64];
 static int s_ndump;
 static long s_dump_every;
 static const char *s_dump_dir = "build/frames";
 
-static int s_dump3d;
+static int s_dump3d, s_dump_polys = 6;     /* -dump3d: raw 3D buffer + the first s_dump_polys polygons (-dumppolys N) */
 static int s_gl, s_gl_visible = 1, s_gl_scale = 3, s_throttle = 1;
 
 static void write_bmp(const char *path, const u32 *px, int w, int h)
@@ -91,7 +92,7 @@ static void dump_frame(long n)
         extern u32 g_sasr_r3d_probe_info[8];
         SLOG_I("  probe pixel: poly %d vtx %06X out %06X a %u st %d,%d", g_sasr_r3d_probe_poly, g_sasr_r3d_probe_info[0],
                g_sasr_r3d_probe_info[1], g_sasr_r3d_probe_info[2], (s32)g_sasr_r3d_probe_info[3], (s32)g_sasr_r3d_probe_info[4]);
-        for (u32 k = 0; k < F->npoly && k < 6; k++) {
+        for (u32 k = 0; k < F->npoly && k < (u32)s_dump_polys; k++) {
             u32 i = k == 0 && g_sasr_r3d_probe_poly >= 0 ? (u32)g_sasr_r3d_probe_poly : k;
             const SasrGxPoly *P = &F->poly[i];
             const SasrGxVertex *v = &F->vtx[P->first];
@@ -142,7 +143,7 @@ static void on_vblank(void *user)
                sasr_gx_render_frame()->npoly, g_sasr_gx_stat[0], g_sasr_gx_stat[1], g_sasr_gx_stat[2], g_sasr_gx_stat[3]);
         memset(g_sasr_gx_stat, 0, sizeof g_sasr_gx_stat);
     }
-    if (s_dump_regs && s_frames % 300 == 0) {
+    if ((s_dump_regs && s_frames % 300 == 0) || (s_frames >= s_regs_lo && s_frames <= s_regs_hi)) {
         SLOG_I("frame %ld CAPCNT %08X", s_frames, IO32(0x064));
         SLOG_I("regs: DISPCNT A %08X B %08X  POWCNT %04X  3DCNT %04X  BRIGHT A %04X B %04X  VRAMCNT %02X %02X %02X %02X %02X %02X %02X %02X %02X",
                IO32(0x000), IO32(0x1000), IO16(0x304), IO16(0x060), IO16(0x06C), IO16(0x106C), g_io[0x240], g_io[0x241],
@@ -218,7 +219,13 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-v")) g_sasr_log_level = SASR_LOG_DEBUG;
         else if (!strcmp(argv[i], "-regs")) s_dump_regs = 1;
+        else if (!strcmp(argv[i], "-regsrange") && i + 1 < argc) {
+            char *e;
+            s_regs_lo = strtol(argv[++i], &e, 10);
+            s_regs_hi = *e ? strtol(e + 1, NULL, 10) : s_regs_lo;
+        }
         else if (!strcmp(argv[i], "-dump3d")) s_dump3d = 1;
+        else if (!strcmp(argv[i], "-dumppolys") && i + 1 < argc) { s_dump3d = 1; s_dump_polys = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "-window")) s_gl = 1;
         else if (!strcmp(argv[i], "-glhidden")) { s_gl = 1; s_gl_visible = 0; s_throttle = 0; }
         else if (!strcmp(argv[i], "-nothrottle")) s_throttle = 0;

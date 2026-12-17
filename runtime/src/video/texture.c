@@ -1,5 +1,6 @@
 /* DS 3D texture decoding (all 7 formats), shared by the software reference rasterizer and the GPU
  * renderer's texture cache. Reads go through the texture / texture-palette VRAM slot views. */
+#include <string.h>
 #include "sasr/runtime.h"
 #include "sasr/video.h"
 
@@ -106,4 +107,42 @@ void sasr_tex_ranges(u32 tex, u32 pltt, u32 *tex_off, u32 *tex_len, u32 *pal_off
     *pal_off = fmt == 2 ? pltt * 8u : pltt * 16u;
     *pal_len = k_pal[fmt];
     if (fmt == 5) { *pal_off = 0; *pal_len = 0x18000u; }   /* 4x4 blocks index anywhere above the base */
+}
+
+/* Content hash of everything a texture reads (image, 4x4 index data, palette), page by page through
+ * the current bank mapping. Renderers use it after a VRAM write generation changed, to tell real
+ * changes from rewrites of the same bytes (the menus re-upload their textures every frame). */
+static u64 hash_bytes(u64 h, u8 *(*ptr)(u32), u32 off, u32 len, u32 size)
+{
+    while (len) {
+        off %= size;
+        u32 n = 0x4000u - (off & 0x3FFFu);
+        if (n > len) n = len;
+        if (off + n > size) n = size - off;
+        const u8 *p = ptr(off);
+        if (p) {
+            u32 i = 0;
+            for (; i + 4u <= n; i += 4u) { u32 w; memcpy(&w, p + i, 4); h = (h ^ w) * 0x100000001B3ull; }
+            for (; i < n; i++) h = (h ^ p[i]) * 0x100000001B3ull;
+        } else {
+            h = (h ^ 0xFFFFFFFFu) * 0x100000001B3ull;
+        }
+        off += n;
+        len -= n;
+    }
+    return h;
+}
+
+u64 sasr_tex_hash(u32 tex, u32 pltt)
+{
+    u32 to, tl, po, pl;
+    sasr_tex_ranges(tex, pltt, &to, &tl, &po, &pl);
+    u64 h = 0xCBF29CE484222325ull ^ (tex & 0x3FF0FFFFu);
+    h = hash_bytes(h, sasr_vram_tex_ptr, to, tl, 0x80000u);
+    if (((tex >> 26) & 7u) == 5u) {     /* 4x4: index data in slot 1 */
+        u32 s1 = 0x20000u + ((to & 0x1FFFFu) >> 1) + (to >= 0x40000u ? 0x10000u : 0u);
+        h = hash_bytes(h, sasr_vram_tex_ptr, s1, tl / 2u, 0x80000u);
+    }
+    if (pl) h = hash_bytes(h, sasr_vram_texpal_ptr, po, pl, 0x18000u);
+    return h;
 }

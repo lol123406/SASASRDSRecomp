@@ -37,6 +37,8 @@ u32 sasr_tex_texel(u32 teximage, u32 pltt, int s, int t, u32 *alpha);
 void sasr_tex_decode_rgba(u32 teximage, u32 pltt, u32 *out);
 /* Byte ranges the texture reads, for change detection. */
 void sasr_tex_ranges(u32 teximage, u32 pltt, u32 *tex_off, u32 *tex_len, u32 *pal_off, u32 *pal_len);
+/* Hash of all bytes the texture reads (see texture.c); compare after a write generation change. */
+u64 sasr_tex_hash(u32 teximage, u32 pltt);
 
 void sasr_video_reset(void);
 void sasr_video_line(int line);                 /* render visible line `line` (0-191) of both engines */
@@ -68,13 +70,28 @@ typedef struct {
 } SasrEngineLayout;
 extern SasrEngineLayout g_sasr_video_layout[2];
 
+/* Split frames generalised to a "GPU layer" (V): the layer the GPU supplies at native resolution.
+ *   - engine A, BG0 = 3D in normal display mode: V = the live 3D of this frame;
+ *   - engine A in VRAM display mode showing a GPU-owned bank: V = the whole screen;
+ *   - a direct-colour bitmap BG (identity affine, 256 wide) placed on a GPU-owned bank: V = that BG.
+ * A bank is GPU-owned while it holds a display capture of 3D only (full size, no blending) that was
+ * "taken" on the GPU instead of in VRAM: the renderer keeps that frame's hi-res 3D target as the
+ * bank's content (dual-screen 3D: the menus and title capture each screen's 3D on alternate frames).
+ * Ownership ends when anything else writes the bank. */
+enum { SASR_VSRC_3D = -1 };     /* vsrc: live 3D; 0-3 = VRAM bank A-D */
+enum { SASR_VALPHA_3D, SASR_VALPHA_BINARY, SASR_VALPHA_OPAQUE };
 typedef struct {
     const u32 *back, *fx, *front[SASR_ANCHORS];
-    u32 used;               /* layers with any visible pixel: bit a = front[a], bit 3 = fx */
+    u32 used;               /* layers with any visible pixel: bit a = front[a], bit 3 = fx, bit 4 = back */
     int split;
     u32 bright;
+    int vsrc;               /* SASR_VSRC_3D or the GPU-owned bank shown as V */
+    int valpha;             /* SASR_VALPHA_*: 3D alpha as is, captured bitmap (alpha > 0 = opaque), opaque */
 } SasrSplitFrame;
-int sasr_video_split(SasrSplitFrame *out);      /* engine A; returns out->split */
+int sasr_video_split(int engine, SasrSplitFrame *out);     /* returns out->split */
+/* Bank (0-3) that the 3D of the frame just finished was captured into on the GPU, or -1. Valid from
+ * the end of the visible frame until the next frame starts (the platform's VBlank). */
+int sasr_video_gpu_capture(void);
 
 /* 3D layer source for engine A's BG0 when DISPCNT bit 3 is set. Returns 256 C18 pixels with
  * alpha (0 = no polygon) or NULL if the 3D renderer has nothing for this line. */

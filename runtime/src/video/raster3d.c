@@ -22,7 +22,10 @@ static u16 s_order[SASR_GX_MAX_POLYS];
 u32 g_sasr_r3d_pixels, g_sasr_r3d_depthfail;
 int g_sasr_r3d_probe = 128 + 96 * W, g_sasr_r3d_probe_poly = -1;   /* debug: last polygon to write the probe pixel */
 u32 g_sasr_r3d_probe_info[8];
-static int s_cur_poly;   /* debug: pixels written / depth-rejected in the last frame */
+static int s_cur_poly;
+/* Rendering registers latched when the list was swapped in (the draw itself is lazy). */
+static u16 s_reg_disp3d, s_reg_aref, s_reg_cdepth, s_reg_toon[32];
+static u32 s_reg_clear;   /* debug: pixels written / depth-rejected in the last frame */
 
 /* ------------------------------------------------------------------ rasterization */
 typedef struct { float x, y, iw, z, s, t, r, g, b; } RVtx;   /* attributes pre-divided by w */
@@ -39,7 +42,7 @@ static void draw_poly(const SasrGxFrame *F, const SasrGxPoly *P, u32 disp3d, int
     if (wire) polyalpha = 31;
     int textured = (disp3d & 1u) && ((P->tex >> 26) & 7u) != 0;
     int alpha_test = (disp3d & 4u) != 0, blending = (disp3d & 8u) != 0;
-    u32 alpha_ref = IO16(0x340) & 31u;
+    u32 alpha_ref = s_reg_aref & 31u;
     int depth_equal = (attr >> 14) & 1u, trans_depth_write = (attr >> 11) & 1u;
     int highlight = (disp3d >> 1) & 1u;
 
@@ -103,7 +106,7 @@ static void draw_poly(const SasrGxFrame *F, const SasrGxPoly *P, u32 disp3d, int
             if (vb > 63) vb = 63;
             u32 cr = vr, cg = vg, cb = vb, ca = polyalpha;
             if (mode == 2) {   /* toon / highlight: the table is indexed by the red channel */
-                u32 tc = IO16(0x380 + (vr >> 1) * 2u);
+                u32 tc = s_reg_toon[(vr >> 1) & 31u];
                 u32 tr = c5to6(tc & 31u), tg = c5to6((tc >> 5) & 31u), tb = c5to6((tc >> 10) & 31u);
                 if (!highlight) { vr = cr = tr; vg = cg = tg; vb = cb = tb; }
                 else { cr = tr; cg = tg; cb = tb; }   /* added after the texture combine */
@@ -181,10 +184,10 @@ static int cmp_translucent(const void *a, const void *b)
 
 void sasr_raster3d_draw(const SasrGxFrame *F)
 {
-    u32 disp3d = IO16(0x060);
+    u32 disp3d = s_reg_disp3d;
     int wbuf = (F->swap_param >> 1) & 1u;
     /* Rear plane. */
-    u32 cc = IO32(0x350), cd = IO16(0x354) & 0x7FFFu;
+    u32 cc = s_reg_clear, cd = s_reg_cdepth & 0x7FFFu;
     if (disp3d & 0x4000u) sasr_log_once(0x3D54u, "raster3d: rear-plane bitmap not implemented");
     u32 clear = c15_to_c18_3d(cc) | (((cc >> 16) & 31u) << 18);
     float cdepth = wbuf ? (float)(cd * 0x200u) : (float)(cd * 0x200u + (cd == 0x7FFFu ? 0x1FFu : 0u));
@@ -202,22 +205,32 @@ void sasr_raster3d_draw(const SasrGxFrame *F)
     for (int i = 0; i < nt; i++) { s_cur_poly = s_order[i]; draw_poly(F, &F->poly[s_order[i]], disp3d, wbuf); }
 }
 
-const u32 *sasr_raster3d_line(int y) { return s_color + (y & 255) * W; }
+/* Lazy: a swapped-in list is rasterized when the first line of it is requested. ds2d only asks
+ * where the 3D must exist at DS resolution (software composition, VRAM capture), so with the GPU
+ * renderer the software pass usually never runs. The list stays valid until the next swap. */
+static const SasrGxFrame *s_pending;
 
-static void on_swap(const SasrGxFrame *f)
+const u32 *sasr_raster3d_line(int y)
 {
-    /* With a GPU renderer the software pass is only needed when the 3D image must exist in VRAM at
-     * DS resolution: engine A not showing 3D on BG0 directly (VRAM display / capture setups such as
-     * the menus' dual-screen 3D). */
-    u32 dispcnt = IO32(0);
-    if (g_sasr_video_gpu3d && (dispcnt & 8u) && ((dispcnt >> 16) & 3u) == 1u && !(IO32(0x64) & (1u << 31))) return;
-    sasr_raster3d_draw(f);
+    if (s_pending) { const SasrGxFrame *f = s_pending; s_pending = NULL; sasr_raster3d_draw(f); }
+    return s_color + (y & 255) * W;
 }
+
+static void latch_regs(void)
+{
+    s_reg_disp3d = IO16(0x060);
+    s_reg_aref = IO16(0x340);
+    s_reg_clear = IO32(0x350);
+    s_reg_cdepth = IO16(0x354);
+    for (int i = 0; i < 32; i++) s_reg_toon[i] = IO16(0x380 + i * 2);
+}
+
+static void on_swap(const SasrGxFrame *f) { latch_regs(); s_pending = f; }
 
 void sasr_raster3d_init(void)
 {
     memset(s_color, 0, sizeof s_color);
+    s_pending = NULL;
     g_sasr_gx_on_swap = on_swap;
     g_sasr_line3d = sasr_raster3d_line;
 }
-
