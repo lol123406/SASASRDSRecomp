@@ -4,7 +4,9 @@
 - Phase: **0 → 1.** Tooling is done and the `dsd` config is generated (`config/`, committed). Next is analysis in Ghidra.
 - Read first: `docs/RESEARCH.md` (ROM, devices, architecture, **dsd status §3a**), then `docs/ANDROID_PLATFORM_NOTES.md` (measured Android/GPU facts from the sibling ports MC3PSPPort / Sa2Recomp / MCLA360Port).
 - ROM: `Game/Sonic and Sega All Stars Racing.nds`, **CS3E (USA)**, NitroSDK 5.3. ARM9 uncompressed, no overlays. 8,204 Thumb + 265 ARM functions in main, 27 in ITCM. Empty C++ `.exceptix`.
-- **ARM code lives inside `.rodata` (≈0x020ED000–0x020FA000, ~64 functions, 4 entry calls).** dsd treats it as data; the recompiler must discover functions there itself (see RESEARCH §3a).
+- **ARM code lives inside `.rodata` (≈0x020ED000–0x020FA000): the Mobiclip video decoder** (3 entry calls from the intro glue at 0x0205F424–0x02060C58). dsd treats it as data. First boot target: skip the intro. Later: recompile it or use FFmpeg's mobiclip decoder.
+- **Online is stripped** from the port, at least initially (user decision 2026-12-17). The DWC/GameSpy code (~0x0209B000–0x020C0000) gets stubbed.
+- **`docs/ENGINE_MAP.md`**: code layout, the frame tick `func_02016788` (**fixed 60 Hz logic step**, 2 steps/frame when behind → the update/render split exists, so 120 fps = interpolated rendering), the three ways 3D commands reach the GX FIFO (→ one runtime command-stream decoder), and SDK clusters.
 - `.rel` = UI resource containers (data, **not** code). `.dss` = SDAT archives. Intro = Mobiclip `.mods`.
 
 ## Environment facts
@@ -25,8 +27,8 @@
   - One decompiler warning: pcode error at 0x0206B8B4 in `func_0206b4c0` (to inspect).
 
 ## Next up
-1. In the Ghidra GUI, run dsd-ghidra's `SyncDsd` script against `config/arm9/config.yaml` to pull in dsd's symbols.
-2. Identify the `.rodata` ARM library (Wi-Fi/SSL/crypto?) and the callers at 0x0206xxxx / 0x020B0160. Decide: recompile or stub.
-3. Name the SDK functions by hand (no dsd signatures exist): OS/FS/GX/G3/SND/CARD/PAD/TP, crt0 → main loop.
-4. Answer: how is G3 fed (direct FIFO stores vs display lists)? Is the logic tick 30 or 60 Hz? What does the bottom screen show in-race?
-5. Repo skeleton (`recomp/`, `runtime/`, `platform/android/`) following the GLES2+Vulkan seam design in ANDROID_PLATFORM_NOTES.md.
+1. (user, GUI) Run dsd-ghidra's `SyncDsd` against `config/arm9/config.yaml`.
+2. Name the SDK clusters listed in ENGINE_MAP.md (OS/IRQ/VBlank wait, SwapBuffers, DMA, VRAM, CARD, PXI, FS, SND). These become the HLE override list.
+3. Repo skeleton (`recomp/`, `runtime/`, `platform/android/`) following the GLES2+Vulkan seam design in ANDROID_PLATFORM_NOTES.md.
+4. Recompiler MVP: dsd symbols → C for all ARM9 functions (with secondary entry points for the ~47 mid-function call targets); host (Windows) build first.
+5. Still open: bottom-screen content in race; the 3D renderer's dispatch tables (Sumo .stdl vs NNS G3D).

@@ -1,5 +1,9 @@
 """Find ARM prologues inside a region and direct BL/BLX calls into it from anywhere in ARM9 main.
 
+Caution: this scans raw bytes in BOTH modes, so Thumb code can decode as a fake ARM BL/BLX
+(e.g. 0x020B0160 'bl 0x0209c564' in Thumb looked like an ARM BLX into 0x020EE118).
+Confirm every hit with dis_at.py in the caller's real mode, or use dsd's relocs.txt.
+
 Usage: python -I scripts/research/xref_region.py <start_hex> <end_hex> [extract_dir]
 """
 import collections

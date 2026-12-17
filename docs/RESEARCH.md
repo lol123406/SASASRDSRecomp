@@ -97,10 +97,15 @@ Present (`toolchains/`; AGENTS.md says `.\tools\`, but the folder is actually na
   - Five functions here have this `push; b` shape: 0x0206135C, 0x020631C0, 0x020661E0, 0x0209C9F4, 0x020BFA44. The PR build re-parses all five as Thumb.
 - Problem 2 (worked around with the hidden flag `--allow-unknown-function-calls`): **an ARM code library linked inside `.rodata`**.
   - Region ≈ **0x020ED000–0x020FA000**, ~64 ARM `push {…,lr}` prologues (first 0x020ED5E8, last 0x020F9CE4), 220 internal calls.
-  - Only **4 entry calls** come from `.text`: 0x02060150→0x020F9880, 0x0206028C→0x020ED378, 0x020602D0→0x020EDD38, 0x020B0160→0x020EE118.
-  - Wi-Fi hotspot strings (`Wayport`/`FREESPOT`/`NINTENDOWFC`) follow at ~0x020FA40C, and AES-like tables at ~0x020FC150. Probably networking/SSL/crypto middleware. *Identify in Ghidra.*
-  - dsd sees this region as data and gives its entry points placeholder symbols (`func_<addr>_unk`, size 0). **The recompiler must treat this range as an extra code region and do its own function discovery there** (`scripts/research/xref_region.py`, `code_density.py`).
-  - If the region turns out to be only Wi-Fi/SSL, it may be stubbed instead of recompiled.
+  - **3 entry calls** come from `.text`: 0x02060150→0x020F9880, 0x0206028C→0x020ED378, 0x020602D0→0x020EDD38. A 4th "call" (0x020B0160→0x020EE118) was a false positive of my byte scanner: it is a Thumb `bl 0x0209c564`.
+  - **Identified (2026-12-17): this is the Mobiclip video decoder** (main-RAM part), not networking.
+    - Evidence: hand-written ARM with `mov pc, lr` returns, 512-byte coefficient-block clears, 3-bit bitstream field parsing, and 16-bit dequant tables.
+    - It is reached only via the ARM glue at **0x0205F424–0x02060C58**, which is driven by the boot/intro sequence `func_0203cb18` (called from `func_0203c948`, which references `LOGOBOTTOMPACK`, `BG/Loading/title_logo_large`).
+    - The Wi-Fi strings/AES tables after it are separate data.
+  - dsd sees this region as data and gives its entry points placeholder symbols (`func_<addr>_unk`, size 0).
+  - **Decision (user, 2026-12-17):** online is stripped from the port, at least initially. The movie is offline content.
+    - First boot target: skip the intro movie.
+    - Later: recompile this region (the recompiler does its own function discovery here) or decode `DSintro.mods` with FFmpeg's mobiclip decoder.
 - Placeholder 4: `0x020EA6C8` (Thumb, 0x38 bytes up to `.exceptix`). It saves all registers into a stack frame and `bl 0x020EA1DC` with no return (C++ throw/unwind machinery). dsd rejects it because it ends in `0000` padding.
 - Resulting layout (`config/arm9/delinks.txt`):
 
