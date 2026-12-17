@@ -41,7 +41,7 @@ class Cpu(ctypes.Structure):
                 ('c', ctypes.c_uint32), ('v', ctypes.c_uint32), ('q', ctypes.c_uint32),
                 ('cpsr_ctl', ctypes.c_uint32), ('spsr', ctypes.c_uint32),
                 ('bank_r13', ctypes.c_uint32 * 6), ('bank_r14', ctypes.c_uint32 * 6),
-                ('bank_spsr', ctypes.c_uint32 * 6)]
+                ('bank_spsr', ctypes.c_uint32 * 6), ('ret', ctypes.c_uint32)]
 
 
 def testable(ins) -> bool:
@@ -103,7 +103,7 @@ HARNESS = r'''
 u8 g_main_ram[SASR_MAIN_RAM_SIZE];
 u8 g_itcm[SASR_ITCM_SIZE];
 u8 g_dtcm[SASR_DTCM_SIZE];
-volatile u32 g_sasr_poll;
+s32 g_sasr_poll;
 static jmp_buf jb;
 static int fault;
 static void bad(int code) { fault = code; longjmp(jb, 1); }
@@ -124,7 +124,7 @@ u32 sasr_get_cpsr(Cpu *c) { (void)c; bad(9); return 0; }
 void sasr_set_cpsr(Cpu *c, u32 v, u32 m) { (void)c; (void)v; (void)m; bad(9); }
 u32 sasr_get_spsr(Cpu *c) { (void)c; bad(9); return 0; }
 void sasr_set_spsr(Cpu *c, u32 v, u32 m) { (void)c; (void)v; (void)m; bad(9); }
-void sasr_poll(Cpu *c) { (void)c; }
+void sasr_poll(Cpu *c, u32 pc) { (void)c; (void)pc; }
 typedef void (*TF)(Cpu *);
 '''
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 from armv5 import LR, PC, SP, Insn
 
 READ_ONLY = []          # list of (lo, hi) guest ranges whose contents never change (literal folding)
+SETJMP_FUNCS = set()    # guest functions with setjmp-like semantics (call sites get a host setjmp)
 
 
 def fname(addr: int) -> str:
@@ -58,7 +59,7 @@ class FuncEmitter:
             cases = ' '.join(f'case 0x{x:08X}u: goto L_{x:08X};' for x in sorted(set(self.fc.jump_tables[ins.addr])))
             return (f'{{ u32 t_ = {t} & ~1u; switch (t_) {{ {cases} default: break; }} '
                     f'sasr_fault_bad_target(c, 0x{ins.addr:08X}u, t_); }}')
-        return f'{{ u32 t_ = {t}; if ((t_ ^ entry_lr) <= 1u) return; sasr_call(c, t_); return; }}'
+        return f'{{ u32 t_ = {t}; if ((t_ ^ entry_lr) <= 1u) return; c->ret = entry_lr; sasr_call(c, t_); return; }}'
 
     # ------------------------------------------------------------ operand 2
     def op2(self, ins: Insn, op2, want_carry: bool) -> str:
@@ -101,6 +102,15 @@ class FuncEmitter:
         f = ins.f
         op, s, rd = f['op'], f['s'], f['rd']
         logical = op in ('AND', 'EOR', 'TST', 'TEQ', 'ORR', 'MOV', 'BIC', 'MVN')
+        if s and rd == PC and op not in ('TST', 'TEQ', 'CMP', 'CMN'):
+            # Exception return (SUBS pc, lr, #4 / MOVS pc, lr): CPSR <- SPSR, flags are not computed.
+            b = self.op2(ins, f['op2'], want_carry=False)
+            a = self.reg(ins, f['rn'])
+            res = {'AND': 'a_ & b_', 'EOR': 'a_ ^ b_', 'ORR': 'a_ | b_', 'BIC': 'a_ & ~b_', 'MOV': 'b_',
+                   'MVN': '~b_', 'ADD': 'a_ + b_', 'SUB': 'a_ - b_', 'RSB': 'b_ - a_', 'ADC': 'a_ + b_ + c->c',
+                   'SBC': 'a_ - b_ - (c->c ^ 1u)', 'RSC': 'b_ - a_ - (c->c ^ 1u)'}[op]
+            return (f'{{ u32 a_ = {a}; u32 b_ = {b}; (void)a_; u32 r_ = {res}; '
+                    f'{self.jump(ins, "sasr_exception_return(c, r_)")} }}')
         b = self.op2(ins, f['op2'], want_carry=s and logical)
         a = self.reg(ins, f['rn'])
         if op in ('MOV', 'MVN'):
@@ -253,20 +263,24 @@ class FuncEmitter:
         newb = f'b_ + {4 * n}u' if f['mode'] in ('IA', 'IB') else f'b_ - {4 * n}u'
         parts = [f'u32 b_ = c->r[{rn}]; u32 a_ = {start};']
         wb = f['wb'] and not (f['load'] and rn in regs)
+        # LDM/STM with ^ and no pc: user-bank registers. LDM ^ with pc: exception return.
+        user = f.get('user') and not (f['load'] and PC in regs)
+
+        def R(r):
+            return f'(*sasr_ureg(c, {r}))' if user and r >= 13 else f'c->r[{r}]'
         if f['load']:
             for i, r in enumerate(regs):
-                tgt = 'pc_' if r == PC else f'c->r[{r}]'
                 if r == PC:
                     parts.append(f'u32 pc_ = rd32a(a_ + {4 * i}u);')
                 else:
-                    parts.append(f'{tgt} = rd32a(a_ + {4 * i}u);')
+                    parts.append(f'{R(r)} = rd32a(a_ + {4 * i}u);')
             if wb:
                 parts.append(f'c->r[{rn}] = {newb};')
             if PC in regs:
-                parts.append(self.jump(ins, 'pc_'))
+                parts.append(self.jump(ins, 'sasr_exception_return(c, pc_)' if f.get('user') else 'pc_'))
         else:
             for i, r in enumerate(regs):
-                v = f'0x{(ins.addr + 12) & 0xFFFFFFFF:08X}u' if r == PC else f'c->r[{r}]'
+                v = f'0x{(ins.addr + 12) & 0xFFFFFFFF:08X}u' if r == PC else R(r)
                 if r == rn:
                     v = 'b_'
                 parts.append(f'wr32(a_ + {4 * i}u, {v});')
@@ -282,20 +296,24 @@ class FuncEmitter:
             ret = f'0x{ins.next | (1 if ins.thumb else 0):08X}u'
             fn = self.callee(tgt)
             call = f'{fn}(c);' if fn else f'sasr_call(c, 0x{tgt:08X}u);'
-            return f'c->r[14] = {ret}; {call}'
+            if a in SETJMP_FUNCS:
+                # Guest context save: a later context load resumes here with the save "returning" again.
+                return (f'c->r[14] = c->ret = {ret}; {{ sasr_jmp_buf *jb_ = sasr_thread_jmpbuf(); '
+                        f'if (SASR_SETJMP(*jb_) == 0) {{ {call} }} }}')
+            return f'c->r[14] = c->ret = {ret}; {call}'
         if self.fc.addr <= a < self.fc.end and tthumb == self.fc.thumb and a in self.fc.labels:
-            poll = 'RT_POLL(c); ' if a <= ins.addr else ''
+            poll = f'RT_POLL(c, 0x{ins.addr:08X}u); ' if a <= ins.addr else ''
             return f'{poll}goto L_{a:08X};'
         fn = self.callee(tgt)
         if fn:
-            return f'{fn}(c); return;'
-        return f'sasr_call(c, 0x{tgt:08X}u); return;'
+            return f'c->ret = entry_lr; {fn}(c); return;'
+        return f'c->ret = entry_lr; sasr_call(c, 0x{tgt:08X}u); return;'
 
     def e_bx(self, ins: Insn) -> str:
         f = ins.f
         if f['link']:
             ret = f'0x{ins.next | (1 if ins.thumb else 0):08X}u'
-            return f'{{ u32 t_ = {self.reg(ins, f["rm"])}; c->r[14] = {ret}; sasr_call(c, t_); }}'
+            return f'{{ u32 t_ = {self.reg(ins, f["rm"])}; c->r[14] = c->ret = {ret}; sasr_call(c, t_); }}'
         return self.jump(ins, self.reg(ins, f['rm']))
 
     def e_misc(self, ins: Insn) -> str:
@@ -380,7 +398,7 @@ class FuncEmitter:
                 elif nxt in fc.dead_ends or not (fc.addr <= nxt < fc.end):
                     fn = self.callee(nxt | (1 if fc.thumb else 0)) if nxt not in fc.dead_ends else None
                     if fn:
-                        lines.append(f'    {fn}(c); return; /* falls into next function */')
+                        lines.append(f'    c->ret = entry_lr; {fn}(c); return; /* falls into next function */')
                     else:
                         lines.append(f'    sasr_fault_bad_target(c, 0x{a:08X}u, 0x{nxt:08X}u); /* no code follows */')
                 else:
@@ -401,8 +419,9 @@ class FuncEmitter:
             f'void {impl_name}(Cpu *c)')
         out.append(sig)
         out.append('{')
-        out.append('    const u32 entry_lr = c->r[14];')
+        out.append('    const u32 entry_lr = c->ret;')
         out.append('    (void)entry_lr;')
+        out.append(f'    SASR_ENTER(0x{fc.addr | (1 if fc.thumb else 0):08X}u);')
         if extra_entries:
             cases = ' '.join(f'case 0x{e:08X}u: goto L_{e:08X};' for e in sorted(extra_entries))
             out.append(f'    switch (entry) {{ {cases} default: break; }}')

@@ -31,16 +31,19 @@ READ_ONLY = [
 ]
 
 
-def load_overrides(path: Path) -> dict[int, str]:
-    """overrides.txt: `0xADDR  c_function_name  # comment` -> F_ADDR calls c_function_name."""
-    out = {}
+def load_overrides(path: Path) -> tuple[dict[int, str], set[int]]:
+    """overrides.txt: `0xADDR  c_function_name  [flags]  # comment` -> F_ADDR calls c_function_name.
+    Flags: `setjmp` = the function saves a context that can later be resumed (call sites get a setjmp)."""
+    out, setjmp = {}, set()
     if path.exists():
         for line in path.read_text().splitlines():
             line = line.split('#', 1)[0].strip()
             if line:
-                a, name = line.split()[:2]
+                a, name, *flags = line.split()
                 out[int(a, 16)] = name
-    return out
+                if 'setjmp' in flags:
+                    setjmp.add(int(a, 16))
+    return out, setjmp
 
 
 def main():
@@ -55,16 +58,46 @@ def main():
     emit.READ_ONLY[:] = READ_ONLY
 
     p = Project()
-    overrides = load_overrides(HERE / 'overrides.txt')
+    overrides, setjmp_funcs = load_overrides(HERE / 'overrides.txt')
+    emit.SETJMP_FUNCS.clear()
+    emit.SETJMP_FUNCS.update(setjmp_funcs)
     funcs = {a: f.thumb for a, f in p.funcs.items()}
     # Mid-function entry points (dsd `.L_` labels inside a function) -> owning function.
     entries_map, extra = {}, {}
+
+    def add_entry(a: int, why: str) -> bool:
+        f = p.func_at(a)
+        if not f or a == f.addr or a in entries_map:
+            return False
+        entries_map[a] = f.addr
+        extra.setdefault(f.addr, []).append(a)
+        return True
+
     for a, name in p.syms.items():
         if name.startswith('.L_'):
-            f = p.func_at(a)
-            if f and a != f.addr:
-                entries_map[a] = f.addr
-                extra.setdefault(f.addr, []).append(a)
+            add_entry(a, 'dsd label')
+
+    # Pre-pass: direct branches/calls that land inside *another* function (e.g. the soft-float
+    # add/sub helpers jump into each other) become secondary entries of the owning function.
+    cache = {}
+    for a, f in p.funcs.items():
+        if f.size:
+            cache[a] = analyze(p.read, a, f.size, f.thumb, [a] + extra.get(a, []))
+    cross = 0
+    for a, fc in cache.items():
+        for ins in fc.insns.values():
+            if ins.kind != 'b':
+                continue
+            t = ins.f['target'] & 0xFFFFFFFF
+            ta = t & ~1
+            if fc.addr <= ta < fc.end:
+                continue
+            owner = p.func_at(ta)
+            if owner and owner.size and owner.addr != ta and owner.thumb == bool(t & 1):
+                cross += add_entry(ta, 'cross-function branch')
+    for owner in {entries_map[e] for e in entries_map}:
+        cache.pop(owner, None)          # re-analyse with the new entries below
+    print(f'secondary entries: {len(entries_map)} ({cross} from cross-function branches)')
 
     only = {int(x, 16) for x in args.only.split(',') if x}
     report, protos, table, files = [], [], [], {}
@@ -101,7 +134,7 @@ def main():
             chunk.append(f'/* {f.name}: placeholder (no code analysed) */\nvoid {emit.fname(a)}(Cpu *c) {{ {body} }}')
             report.append(f'stub {f.name} {a:#010x}')
         else:
-            fc = analyze(p.read, a, f.size, f.thumb, [a] + extra.get(a, []))
+            fc = cache.get(a) or analyze(p.read, a, f.size, f.thumb, [a] + extra.get(a, []))
             for prob in fc.problems:
                 report.append(f'problem {f.name}: {prob}')
             stats['insns'] += len(fc.insns)

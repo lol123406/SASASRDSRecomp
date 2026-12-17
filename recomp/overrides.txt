@@ -1,4 +1,8 @@
 # Native replacements for guest functions.
-# Format: 0xADDRESS  c_function_name   # what it is
+# Format: 0xADDRESS  c_function_name  [flags]   # what it is
 # The recompiled body is kept as O_<ADDR> so the replacement can still call the original.
-# (empty: no overrides yet)
+# Flags: setjmp = saves a resumable context; its call sites get a host setjmp (runtime/src/threads.c).
+
+# --- NitroSDK OS: thread contexts (runtime/src/hle/nitro_os.c)
+0x020D7020  hle_os_save_context  setjmp   # OS_SaveContext(OSContext*) -> 0, later "returns" 1
+0x020D706C  hle_os_load_context           # OS_LoadContext(OSContext*), does not return

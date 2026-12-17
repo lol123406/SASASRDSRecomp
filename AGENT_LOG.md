@@ -21,16 +21,29 @@
 - `observations.txt`: user wishlist; re-check it each session. It includes rumble, 16:9, better/analog controls, Thor bottom-screen support, and **importing Mario Kart DS / other kart racer tracks** (→ keep the track/asset loading path data-driven and moddable).
 
 ## In-progress / partial work
-- (none half-done). The recompiler pipeline:
-  - `recomp/armv5.py`: own ARMv5TE decoder.
-  - `recomp/cfg.py`: per-function CFG, jump tables, dead ends.
-  - `recomp/emit.py`: C emitter. A pc write first checks entry lr (return), then a table switch, else a `sasr_call` tail call.
-  - `recomp/recomp.py`: driver. Writes `gen/recomp_NNN.c`, `sasr_funcs.h`, `sasr_functable.c`, `recomp_report.txt`.
-  - `recomp/overrides.txt`: native replacement `0xADDR name`. The original body stays callable as `O_ADDR`.
-  - Contract: `runtime/include/sasr/cpu.h`, `functable.h`.
-  - Not covered by the difftest yet: branches/returns/jump tables, SWI/MSR/MRS/CP15 (runtime hooks).
-  - 4 placeholder functions (`*_unk`, Mobiclip `.rodata` entries plus the 0x020EA6C8 throw stub) emit `sasr_fault_unimplemented`.
-  - Known perf follow-up (do at source, not now): flags/regs live in `Cpu` memory, so the compiler can't drop dead flag writes. Plan: flag-liveness pass plus locals for registers within a function.
+- **Host bring-up runs** (`scripts\build_host.bat`, or `build_host_trace.bat` for the `SASR_TRACE` function-entry ring buffer; `build\host*\sasr_host.exe <rom> [-v] [-frames N]`). Every 60 frames it prints the poll-site profile, i.e. where guest time is spent.
+- State 2026-12-17: boots crt0 → OS_Init → PXI handshake → RTC → threads → first GX commands plus 1 swap. It then waits after a **PXI FS (tag 11) request with the err bit** (data 0). Next: find out what the ARM9 FS code expects from the ARM7 (likely "is ARM7 FS ready / CARD lock"). Poll profile top: 0x020D845C.
+- Runtime layout: `runtime/src/`:
+  - `cpu.c`: banking, CP15, `sasr_call`, BIOS-style IRQ frame.
+  - `sched.c`: video timing events.
+  - `io.c`: timers, div/sqrt, DMA, IPC.
+  - `mem.c`: VRAM bank page table.
+  - `card.c`: B7 reads from the ROM.
+  - `swi.c`, `boot.c`, `log.c`.
+  - `coro.c`: Win32 fibers. **No Android backend yet: `#error`**.
+  - `threads.c`: guest threads = coroutines; resume tokens 0xFFFE0000+16k (save) / +8 (IRQ).
+  - `arm7hle.c`: PXI sync handshake, callback-ready mask at 0x027FFF8C, RTC.
+  - `gx.c`: stub that only unpacks and counts.
+  - `hle/nitro_os.c`: OS_SaveContext/LoadContext overrides.
+- Recompiler conventions added this session (all in `emit.py` / `cpu.h`):
+  - `Cpu.ret` = C-level return target. Calls set it to lr; tail jumps pass the caller's. This is needed because OS_IrqHandler sets lr=ThreadSwitch and then jumps to the handler.
+  - `subs pc`/`ldm^` = exception return via `sasr_exception_return`.
+  - `ldm/stm ^` use the user bank (`sasr_ureg`).
+  - Call sites of `setjmp`-flagged overrides get a CRT `setjmp`. **Not `__builtin_setjmp`**: on Win64 it mis-restores the frame pointer.
+  - `RT_POLL(c, pc)` is a countdown budget that also samples the pc.
+  - Cross-function branch targets become secondary entries (soft-float dadd/dsub jump into each other).
+- The difftest still passes 44,553/44,553 after these changes.
+
 - Difftest: `.venv\Scripts\python.exe -I tests\difftest\difftest.py [--rounds 8] [--no-build]`. It builds `build/difftest/dt.dll`. The harness forces aligned EAs because Unicorn's unaligned semantics ≠ ARM946E-S.
 - Ghidra project **`ghidra/SASASR.gpr`** holds `CS3E.nds` (a space-free ROM copy in `ghidra/`). It was imported with the dsd-ghidra loader (ARM9) and auto-analysed (209 s). dsd symbols are **not synced yet**: run `SyncDsd` from the GUI.
   - The loader pops a **GUI dialog asking ARM7 or ARM9 even in headless mode**. Pick ARM9.

@@ -43,6 +43,10 @@ typedef struct Cpu {
     u32 spsr;
     /* Banked r13/r14/SPSR, indexed by sasr_mode_bank(mode). */
     u32 bank_r13[6], bank_r14[6], bank_spsr[6];
+    /* Return target of the C call being entered: a recompiled function returns to its C caller
+     * when guest control reaches this address. Calls set it to the new lr; tail jumps pass the
+     * caller's own target down (the guest may have changed lr before jumping). */
+    u32 ret;
 } Cpu;
 
 /* ---------------------------------------------------------------- memory */
@@ -260,9 +264,47 @@ void sasr_set_cpsr(Cpu *c, u32 val, u32 mask);
 u32 sasr_get_spsr(Cpu *c);
 void sasr_set_spsr(Cpu *c, u32 val, u32 mask);
 
-/* Interrupt/thread poll point, emitted on backward branches. */
-extern volatile u32 g_sasr_poll;
-void sasr_poll(Cpu *c);
-#define RT_POLL(c) do { if (SASR_UNLIKELY(g_sasr_poll)) sasr_poll(c); } while (0)
+/* User-bank r13/r14 for LDM/STM with ^ (FIQ r8-r12 banking is not modelled: the DS never uses FIQ). */
+SASR_INLINE u32 *sasr_ureg(Cpu *c, int r)
+{
+    u32 m = c->cpsr_ctl & 0x1Fu;
+    if (m == MODE_USR || m == MODE_SYS || r < 13) return &c->r[r];
+    return r == 13 ? &c->bank_r13[0] : &c->bank_r14[0];
+}
+
+/* Exception return (SUBS pc, ... / MOVS pc, ...): CPSR <- SPSR. Returns the target with the T bit. */
+SASR_INLINE u32 sasr_exception_return(Cpu *c, u32 target)
+{
+    u32 spsr = c->spsr;
+    sasr_set_cpsr(c, spsr, 0xFF0000FFu);
+    c->cpsr_ctl = (c->cpsr_ctl & ~0x20u) | (spsr & 0x20u);
+    return (target & ~1u) | ((spsr >> 5) & 1u);
+}
+
+/* Context-save call sites (guest setjmp-like functions, see runtime/src/threads.c).
+ * The CRT setjmp is used everywhere: clang's __builtin_setjmp mis-restores the frame pointer on
+ * Win64 when the frame has an offset (spilled locals reload from wrong slots). Only thread
+ * switches pay for it. */
+#include <setjmp.h>
+typedef jmp_buf sasr_jmp_buf;
+#define SASR_SETJMP(b) setjmp(b)
+#define SASR_LONGJMP(b) longjmp(b, 1)
+sasr_jmp_buf *sasr_thread_jmpbuf(void);
+
+/* Debug trace of function entries (build with -DSASR_TRACE=1); free otherwise. */
+#ifdef SASR_TRACE
+extern u32 g_sasr_trace[256];
+extern u32 g_sasr_trace_pos;
+#define SASR_ENTER(a) (g_sasr_trace[g_sasr_trace_pos++ & 255u] = (a))
+#else
+#define SASR_ENTER(a) ((void)0)
+#endif
+
+/* Poll point, emitted on backward branches. g_sasr_poll is a countdown budget: when it runs out
+ * the runtime advances hardware time (so loops spinning on IRQ-set RAM flags make progress) and
+ * delivers pending interrupts. The runtime zeroes it to request a prompt poll. Game thread only. */
+extern s32 g_sasr_poll;
+void sasr_poll(Cpu *c, u32 pc);   /* pc: guest address of the branch (sampling profiler for free) */
+#define RT_POLL(c, pc) do { if (SASR_UNLIKELY(--g_sasr_poll <= 0)) sasr_poll(c, pc); } while (0)
 
 #endif /* SASR_CPU_H */
