@@ -55,6 +55,7 @@ add_library(sasr_runtime STATIC
   runtime/src/swi.c
   runtime/src/card.c
   runtime/src/romfs.c
+  runtime/src/assets.c
   runtime/src/boot.c
   runtime/src/gx.c
   runtime/src/inscript.c
@@ -72,7 +73,7 @@ target_include_directories(sasr_runtime PUBLIC runtime/include)
 target_compile_options(sasr_runtime PRIVATE ${SASR_WARN} -fwrapv)
 
 if(SASR_BUILD_HOST)
-  add_executable(sasr_host platform/host/main.c platform/host/win_gl.c platform/gl/gl_renderer.c platform/gl/ui_layout.c)
+  add_executable(sasr_host platform/host/main.c platform/host/win_gl.c platform/gl/gl_renderer.c platform/gl/ui_layout.c platform/gl/ui_panels.c)
   if(WIN32)
     target_link_libraries(sasr_host PRIVATE opengl32 gdi32 user32)
   endif()
@@ -87,7 +88,7 @@ if(ANDROID)
   target_include_directories(native_app_glue PUBLIC ${ANDROID_NDK}/sources/android/native_app_glue)
   # The glue's entry point is renamed so android_main.c can wrap it (UI-thread JNI setup).
   target_compile_definitions(native_app_glue PRIVATE ANativeActivity_onCreate=sasr_glue_onCreate)
-  add_library(sasr SHARED platform/android/android_main.c platform/gl/gl_renderer.c platform/gl/ui_layout.c)
+  add_library(sasr SHARED platform/android/android_main.c platform/gl/gl_renderer.c platform/gl/ui_layout.c platform/gl/ui_panels.c)
   target_compile_options(sasr PRIVATE ${SASR_WARN})
   target_link_libraries(sasr PRIVATE native_app_glue sasr_runtime sasr_gen sasr_runtime android log EGL GLESv2 dl m)
   # Keep the activity entry point; drop unused sections.

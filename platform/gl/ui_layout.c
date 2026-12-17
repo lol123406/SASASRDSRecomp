@@ -41,7 +41,64 @@ static const char *k_default_rules =
     "rule menu any w>=4096 : backdrop\n"
     "rule menu any cover notex : fill\n"
     "rule menu bottom in 0 150 256 192 wider 128 : bar 1.35\n"
-    "rule menu bottom in 0 150 256 192 : corner 1.35\n";
+    "rule menu bottom in 0 150 256 192 : corner 1.35\n"
+    "\n"
+    "# Native panels (crudebuycarscreen.png, crudetrackselect.png): the racer's stats under its\n"
+    "# picture (racer select, shop), the course's map spinning under its picture (course select).\n"
+    "# The stats step aside while the game shows its own (Y), recognised by its five bar frames;\n"
+    "# the map shows while the game offers its own (the X button: not for locked courses).\n"
+    "panel stats */Assets/charselect* 0.535 0.64 0.965 0.875 unless top in 110 70 222 142 wider 90 tex\n"
+    "panel stats */Assets/Shop_char* 0.535 0.655 0.965 0.875 unless top in 110 70 222 142 wider 90 tex\n"
+    "panel map */Assets/TrackSel* 0.5 0.53 0.86 0.93 if bottom in 196 150 224 176 tex\n"
+    "pick racer */Charsel_TopboxChar_Sonic.* Sonic\n"
+    "pick racer */Charsel_TopboxChar_Tails.* Tails\n"
+    "pick racer */Charsel_TopboxChar_Amy.* Amy_Rose\n"
+    "pick racer */Charsel_TopboxChar_DrEggman.* Eggman\n"
+    "pick racer */Charsel_TopboxChar_Shadow.* Shadow\n"
+    "pick racer */Charsel_TopboxChar_Knuckles.* Knuckles\n"
+    "pick racer */Charsel_TopboxChar_Big.* Big_The_Cat\n"
+    "pick racer */Charsel_TopboxChar_Aiai.* AiAi\n"
+    "pick racer */Charsel_TopboxChar_BillyHatcher.* Billy_Hatcher\n"
+    "pick racer */Charsel_TopboxChar_Amigo.* SambadeAmigo\n"
+    "pick racer */Charsel_TopboxChar_Beat.* Beat\n"
+    "pick racer */Charsel_TopboxChar_Ulala.* Ulala\n"
+    "pick racer */Charsel_TopboxChar_Ryo.* Ryo\n"
+    "pick racer */Charsel_TopboxChar_Opa.* OpaOpa\n"
+    "pick racer */Charsel_TopboxChar_AlexKidd.* AlexKidd\n"
+    "pick racer */Charsel_TopboxChar_BDJoe.* Crazy_Taxi\n"
+    "pick racer */Charsel_TopboxChar_JackyBryant.* Virtua_Fighter\n"
+    "pick racer */Charsel_TopboxChar_Chuchu.* ChuChuRocket\n"
+    "pick racer */Charsel_TopboxChar_Zombio.* House_Of_The_Dead\n"
+    "pick racer */Charsel_TopboxChar_Bonza.* Bonanza_bros\n"
+    "pick racer */Charsel_TopboxChar_Locked.* -\n"
+    "pick course */tracksel_trackimage_topscrn_sonic_seaside01.* /BG/SSH/MAP_BGMap_1.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_sonic_seaside02.* /BG/SSH/MAP_BGMap_2.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_sonic_seaside03.* /BG/SSH/MAP_BGMap_0.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_sonic_seasidearena.* /BG/SSHA/MAP_BGMap_0.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_sonic_casino01.* /BG/CP/MAP_BGMap_1.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_sonic_casino02.* /BG/CP/MAP_BGMap_0.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_sonic_casino03.* /BG/CP/MAP_BGMap_2.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_sonic_fortress01.* /BG/FINALF/MAP_BGMap_0.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_sonic_fortress02.* /BG/FINALF/MAP_BGMap_1.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_sonic_fortress03.* /BG/FINALF/MAP_BGMap_2.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_billyhatcher01.* /BG/BILLYH/MAP_BGMap_0.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_billyhatcher02.* /BG/BILLYH/MAP_BGMap_1.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_billyhatcher03.* /BG/BILLYH/MAP_BGMap_2.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_hotd01.* /BG/HOTD/MAP_BGMap_0.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_hotd02.* /BG/HOTD/MAP_BGMap_1.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_hotd03.* /BG/HOTD/MAP_BGMap_2.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_hotdarena.* /BG/HOTDA/MAP_BGMap_0.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_jetset01.* /BG/JSRF/MAP_BGMap_0.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_jetset02.* /BG/JSRF/MAP_BGMap_1.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_jetset03.* /BG/JSRF/MAP_BGMap_2.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_monkeyball01.* /BG/SMB/MAP_BGMap_0.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_monkeyball02.* /BG/SMB/MAP_BGMap_1.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_monkeyball03.* /BG/SMB/MAP_BGMap_2.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_monkeyballarena.* /BG/SMBA/MAP_BGMap_0.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_samba01.* /BG/SDA/MAP_BGMap_0.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_samba02.* /BG/SDA/MAP_BGMap_1.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_samba03.* /BG/SDA/MAP_BGMap_2.pkg\n"
+    "pick course */tracksel_trackimage_topscrn_locked.* -\n";
 
 enum { A_KEEP, A_HIDE, A_STRETCH, A_FILL, A_CORNER, A_BAR, A_MOVE, A_BACKDROP };
 #define MAX_SCENES 16
@@ -49,6 +106,8 @@ enum { A_KEEP, A_HIDE, A_STRETCH, A_FILL, A_CORNER, A_BAR, A_MOVE, A_BACKDROP };
 #define MAX_RULES 128
 #define MAX_STOPS 8
 #define MAX_TOUCH 16
+#define MAX_PANELS 16
+#define MAX_PICKS 96
 
 typedef struct {
     char name[24];
@@ -71,13 +130,28 @@ typedef struct {
     int action; float a0, a1, a2;
 } Rule;
 typedef struct {
+    int kind;                               /* UI_PANEL_* */
+    char pat[96];                           /* scene file pattern */
+    float x0, y0, x1, y1;                   /* fractions of the output */
+    int has_unless; Rule unless;            /* hidden while a polygon matches (the game's own) */
+    int has_if; Rule ifc;                   /* shown only while a polygon matches */
+} Panel;
+typedef struct { int cat; char pat[96]; char value[96]; } Pick;   /* value "" = none */
+typedef struct {
     Scene scene[MAX_SCENES]; int nscene;
     Pattern pat[MAX_PATTERNS]; int npat;
     Rule rule[MAX_RULES]; int nrule;
+    Panel panel[MAX_PANELS]; int npanel;
+    Pick pick[MAX_PICKS]; int npick;
 } RuleSet;
 
 static RuleSet s_rs;
 static volatile int s_scene = -1;           /* set from the game thread (ROM reads) */
+static const char *volatile s_scene_file;   /* last file that selected a scene (romfs path, stable) */
+static volatile int s_pick[UI_PICK_COUNT] = { -1, -1 };   /* index into s_rs.pick, per category */
+static volatile u32 s_pick_gen[UI_PICK_COUNT];
+static u8 s_unless_hit[MAX_PANELS];         /* this frame: the panel's 'unless' matched */
+static u8 s_if_hit[MAX_PANELS];             /* this frame: the panel's 'if' matched */
 static int s_W, s_H;
 static UiXform s_base[2];                   /* each screen's own transform this frame */
 static int s_rect[2][4];
@@ -96,6 +170,30 @@ static int find_scene(RuleSet *rs, const char *name, int create)
     s->pair_top = 0.04f; s->pair_width = 0.96f; s->margin = 0.02f;
     return rs->nscene++;
 }
+
+/* Conditions from tok[i] up to ':' or the end; returns the index of the stopping token, -1 on error. */
+static int parse_conds(char **tok, int nt, int i, Rule *r)
+{
+    r->wlo = -0x7FFFFFFF; r->whi = 0x7FFFFFFF; r->narrower = 1e9f;
+    for (; i < nt && strcmp(tok[i], ":") && strcmp(tok[i], "if") && strcmp(tok[i], "unless"); i++) {
+        if (!strcmp(tok[i], "in") && i + 4 < nt) {
+            r->has_in = 1;
+            r->x0 = (float)atof(tok[i + 1]); r->y0 = (float)atof(tok[i + 2]);
+            r->x1 = (float)atof(tok[i + 3]); r->y1 = (float)atof(tok[i + 4]);
+            i += 4;
+        } else if (!strncmp(tok[i], "w>=", 3)) r->wlo = atoi(tok[i] + 3);
+        else if (!strncmp(tok[i], "w<", 2)) r->whi = atoi(tok[i] + 2);
+        else if (!strcmp(tok[i], "cover")) r->cover = 1;
+        else if (!strcmp(tok[i], "tex")) r->tex = 1;
+        else if (!strcmp(tok[i], "notex")) r->tex = -1;
+        else if (!strcmp(tok[i], "wider") && i + 1 < nt) r->wider = (float)atof(tok[++i]);
+        else if (!strcmp(tok[i], "narrower") && i + 1 < nt) r->narrower = (float)atof(tok[++i]);
+        else return -1;
+    }
+    return i;
+}
+
+static int parse_screen(const char *t) { return !strcmp(t, "top") ? 0 : !strcmp(t, "bottom") ? 1 : !strcmp(t, "any") ? 2 : -1; }
 
 static int parse(RuleSet *rs, const char *text)
 {
@@ -159,26 +257,10 @@ static int parse(RuleSet *rs, const char *text)
             Rule *r = &rs->rule[rs->nrule];
             memset(r, 0, sizeof *r);
             r->scene = find_scene(rs, tok[1], 1);
-            r->screen = !strcmp(tok[2], "top") ? 0 : !strcmp(tok[2], "bottom") ? 1 : !strcmp(tok[2], "any") ? 2 : -1;
-            r->wlo = -0x7FFFFFFF; r->whi = 0x7FFFFFFF; r->narrower = 1e9f;
+            r->screen = parse_screen(tok[2]);
             if (r->scene < 0 || r->screen < 0) { bad = 1; goto done; }
-            int i = 3;
-            for (; i < nt && strcmp(tok[i], ":"); i++) {
-                if (!strcmp(tok[i], "in") && i + 4 < nt) {
-                    r->has_in = 1;
-                    r->x0 = (float)atof(tok[i + 1]); r->y0 = (float)atof(tok[i + 2]);
-                    r->x1 = (float)atof(tok[i + 3]); r->y1 = (float)atof(tok[i + 4]);
-                    i += 4;
-                } else if (!strncmp(tok[i], "w>=", 3)) r->wlo = atoi(tok[i] + 3);
-                else if (!strncmp(tok[i], "w<", 2)) r->whi = atoi(tok[i] + 2);
-                else if (!strcmp(tok[i], "cover")) r->cover = 1;
-                else if (!strcmp(tok[i], "tex")) r->tex = 1;
-                else if (!strcmp(tok[i], "notex")) r->tex = -1;
-                else if (!strcmp(tok[i], "wider") && i + 1 < nt) r->wider = (float)atof(tok[++i]);
-                else if (!strcmp(tok[i], "narrower") && i + 1 < nt) r->narrower = (float)atof(tok[++i]);
-                else { bad = 1; goto done; }
-            }
-            if (i + 1 >= nt) { bad = 1; goto done; }
+            int i = parse_conds(tok, nt, 3, r);
+            if (i < 0 || i + 1 >= nt) { bad = 1; goto done; }
             const char *a = tok[i + 1];
             if (!strcmp(a, "keep")) r->action = A_KEEP;
             else if (!strcmp(a, "hide")) r->action = A_HIDE;
@@ -193,6 +275,33 @@ static int parse(RuleSet *rs, const char *text)
                 r->a1 = (float)atof(tok[i + 3]); r->a2 = (float)atof(tok[i + 4]);
             } else { bad = 1; goto done; }
             rs->nrule++;
+        } else if (!strcmp(tok[0], "panel") && nt >= 7) {
+            if (rs->npanel >= MAX_PANELS) { bad = 1; goto done; }
+            Panel *P = &rs->panel[rs->npanel];
+            memset(P, 0, sizeof *P);
+            P->kind = !strcmp(tok[1], "stats") ? UI_PANEL_STATS : !strcmp(tok[1], "map") ? UI_PANEL_MAP : -1;
+            if (P->kind < 0) { bad = 1; goto done; }
+            snprintf(P->pat, sizeof P->pat, "%s", tok[2]);
+            P->x0 = (float)atof(tok[3]); P->y0 = (float)atof(tok[4]);
+            P->x1 = (float)atof(tok[5]); P->y1 = (float)atof(tok[6]);
+            for (int i = 7; i < nt;) {
+                int un = !strcmp(tok[i], "unless");
+                if ((!un && strcmp(tok[i], "if")) || i + 1 >= nt) { bad = 1; goto done; }
+                Rule *c = un ? &P->unless : &P->ifc;
+                if ((c->screen = parse_screen(tok[i + 1])) < 0) { bad = 1; goto done; }
+                i = parse_conds(tok, nt, i + 2, c);
+                if (i < 0 || (i < nt && !strcmp(tok[i], ":"))) { bad = 1; goto done; }
+                if (un) P->has_unless = 1; else P->has_if = 1;
+            }
+            rs->npanel++;
+        } else if (!strcmp(tok[0], "pick") && nt == 4) {
+            if (rs->npick >= MAX_PICKS) { bad = 1; goto done; }
+            Pick *k = &rs->pick[rs->npick];
+            k->cat = !strcmp(tok[1], "racer") ? UI_PICK_RACER : !strcmp(tok[1], "course") ? UI_PICK_COURSE : -1;
+            if (k->cat < 0) { bad = 1; goto done; }
+            snprintf(k->pat, sizeof k->pat, "%s", tok[2]);
+            snprintf(k->value, sizeof k->value, "%s", strcmp(tok[3], "-") ? tok[3] : "");
+            rs->npick++;
         } else bad = 1;
     done:
         if (bad) { SLOG_W("ui_layout: rules line %d not understood", lineno); return 0; }
@@ -203,9 +312,22 @@ static int parse(RuleSet *rs, const char *text)
 /* ------------------------------------------------------------------ scene tracking */
 static void on_read(const char *path)
 {
+    /* Selections: the game loads the highlighted racer's / course's picture on each cursor move. */
+    for (int i = 0; i < s_rs.npick; i++) {
+        if (!sasr_romfs_match(s_rs.pick[i].pat, path)) continue;
+        int c = s_rs.pick[i].cat;
+        if (s_pick[c] != i) { s_pick[c] = i; s_pick_gen[c]++; }
+        return;
+    }
     for (int i = 0; i < s_rs.npat; i++) {
         if (!sasr_romfs_match(s_rs.pat[i].pat, path)) continue;
-        if (s_rs.pat[i].scene >= 0 && s_rs.pat[i].scene != s_scene) {
+        if (s_rs.pat[i].scene < 0) return;
+        if (s_scene_file != path) {
+            /* A new screen: earlier selections belong to the old one. */
+            s_scene_file = path;
+            for (int c = 0; c < UI_PICK_COUNT; c++) if (s_pick[c] >= 0) { s_pick[c] = -1; s_pick_gen[c]++; }
+        }
+        if (s_rs.pat[i].scene != s_scene) {
             s_scene = s_rs.pat[i].scene;
             SLOG_I("ui_layout: scene '%s' (%s)", s_rs.scene[s_scene].name, path);
         }
@@ -227,6 +349,7 @@ int ui_layout_load(const char *text)
     if (s_scene >= 0) snprintf(cur, sizeof cur, "%s", s_rs.scene[s_scene].name);
     s_rs = tmp;
     s_scene = cur[0] ? find_scene(&s_rs, cur, 0) : -1;
+    for (int c = 0; c < UI_PICK_COUNT; c++) { s_pick[c] = -1; s_pick_gen[c]++; }   /* indices changed */
     return 1;
 }
 
@@ -264,6 +387,8 @@ void ui_layout_begin(int W, int H)
 {
     s_W = W; s_H = H; s_ntouch = 0;
     memset(s_rect, 0, sizeof s_rect);
+    memset(s_unless_hit, 0, sizeof s_unless_hit);
+    memset(s_if_hit, 0, sizeof s_if_hit);
     const Scene *S = cur_scene();
     float fw = (float)W, fh = (float)H;
     if (S && S->layout == UI_LAYOUT_SINGLE) {
@@ -284,20 +409,50 @@ void ui_layout_begin(int W, int H)
 
 void ui_layout_screen_rect(int screen, int r[4]) { memcpy(r, s_rect[screen & 1], sizeof s_rect[0]); }
 
+static int cond_match(const Rule *r, int scr, const UiPoly *p)
+{
+    if (r->screen != 2 && r->screen != scr) return 0;
+    if (p->w < r->wlo || p->w >= r->whi) return 0;
+    float wd = p->x1 - p->x0;
+    if (wd <= r->wider || wd >= r->narrower) return 0;
+    if ((r->tex > 0 && !p->tex) || (r->tex < 0 && p->tex)) return 0;
+    if (r->cover && (p->x0 > 1.0f || p->y0 > 1.0f || p->x1 < 255.0f || p->y1 < 191.0f)) return 0;
+    if (r->has_in && (p->x0 < r->x0 - 1.0f || p->y0 < r->y0 - 1.0f || p->x1 > r->x1 + 1.0f || p->y1 > r->y1 + 1.0f)) return 0;
+    return 1;
+}
+
 static const Rule *match(int scr, const UiPoly *p)
 {
     for (int i = 0; i < s_rs.nrule; i++) {
         const Rule *r = &s_rs.rule[i];
-        if (r->scene != s_scene || (r->screen != 2 && r->screen != scr)) continue;
-        if (p->w < r->wlo || p->w >= r->whi) continue;
-        float wd = p->x1 - p->x0;
-        if (wd <= r->wider || wd >= r->narrower) continue;
-        if ((r->tex > 0 && !p->tex) || (r->tex < 0 && p->tex)) continue;
-        if (r->cover && (p->x0 > 1.0f || p->y0 > 1.0f || p->x1 < 255.0f || p->y1 < 191.0f)) continue;
-        if (r->has_in && (p->x0 < r->x0 - 1.0f || p->y0 < r->y0 - 1.0f || p->x1 > r->x1 + 1.0f || p->y1 > r->y1 + 1.0f)) continue;
-        return r;
+        if (r->scene == s_scene && cond_match(r, scr, p)) return r;
     }
     return NULL;
+}
+
+static int panel_active(const Panel *P)
+{
+    const char *f = s_scene_file;
+    return s_scene >= 0 && f && sasr_romfs_match(P->pat, f);
+}
+
+int ui_layout_panels(UiPanelInfo *out, int max)
+{
+    int n = 0;
+    for (int i = 0; i < s_rs.npanel && n < max; i++) {
+        const Panel *P = &s_rs.panel[i];
+        if (!panel_active(P) || s_unless_hit[i] || (P->has_if && !s_if_hit[i])) continue;
+        int c = P->kind == UI_PANEL_STATS ? UI_PICK_RACER : UI_PICK_COURSE;
+        int k = s_pick[c];
+        UiPanelInfo *o = &out[n++];
+        o->kind = P->kind;
+        o->x0 = P->x0 * (float)s_W; o->y0 = P->y0 * (float)s_H;
+        o->x1 = P->x1 * (float)s_W; o->y1 = P->y1 * (float)s_H;
+        o->value = k >= 0 && k < s_rs.npick ? s_rs.pick[k].value : "";
+        o->gen = s_pick_gen[c];
+        o->scale = s_base[0].sx;
+    }
+    return n;
 }
 
 static void add_touch(float x0, float y0, float x1, float y1, const UiXform *xf)
@@ -328,6 +483,14 @@ void ui_layout_screen(int scr, const UiPoly *p, int n, UiXform *xf, u8 *vis)
     static const Rule *rule_of[SASR_UI_MAX_POLYS];
     if (n > SASR_UI_MAX_POLYS) n = SASR_UI_MAX_POLYS;
     for (int i = 0; i < n; i++) { rule_of[i] = match(scr, &p[i]); parent[i] = i; }
+    /* Native panels: shown while the game offers the thing ('if'), stepping aside while it shows
+     * its own version ('unless'). */
+    for (int k = 0; k < s_rs.npanel; k++) {
+        const Panel *P = &s_rs.panel[k];
+        if ((!P->has_unless && !P->has_if) || !panel_active(P)) continue;
+        for (int i = 0; i < n && P->has_unless && !s_unless_hit[k]; i++) s_unless_hit[k] = (u8)cond_match(&P->unless, scr, &p[i]);
+        for (int i = 0; i < n && P->has_if && !s_if_hit[k]; i++) s_if_hit[k] = (u8)cond_match(&P->ifc, scr, &p[i]);
+    }
     for (int i = 0; i < n; i++) {
         if (!rule_of[i] || rule_of[i]->action != A_CORNER) continue;
         for (int j = 0; j < i; j++) {

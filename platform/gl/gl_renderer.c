@@ -39,6 +39,7 @@
 #include "sasr/video.h"
 #include "sasr_gl.h"
 #include "ui_layout.h"
+#include "ui_panels.h"
 #include "gl_renderer.h"
 
 #define SASR_GL_DEF(ret, name, args) PFN_##name p_##name;
@@ -248,7 +249,7 @@ static s32 wide_factor(int W, int H) { return (s32)(4096.0 * ((double)W / (doubl
 int g_sasr_glr_probe;
 int g_sasr_glr_exp;     /* debug experiments: bit 0 = glFinish after each section (GPU time per section),
                            bit 1 = skip the 3D draw calls, bit 2 = skip the split composite draws,
-                           bit 3 = no UI layout (title/menus use the dual layout) */
+                           bit 3 = no UI layout (title/menus use the dual layout), bit 4 = no native panels */
 SasrLayoutParams g_sasr_layout = { 0.42f, 0.015f, 0x3u, 1, 1, 1 };
 static u32 s_frame_counter, s_last_frame_no = ~0u;
 /* Work counters, logged every 600 frames: texture decodes / texels, 3D frames / polygons / draw
@@ -1011,17 +1012,20 @@ static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
             draw_quad(-1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f);
         }
     }
-    if (!nb[0] && !nb[1]) return;
-    bind_ui_vbo();
-    p_glEnable(GL_DEPTH_TEST);
-    for (int scr = 0; scr < 2; scr++) {
-        if (!S[scr] || !nb[scr]) continue;
-        p_glDepthMask(GL_TRUE);
-        p_glClear(GL_DEPTH_BUFFER_BIT);         /* each screen's list has its own depth */
-        draw_ui_batches(s_uibatch[scr], nb[scr], S[scr], up[scr], down[scr]);
+    if (nb[0] || nb[1]) {
+        bind_ui_vbo();
+        p_glEnable(GL_DEPTH_TEST);
+        for (int scr = 0; scr < 2; scr++) {
+            if (!S[scr] || !nb[scr]) continue;
+            p_glDepthMask(GL_TRUE);
+            p_glClear(GL_DEPTH_BUFFER_BIT);         /* each screen's list has its own depth */
+            draw_ui_batches(s_uibatch[scr], nb[scr], S[scr], up[scr], down[scr]);
+        }
+        p_glDisable(GL_DEPTH_TEST);
+        unbind_ui_vbo();
     }
-    p_glDisable(GL_DEPTH_TEST);
-    unbind_ui_vbo();
+    /* Native panels (stats, map) in front, faded with the top screen. */
+    if (!(g_sasr_glr_exp & 16)) ui_panels_draw(W, H, now_ms(), up[0], down[0]);
 }
 
 static void compose(int W, int H)
@@ -1185,6 +1189,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     p_glGenBuffers(N_VBO, s_vbo);
     p_glGenBuffers(N_VBO, s_vbo_ui);
     ui_layout_init();
+    ui_panels_init(s_prog3d, u3_cfg, u3_br);
 
     /* 3D target: wide enough for 16:9 from the start (reallocated if a wider frame comes). */
     if (!alloc_3d_targets(width_3d(wide_factor(16, 9)))) return 0;

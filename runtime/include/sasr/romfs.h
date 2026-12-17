@@ -19,6 +19,10 @@ extern void (*g_sasr_romfs_on_read)(const char *path);
 /* Card read hook (card.c): a read run starting at off. */
 void sasr_romfs_note_read(u32 off);
 
+/* A file's bytes inside the ROM image by path ("/dir/name.ext", case-insensitive; a missing
+ * leading '/' is allowed), or NULL. Read-only; valid while the ROM is loaded. */
+const u8 *sasr_romfs_file(const char *path, u32 *size);
+
 /* Shell-style match of a path against a pattern: '*' matches any run of characters (including
  * '/'), '?' any one character; case-insensitive. */
 int sasr_romfs_match(const char *pattern, const char *path);

@@ -83,6 +83,25 @@ const char *sasr_romfs_path_at(u32 off)
     return NULL;
 }
 
+const u8 *sasr_romfs_file(const char *path, u32 *size)
+{
+    if (!s_built) build();
+    if (!path) return NULL;
+    if (*path != '/') {                                 /* the game's .pkg descriptors omit it */
+        char tmp[512];
+        snprintf(tmp, sizeof tmp, "/%s", path);
+        return sasr_romfs_file(tmp, size);
+    }
+    for (int i = 0; i < s_nfiles; i++) {
+        const char *a = s_files[i].path, *b = path;
+        while (*a && tolower((unsigned char)*a) == tolower((unsigned char)*b)) a++, b++;
+        if (*a || *b) continue;
+        if (size) *size = s_files[i].end - s_files[i].start;
+        return &g_rom[s_files[i].start];
+    }
+    return NULL;
+}
+
 void sasr_romfs_note_read(u32 off)
 {
     if (!g_sasr_romfs_on_read) return;

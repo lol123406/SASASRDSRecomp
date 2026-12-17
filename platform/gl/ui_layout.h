@@ -31,7 +31,21 @@
  *       bar: like corner, but stretched across the output width (between the margins).
  *       corner: touching polygons form groups; a group is anchored to the bottom-left, bottom
  *       centre or bottom-right output corner by its centre (thirds of the screen), at SCALE times
- *       the screen scale. The first matching rule wins; no match = keep. */
+ *       the screen scale. The first matching rule wins; no match = keep.
+ *
+ * Native panels: UI parts the DS could not fit, drawn by the renderer (ui_panels.c) from the game's
+ * own data, for screens where the game shows one of picture / stats / map at a time:
+ *   panel stats|map FILEPATTERN X0 Y0 X1 Y1 [unless top|bottom|any CONDITIONS]
+ *       shown while the current scene file (the last file that selected a scene) matches
+ *       FILEPATTERN, in the output rectangle X0..X1, Y0..Y1 (fractions); 'unless': hidden while a
+ *       polygon matches the conditions (as in 'rule'), i.e. while the game shows its own version.
+ *       stats: the selected racer's vehicle stats (/Params/RacerParams.dat, Vehicles table);
+ *       map: the selected course's minimap BG (a .pkg descriptor), spinning on a tilted plane.
+ *   pick racer|course FILEPATTERN VALUE
+ *       the game reading a file that matches FILEPATTERN selects VALUE (racer: the stats key, e.g.
+ *       Sonic; course: the map's BG descriptor, e.g. /BG/SSH/MAP_BGMap_1.pkg; '-' = none). The game
+ *       loads the highlighted racer's / course's picture on each cursor move. A new scene file
+ *       clears the selections. */
 #ifndef SASR_UI_LAYOUT_H
 #define SASR_UI_LAYOUT_H
 
@@ -62,5 +76,17 @@ int ui_layout_backdrop(int scr[2], int mode[2], float *x0, float *x1);
 void ui_layout_screen_rect(int screen, int r[4]);
 /* Window point -> bottom-screen touch coordinates, through moved and anchored elements. */
 int ui_layout_touch(float px, float py, int *tx, int *ty);
+
+enum { UI_PANEL_STATS, UI_PANEL_MAP };
+enum { UI_PICK_RACER, UI_PICK_COURSE, UI_PICK_COUNT };
+typedef struct {
+    int kind;                   /* UI_PANEL_* */
+    float x0, y0, x1, y1;       /* output pixels (top-left origin) */
+    const char *value;          /* the selection ("" = none) */
+    u32 gen;                    /* changes with the selection */
+    float scale;                /* the top screen's scale (output pixels per DS pixel) */
+} UiPanelInfo;
+/* Panels to draw this frame (after ui_layout_screen for both screens). */
+int ui_layout_panels(UiPanelInfo *out, int max);
 
 #endif
