@@ -483,7 +483,11 @@ static void render_3d(const SasrGxFrame *F)
 
     /* W-buffered frames (SWAP_BUFFERS bit 1) order pixels by w, not z/w: UI lists with near-constant
      * w and unrelated z depend on it. Clip z = w - 2*wmin gives NDC depth 1 - 2*wmin/w, monotonic in
-     * w, linear in 1/w (so exact across a polygon) and never clipped (w >= wmin). */
+     * w, linear in 1/w (so exact across a polygon) and never clipped (w >= wmin).
+     * The nearest vertices would sit exactly on the near plane (z == -w), and Tegra 4 clips some of
+     * them away (w-dependent rounding: "SELECT COURSE", the course list's nearest polygons, vanished
+     * on the Shield only). Clamp NDC depth to >= -1 + 2^-10: only vertices within 0.05% of wmin
+     * move, every other depth stays bit-identical (a global rescale flipped depth ties in the race). */
     int wbuf = (F->swap_param & 2u) != 0;
     float wmin = 1e30f;
     if (wbuf) {
@@ -510,7 +514,7 @@ static void render_3d(const SasrGxFrame *F)
             const SasrGxVertex *g = &F->vtx[P->first + (u32)i];
             float x = (float)g->x / 4096.0f, y = (float)g->y / 4096.0f, z = (float)g->z / 4096.0f, w = (float)g->w / 4096.0f;
             GlVtx *o = &pv[i];
-            o->x = x * sx + w * ox; o->y = y * sy + w * oy; o->z = wbuf ? w - 2.0f * wmin : z; o->w = w;
+            o->x = x * sx + w * ox; o->y = y * sy + w * oy; o->z = wbuf ? fmaxf(w - 2.0f * wmin, w * (-1.0f + 1.0f / 1024.0f)) : z; o->w = w;
             o->r = (u8)(g->r * 255u / 31u); o->g = (u8)(g->g * 255u / 31u); o->b = (u8)(g->b * 255u / 31u);
             o->a = (u8)(alpha * 255u / 31u);
             o->s = (float)g->s * su; o->t = (float)g->t * tv;

@@ -38,6 +38,7 @@ Each section names its source doc, so details can be checked there before relyin
 - **No `GL_OES_element_index_uint`**: 16-bit indices only, so split batches at 65,535 vertices.
 - Limits: 280 vertex uniform vec4s, 1024 fragment, **11 varyings**, 16 attribs, 16 texture units, max texture 4096. Lit vertex shaders are limited to ~256 instructions.
 - Tegra 4 rasterizes W≠1 depth at about **fp16 precision**. That matters for DS w-buffered polygons; Mali and Adreno are exact.
+- Tegra 4 **clips vertices that lie exactly on the near plane (clip z == -w), depending on w**. Observed 2026-12-17 (SASR): the W-buffer mapping put each list's nearest polygon at z = -w, and "SELECT COURSE" (w 3936/4096) vanished while BACK/OK prompts (w 4000) survived. Keep NDC depth ≥ -1 + 2^-10 (a couple of fp16 ulps); a global depth rescale also worked but flipped depth ties elsewhere.
 - **What costs CPU:** program changes (~5–6 µs each), blend changes (blend lives in the fragment program on Tegra), and texture binds (~1.4 µs). Issuing draws costs more than drawing them. Design for few programs, with blend and texture as data.
 - **`GL_NV_texture_array` works** (max 64 layers/array): it turns texture changes into a per-vertex layer index. A good fit for DS textures (small, power-of-two sizes); bucket by size.
 - `GL_EXT_separate_shader_objects` is advertised but **broken**. **Never use `GL_NV_draw_texture`** (60–90 µs each). `GL_KHR_debug` reports nothing.
