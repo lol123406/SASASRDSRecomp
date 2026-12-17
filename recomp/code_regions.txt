@@ -1,0 +1,13 @@
+# Code that dsd does not know about. The recompiler discovers functions in these regions from the
+# listed seed entries, following bl targets and backward/cross branches.
+#   region <lo> <hi> <arm|thumb>
+#   entry  <addr>                 # seed (bit 0 ignored; mode comes from the region)
+
+# Mobiclip video decoder: ARM code placed in .rodata, driven by the movie glue at 0x0205F424-0x02060C58.
+region 0x020ED000 0x021028B4 arm
+entry 0x020ED378   # bl from glue
+entry 0x020EDD38   # bl from glue
+entry 0x020F9880   # bl from glue
+entry 0x020F32E4   # code pointer in glue literal pool (0x02060B74); first runtime miss
+# Not seeds: 0x020EF0E4, 0x020F11E4, 0x020F9DCC, 0x020F9F4C are also referenced from glue literal pools
+# but decode to garbage after a few instructions (data tables handed to the decoder, most likely).

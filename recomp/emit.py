@@ -60,8 +60,9 @@ class FuncEmitter:
             return (f'{{ u32 t_ = {t} & ~1u; switch (t_) {{ {cases} default: break; }} '
                     f'sasr_fault_bad_target(c, 0x{ins.addr:08X}u, t_); }}')
         local = ''
-        if self.fc.local_returns:
-            cases = ' '.join(f'case 0x{x:08X}u: goto L_{x:08X};' for x in sorted(self.fc.local_returns))
+        local_targets = (self.fc.local_returns | self.fc.adr_targets) & set(self.fc.insns)
+        if local_targets:
+            cases = ' '.join(f'case 0x{x:08X}u: goto L_{x:08X};' for x in sorted(local_targets))
             local = f'switch (t_ & ~1u) {{ {cases} default: break; }} '
         return (f'{{ u32 t_ = {t}; if ((t_ ^ entry_lr) <= 1u) return; {local}'
                 f'c->ret = entry_lr; sasr_call(c, t_); return; }}')
@@ -310,7 +311,7 @@ class FuncEmitter:
                 return (f'c->r[14] = c->ret = {ret}; {{ sasr_jmp_buf *jb_ = sasr_thread_jmpbuf(); '
                         f'if (SASR_SETJMP(*jb_) == 0) {{ {call} }} }}')
             return f'c->r[14] = c->ret = {ret}; {call}'
-        if self.fc.addr <= a < self.fc.end and tthumb == self.fc.thumb and a in self.fc.labels:
+        if self.fc.lo <= a < self.fc.end and tthumb == self.fc.thumb and a in self.fc.labels:
             poll = f'RT_POLL(c, 0x{ins.addr:08X}u); ' if a <= ins.addr else ''
             return f'{poll}goto L_{a:08X};'
         fn = self.callee(tgt)
@@ -404,7 +405,7 @@ class FuncEmitter:
                 if nxt in fc.insns:
                     lines.append(f'    goto L_{nxt:08X};')
                     fc.labels.add(nxt)
-                elif nxt in fc.dead_ends or not (fc.addr <= nxt < fc.end):
+                elif nxt in fc.dead_ends or not (fc.lo <= nxt < fc.end):
                     fn = self.callee(nxt | (1 if fc.thumb else 0)) if nxt not in fc.dead_ends else None
                     if fn:
                         lines.append(f'    c->ret = entry_lr; {fn}(c); return; /* falls into next function */')
@@ -434,6 +435,8 @@ class FuncEmitter:
         if extra_entries:
             cases = ' '.join(f'case 0x{e:08X}u: goto L_{e:08X};' for e in sorted(extra_entries))
             out.append(f'    switch (entry) {{ {cases} default: break; }}')
+        if fc.insns and min(fc.insns) < fc.addr:
+            out.append(f'    goto L_{fc.addr:08X};   /* code below the entry precedes it */')
         out.extend(body)
         out.append('}')
         if extra_entries:

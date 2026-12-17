@@ -18,6 +18,9 @@ class FuncCode:
     thumb: bool
     entries: list[int]
     insns: dict[int, Insn] = field(default_factory=dict)
+    # Lowest address code of this function may occupy (default: addr). Functions in hand-written
+    # code regions (Mobiclip) may branch backward past their entry, so there lo = region start.
+    lo: int = -1
     labels: set[int] = field(default_factory=set)
     # pc-writing instruction address -> list of possible local targets (jump table), or None
     jump_tables: dict[int, list[int]] = field(default_factory=dict)
@@ -30,6 +33,9 @@ class FuncCode:
     # addresses are also dispatch targets for indirect jumps (a local subroutine's `bx lr`).
     local_calls: set[int] = field(default_factory=set)
     local_returns: set[int] = field(default_factory=set)
+    # ARM `add/sub rX, pc, #imm` producing an address of code in this function (computed local
+    # calls/returns, e.g. `add lr, pc, #0; bx r4`): code labels and local dispatch targets.
+    adr_targets: set[int] = field(default_factory=set)
     problems: list[str] = field(default_factory=list)
 
 
@@ -51,18 +57,19 @@ def writes_pc(ins: Insn) -> bool:
 def is_local_call(fc: FuncCode, ins: Insn) -> bool:
     """bl/blx-immediate into this function's interior (not recursion on the entry), same mode."""
     t = ins.f['target'] & 0xFFFFFFFF
-    return (ins.kind == 'b' and ins.f['link'] and fc.addr < (t & ~1) < fc.end
-            and bool(t & 1) == fc.thumb)
+    return (fc.thumb and ins.kind == 'b' and ins.f['link'] and fc.addr < (t & ~1) < fc.end
+            and bool(t & 1))        # Thumb only: ARM bl reaches +-32 MB and is always a real call
 
 
-def analyze(read, addr: int, size: int, thumb: bool, entries: list[int]) -> FuncCode:
+def analyze(read, addr: int, size: int, thumb: bool, entries: list[int], lo: int | None = None) -> FuncCode:
     fc = FuncCode(addr, addr + size, thumb, sorted(set(entries)))
+    fc.lo = addr if lo is None else lo
     work = [(e, False) for e in fc.entries]
     fc.labels.update(fc.entries)
     while work:
         a, via_fallthrough = work.pop()
         prev_call = False
-        while fc.addr <= a < fc.end and a not in fc.insns:
+        while fc.lo <= a < fc.end and a not in fc.insns:
             ins = decode(read, a, thumb)
             if ins is None or ins.kind == 'undef':
                 if via_fallthrough and prev_call:
@@ -88,10 +95,28 @@ def analyze(read, addr: int, size: int, thumb: bool, entries: list[int]) -> Func
                 fc.local_calls.add(a)
                 fc.local_returns.add(ins.next)
                 fc.labels.add(ins.next)
-                prev_call = False
+                prev_call = True        # usually a far branch: what follows may be data
+            if (not thumb and k == 'dp' and f['op'] in ('ADD', 'SUB') and f['rn'] == PC
+                    and f['op2'][0] == 'imm' and f['rd'] != PC):
+                t = (ins.pc + f['op2'][1]) if f['op'] == 'ADD' else (ins.pc - f['op2'][1])
+                t &= 0xFFFFFFFF
+                cands = [t]
+                # Long ADR: `add rd, pc, #a ; add/sub rd, rd, #b` (Mobiclip: `movle pc, r4`).
+                n2 = decode(read, ins.next, False)
+                if (n2 is not None and n2.kind == 'dp' and n2.f['op'] in ('ADD', 'SUB')
+                        and n2.f['rd'] == f['rd'] and n2.f['rn'] == f['rd'] and n2.f['op2'][0] == 'imm'):
+                    k2 = n2.f['op2'][1]
+                    cands.append((t + k2 if n2.f['op'] == 'ADD' else t - k2) & 0xFFFFFFFF)
+                for t in cands:
+                    if fc.lo <= t < fc.end and t % 4 == 0 and t not in fc.adr_targets:
+                        tins = decode(read, t, False)
+                        if tins is not None and tins.kind not in ('undef', 'bkpt'):
+                            fc.adr_targets.add(t)
+                            fc.labels.add(t)
+                            work.append((t, False))
             if k == 'b' and not f['link']:
                 tgt = f['target'] & ~1
-                if fc.addr <= tgt < fc.end and bool(f['target'] & 1) == thumb:
+                if fc.lo <= tgt < fc.end and bool(f['target'] & 1) == thumb:
                     fc.labels.add(tgt)
                     work.append((tgt, False))
                 if ins.cond == 'AL':
@@ -99,7 +124,7 @@ def analyze(read, addr: int, size: int, thumb: bool, entries: list[int]) -> Func
             elif writes_pc(ins):
                 table = _jump_table(fc, ins, read)
                 if table is not None:
-                    table = [t for t in table if fc.addr <= t < fc.end]
+                    table = [t for t in table if fc.lo <= t < fc.end]
                     fc.jump_tables[a] = table
                     for t in table:
                         fc.labels.add(t)
@@ -233,11 +258,18 @@ def _jump_table(fc: FuncCode, ins: Insn, read):
                 if base + esz * i >= lowest:
                     break
                 t = entry(i)
-                if not (fc.addr <= t < fc.end) or t <= ins.addr:
+                if not (fc.lo <= t < fc.end) or t <= ins.addr:
                     break
                 out.append(t)
                 lowest = min(lowest, t)
             return out or None
+    # ARM relative offset table (Mobiclip decoder): adr rB, table ; ldr rX, [rB, rI(, lsl #2)] ;
+    # add pc, rX, rB   (or: add rT, rB, rX ; ... ; mov pc, rT)  -> target = table + table[i].
+    # No bound check exists: read entries while they point at code in this function.
+    if not fc.thumb:
+        t = _rel_offset_table(fc, ins, prev, read)
+        if t:
+            return t
     # ARM computed entry into unrolled code: add pc, pc, rX, lsl #s (Duff's device).
     if (not fc.thumb and ins.kind == 'dp' and f['op'] == 'ADD' and f['rn'] == PC and f['op2'][0] == 'reg'
             and f['op2'][2] == 'LSL' and f['op2'][3][0] == 'imm'):
@@ -253,3 +285,67 @@ def _jump_table(fc: FuncCode, ins: Insn, read):
             a += 4
         return out or None
     return None
+
+
+def _writes(p: Insn, r: int) -> bool:
+    k, f = p.kind, p.f
+    if k in ('dp', 'mul', 'clz', 'qarith', 'dspmul', 'mrs'):
+        return f.get('rd') == r and not (k == 'dp' and f['op'] in ('TST', 'TEQ', 'CMP', 'CMN'))
+    if k == 'mem':
+        return (f['load'] and f['rd'] == r) or (f.get('wb') and f['rn'] == r)
+    if k == 'block':
+        return (f['load'] and r in f['regs']) or (f.get('wb') and f['rn'] == r)
+    if k == 'b' and f['link']:
+        return r == 14
+    return False
+
+
+def _rel_offset_table(fc: FuncCode, ins: Insn, prev, read):
+    import struct
+    f = ins.f
+    add = None
+    if ins.kind == 'dp' and f['op'] == 'ADD' and f['rd'] == PC:
+        add, before = ins, prev
+    elif ((ins.kind == 'dp' and f['op'] == 'MOV' and f['rd'] == PC) or (ins.kind == 'bx' and not f['link'])):
+        src = f['op2'] if ins.kind == 'dp' else ('reg', f['rm'], 'LSL', ('imm', 0))
+        if src[0] != 'reg' or src[2] != 'LSL' or src[3] != ('imm', 0):
+            return None
+        for i, p in enumerate(prev):
+            if _writes(p, src[1]):
+                if p.kind == 'dp' and p.f['op'] == 'ADD' and p.f['rd'] == src[1]:
+                    add, before = p, prev[i + 1:]
+                break
+    if add is None or add.cond != 'AL':
+        return None
+    a = add.f
+    if not (a['op2'][0] == 'reg' and a['op2'][2] == 'LSL' and a['op2'][3] == ('imm', 0)):
+        return None
+    regs = {a['rn'], a['op2'][1]}
+    ld = next((p for p in before if p.kind == 'mem' and p.f['load'] and p.f['size'] == 4
+               and p.f['rd'] in regs and p.f['off'][0] == 'reg' and p.f['off'][2] == 'LSL'
+               and p.f['off'][3] in (0, 2) and p.f['pre'] and p.f['add']), None)
+    if ld is None or ld.f['rn'] not in regs or ld.f['rn'] == ld.f['rd']:
+        return None
+    rb = ld.f['rn']
+    adr = next((p for p in before if _writes(p, rb)), None)
+    if not (adr is not None and adr.kind == 'dp' and adr.f['rn'] == PC and adr.f['op'] in ('ADD', 'SUB')
+            and adr.f['op2'][0] == 'imm'):
+        return None
+    base = (adr.pc + adr.f['op2'][1]) if adr.f['op'] == 'ADD' else (adr.pc - adr.f['op2'][1])
+    base &= 0xFFFFFFFF
+    out = []
+    for i in range(256):
+        e = base + 4 * i
+        if out and min(out) <= e <= max(out):
+            break                       # ran into code the table points at
+        off = struct.unpack('<i', read(e, 4))[0]
+        if off == 0:
+            continue                    # unused slot (points at the table itself)
+        t = (base + off) & 0xFFFFFFFF
+        if not (fc.lo <= t < fc.end) or t & 3 or t == e:
+            break
+        tins = decode(read, t, False)
+        if tins is None or tins.kind in ('undef', 'bkpt'):
+            break
+        out.append(t)
+    return out or None

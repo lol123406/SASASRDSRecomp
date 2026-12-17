@@ -155,19 +155,96 @@ static void card_request(u32 data)
  * finish tag advanced; each command id is logged once. The native sequencer/mixer replaces this. */
 static u32 s_snd_shared;
 
+/* Alarms (SND_COMMAND_SETUP_ALARM 18: alarmNo, tick, period, id; START_TIMER 12 / STOP_TIMER 13:
+ * chMask, capMask, alarmMask, flags). Ticks are OSTicks (64 bus cycles). When an alarm fires the
+ * ARM7 driver sends `alarmNo | id << 8` on the SOUND tag; SNDi_CallAlarmHandler (0x020D97B8)
+ * checks the id and calls the handler (the movie player uses one as its audio clock). */
+#define SND_ALARMS 8
+#define OSTICK_CYCLES 64u
+static struct { u32 tick, period, id; int active; u64 when; } s_alarm[SND_ALARMS];
+
+static void alarm_resched(void)
+{
+    u64 m = ~(u64)0;
+    for (int i = 0; i < SND_ALARMS; i++) if (s_alarm[i].active && s_alarm[i].when < m) m = s_alarm[i].when;
+    if (m == ~(u64)0) sasr_unsched(EV_SND_ALARM); else sasr_sched(EV_SND_ALARM, m);
+}
+
+void sasr_arm7_snd_alarm_event(void)
+{
+    u64 now = sasr_now();
+    for (int i = 0; i < SND_ALARMS; i++) {
+        if (!s_alarm[i].active || s_alarm[i].when > now) continue;
+        reply(7, (u32)i | ((s_alarm[i].id & 0xFFu) << 8));
+        if (s_alarm[i].period) s_alarm[i].when += (u64)s_alarm[i].period * OSTICK_CYCLES;
+        else s_alarm[i].active = 0;
+    }
+    alarm_resched();
+}
+
+static void snd_timer(u32 alarm_mask, int start)
+{
+    u64 now = sasr_now();
+    for (int i = 0; i < SND_ALARMS; i++) {
+        if (!(alarm_mask & (1u << i))) continue;
+        s_alarm[i].active = start;
+        if (start) s_alarm[i].when = now + (u64)(s_alarm[i].tick ? s_alarm[i].tick : 1u) * OSTICK_CYCLES;
+    }
+    alarm_resched();
+}
+
 static void snd_commands(u32 list)
 {
     for (int guard = 0; list && guard < 4096; guard++) {
         u32 next = rd32(list), id = rd32(list + 4u);
         u32 a0 = rd32(list + 8u), a1 = rd32(list + 12u), a2 = rd32(list + 16u), a3 = rd32(list + 20u);
         sasr_log_once(0x5D000000u | id, "SND command %u args %08X %08X %08X %08X", id, a0, a1, a2, a3);
-        if (id == 29 && (a0 >> 24) == 0x02) {       /* SND_COMMAND_SHARED_WORK (to be confirmed) */
-            s_snd_shared = a0;
-            SLOG_I("ARM7 HLE: sound shared work at %08X", a0);
+        switch (id) {
+        case 29:                                    /* SHARED_WORK */
+            if ((a0 >> 24) == 0x02) { s_snd_shared = a0; SLOG_I("ARM7 HLE: sound shared work at %08X", a0); }
+            break;
+        case 18:                                    /* SETUP_ALARM */
+            if (a0 < SND_ALARMS) { s_alarm[a0].tick = a1; s_alarm[a0].period = a2; s_alarm[a0].id = a3; s_alarm[a0].active = 0; }
+            break;
+        case 12: snd_timer(a2, 1); break;           /* START_TIMER */
+        case 13: snd_timer(a2, 0); break;           /* STOP_TIMER */
+        default: break;
         }
         list = next;
     }
     if (s_snd_shared) wr32(s_snd_shared, rd32(s_snd_shared) + 1u);
+}
+
+/* ------------------------------------------------------------------ TOUCHPANEL (NitroSDK tp, tag 6)
+ * ARM9 side: init 0x020D9C8C, FIFO callback 0x020D9B20. Request: bit 25 start / bit 24 end of a
+ * packet, command in bits 8-14 (0 sample once, 1 auto sampling on, 2 off, 3 stability setup).
+ * Reply: bit 24 | command << 8 | result (0 ok). Samples: raw TPData at 0x027FFFAA (x 12 bits,
+ * y 12 bits, bit 24 touch, bits 25-26 validity 0). Auto mode: notify command 0x10 every frame.
+ * Raw values use the calibration boot.c writes (ADC 0x200 -> pixel 32, 16 ADC units per pixel). */
+static int s_tp_auto;
+
+static void tp_store_sample(void)
+{
+    u32 v = 0;
+    if (g_sasr_touch_down) {
+        u32 x = (u32)(0x200 + (g_sasr_touch_x - 32) * 16), y = (u32)(0x200 + (g_sasr_touch_y - 32) * 16);
+        v = (x & 0xFFFu) | ((y & 0xFFFu) << 12) | (1u << 24);
+    }
+    wr16(0x027FFFAAu, (u16)v);
+    wr16(0x027FFFACu, (u16)(v >> 16));
+}
+
+static void tp_request(u32 data)
+{
+    u32 cmd = (data >> 8) & 0x7Fu;
+    switch (cmd) {
+    case 0: tp_store_sample(); break;
+    case 1: s_tp_auto = 1; break;
+    case 2: s_tp_auto = 0; break;
+    case 3: break;
+    default: sasr_log_once(0xF1F06000u | cmd, "TP command %02X unknown", cmd); break;
+    }
+    reply(6, (1u << 24) | (cmd << 8));
 }
 
 void sasr_arm7_fifo_recv(u32 word)
@@ -175,6 +252,7 @@ void sasr_arm7_fifo_recv(u32 word)
     u32 tag = word & 31u, data = word >> 6;
     switch (tag) {
     case TAG_RTC: rtc_request(data); return;
+    case 6: tp_request(data); return;
     case 7: if (data) snd_commands(data); return;
     case 11: card_request(data); return;
     default: break;
@@ -185,4 +263,17 @@ void sasr_arm7_fifo_recv(u32 word)
     if (!(s_seen & (1u << tag))) { s_seen |= 1u << tag; sasr_trace_dump(12); }
 }
 
-void sasr_arm7_vblank(void) {}
+void sasr_arm7_vblank(void)
+{
+    /* ARM7-only inputs (EXTKEYIN copy, active low): bit 0 X, bit 1 Y, bit 6 pen down, bit 7 hinge. */
+    u32 keys = g_sasr_keys;
+    u16 ext = 0x007Fu;
+    if (keys & (1u << 10)) ext &= (u16)~1u;
+    if (keys & (1u << 11)) ext &= (u16)~2u;
+    if (g_sasr_touch_down) ext &= (u16)~0x40u;
+    wr16(0x027FFFA8u, ext);
+    if (s_tp_auto) {
+        tp_store_sample();
+        reply(6, (1u << 24) | (0x10u << 8));
+    }
+}

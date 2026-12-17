@@ -46,6 +46,48 @@ def load_overrides(path: Path) -> tuple[dict[int, str], set[int]]:
     return out, setjmp
 
 
+class RegionFunc:
+    def __init__(self, name, addr, size, thumb):
+        self.name, self.addr, self.size, self.thumb = name, addr, size, thumb
+        self.lo = addr
+
+
+def load_regions(path: Path):
+    regions, seeds = [], []
+    if path.exists():
+        for line in path.read_text().splitlines():
+            line = line.split('#', 1)[0].split()
+            if not line:
+                continue
+            if line[0] == 'region':
+                regions.append((int(line[1], 16), int(line[2], 16), line[3] == 'thumb'))
+            elif line[0] == 'entry':
+                seeds.append(int(line[1], 16) & ~1)
+    return regions, seeds
+
+
+def discover_regions(read, regions, seeds) -> dict:
+    """Functions in code regions dsd does not know: each spans to the region end (recursive descent
+    keeps only reachable code); bl targets and branches leaving a function become new functions."""
+    found, work = {}, list(seeds)
+    while work:
+        a = work.pop()
+        reg = next((r for r in regions if r[0] <= a < r[1]), None)
+        if reg is None or a in found:
+            continue
+        lo, hi, thumb = reg
+        found[a] = rf = RegionFunc(f'code_{a:08x}', a, hi - a, thumb)
+        rf.lo = lo
+        fc = analyze(read, a, hi - a, thumb, [a], lo)
+        for ins in fc.insns.values():
+            if ins.kind != 'b':
+                continue
+            t = (ins.f['target'] & 0xFFFFFFFF) & ~1
+            if lo <= t < hi and (ins.f['link'] or not (fc.lo <= t < fc.end)):
+                work.append(t)
+    return found
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', default=str(ROOT / 'gen'))
@@ -61,7 +103,13 @@ def main():
     overrides, setjmp_funcs = load_overrides(HERE / 'overrides.txt')
     emit.SETJMP_FUNCS.clear()
     emit.SETJMP_FUNCS.update(setjmp_funcs)
-    funcs = {a: f.thumb for a, f in p.funcs.items()}
+    regions, seeds = load_regions(HERE / 'code_regions.txt')
+    region_funcs = discover_regions(p.read, regions, seeds)
+    allf = {a: f for a, f in p.funcs.items()
+            if not any(lo <= a < hi for lo, hi, _ in regions)}   # drop dsd placeholders in regions
+    allf.update(region_funcs)
+    print(f'code regions: {len(region_funcs)} functions discovered')
+    funcs = {a: f.thumb for a, f in allf.items()}
     # Mid-function entry points (dsd `.L_` labels inside a function) -> owning function.
     entries_map, extra = {}, {}
 
@@ -102,7 +150,7 @@ def main():
     only = {int(x, 16) for x in args.only.split(',') if x}
     report, protos, table, files = [], [], [], {}
     stats = dict(funcs=0, insns=0, tables=0, stubs=0, overrides=0, dead_ends=0)
-    order = sorted(p.funcs)
+    order = sorted(allf)
     chunk, chunk_idx = [], 0
 
     def flush():
@@ -117,7 +165,7 @@ def main():
         chunk, chunk_idx = [], chunk_idx + 1
 
     for a in order:
-        f = p.funcs[a]
+        f = allf[a]
         if only and a not in only:
             continue
         stats['funcs'] += 1
@@ -134,13 +182,13 @@ def main():
             chunk.append(f'/* {f.name}: placeholder (no code analysed) */\nvoid {emit.fname(a)}(Cpu *c) {{ {body} }}')
             report.append(f'stub {f.name} {a:#010x}')
         else:
-            fc = cache.get(a) or analyze(p.read, a, f.size, f.thumb, [a] + extra.get(a, []))
+            fc = cache.get(a) or analyze(p.read, a, f.size, f.thumb, [a] + extra.get(a, []), getattr(f, 'lo', None))
             for prob in fc.problems:
                 report.append(f'problem {f.name}: {prob}')
             stats['insns'] += len(fc.insns)
             stats['tables'] += len(fc.jump_tables)
             stats['dead_ends'] += len(fc.dead_ends)
-            em = emit.FuncEmitter(fc, p.read, funcs, entries_map, set(p.funcs))
+            em = emit.FuncEmitter(fc, p.read, funcs, entries_map, set(allf))
             ov = overrides.get(a)
             if ov:
                 stats['overrides'] += 1

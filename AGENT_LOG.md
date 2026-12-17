@@ -1,12 +1,13 @@
 # AGENT_LOG: current state (keep short; move stale items to AGENT_LOG_ADDENDUM.md)
 
 ## Snapshot (2026-12-17)
-- Phase: **1 (recompiler).** Tooling done, dsd config committed. **Recompiler MVP works**: `recomp/recomp.py` emits C for all 8,496 functions into `gen/` (git-ignored, ~40 MB, 4.5 s), and it compiles warning-free with zig cc. The instruction-level difftest vs Unicorn passes 44,553/44,553 unique instructions.
+- Phase: **1 (recompiler).** Tooling done, dsd config committed. **Recompiler MVP works**: `recomp/recomp.py` emits C for all 8,496 functions into `gen/` (git-ignored, ~40 MB, 4.5 s), and it compiles warning-free with zig cc. The instruction-level difftest vs Unicorn passes on every unique instruction (44,640).
 - Read first: `docs/RESEARCH.md` (ROM, devices, architecture, **dsd status §3a**), then `docs/ANDROID_PLATFORM_NOTES.md` (measured Android/GPU facts from the sibling ports MC3PSPPort / Sa2Recomp / MCLA360Port).
 - ROM: `Game/Sonic and Sega All Stars Racing.nds`, **CS3E (USA)**, NitroSDK 5.3. ARM9 uncompressed, no overlays. 8,204 Thumb + 265 ARM functions in main, 27 in ITCM. Empty C++ `.exceptix`.
-- **ARM code lives inside `.rodata` (≈0x020ED000–0x020FA000): the Mobiclip video decoder** (3 entry calls from the intro glue at 0x0205F424–0x02060C58). dsd treats it as data. First boot target: skip the intro. Later: recompile it or use FFmpeg's mobiclip decoder.
+- **ARM code lives inside `.rodata` (≈0x020ED000–0x020FA000): the Mobiclip video decoder** (3 entry calls from the intro glue at 0x0205F424–0x02060C58). dsd treats it as data. Now recompiled through `recomp/code_regions.txt` (see below).
 - **Online is stripped** from the port, at least initially (user decision 2026-12-17). The DWC/GameSpy code (~0x0209B000–0x020C0000) gets stubbed.
 - **`docs/ENGINE_MAP.md`**: code layout, the frame tick `func_02016788` (**fixed 60 Hz logic step**, 2 steps/frame when behind → the update/render split exists, so 120 fps = interpolated rendering), the three ways 3D commands reach the GX FIFO (→ one runtime command-stream decoder), and SDK clusters.
+- **Official Android APK analysed → `docs/ANDROID_APK_NOTES.md`.** It is Sumo's port of the DS codebase: same tracks, fx32 logic, same SSRT params and iSAL audio, new renderer. `libssasrsa.so` exports **8,363 named C++ symbols** (naming reference for the DS `ST*` game layer). SSRT tuning format plus hash cracked (lookup2, seed 0x04C11DB7): `scripts/analysis/ssrt_dump.py`. The APK has a **16:9 H.264 copy of the intro** (480×270, `res/raw/intro_full.m4v`), so playing it via MediaCodec avoids Mobiclip. **DS rumble layer found** via the Android presets: `F_02037304` = Vibrate(4 ints), presets at `F_02037364/78/88/98` (Long/Big/Medium/Small). Plan: native override of `F_02037304` → Android Vibrator, bypassing the Rumble Pak/CTRDG code (user-endorsed). `CalcTiltSteer` = Sumo's analog steering reference.
 - `.rel` = UI resource containers (data, **not** code). `.dss` = SDAT archives. Intro = Mobiclip `.mods`.
 
 ## Environment facts
@@ -21,28 +22,34 @@
 - `observations.txt`: user wishlist; re-check it each session. It includes rumble, 16:9, better/analog controls, Thor bottom-screen support, and **importing Mario Kart DS / other kart racer tracks** (→ keep the track/asset loading path data-driven and moddable).
 
 ## In-progress / partial work
-- **Host bring-up runs** (`scripts\build_host.bat`, or `build_host_trace.bat` for the `SASR_TRACE` function-entry ring buffer; `build\host*\sasr_host.exe <rom> [-v] [-frames N]`). Every 60 frames it prints the poll-site profile, i.e. where guest time is spent.
-- State 2026-12-17: boots crt0 → OS_Init → PXI handshake → RTC → threads → first GX commands plus 1 swap. It then waits after a **PXI FS (tag 11) request with the err bit** (data 0). Next: find out what the ARM9 FS code expects from the ARM7 (likely "is ARM7 FS ready / CARD lock"). Poll profile top: 0x020D845C.
-- Runtime layout: `runtime/src/`:
-  - `cpu.c`: banking, CP15, `sasr_call`, BIOS-style IRQ frame.
-  - `sched.c`: video timing events.
+- **Host bring-up (2026-12-17): boots, plays the whole intro movie through the recompiled Mobiclip decoder, and reaches the title/menu** (steady 1 swap/frame, ~500 GX cmds/frame, sequenced music started). 9,000 headless frames, no faults. Build: `scripts\build_host.bat`, or `build_host_trace.bat` for the `SASR_TRACE` function-entry ring buffer. Run: `build\host*\sasr_host.exe <rom> [-v] [-frames N]`. The poll-site profile prints every 60 frames.
+- Nothing is drawn or heard yet: `gx.c` only unpacks and counts commands, and SND commands are only parsed. Save memory (`g_sasr_save`, 64 KB EEPROM) is served to CARD requests but not loaded or persisted by the host.
+- Runtime (`runtime/src/`):
+  - `cpu.c`: banking, CP15, `sasr_call`, BIOS-style IRQ frame, poll profiler.
+  - `sched.c`: events (video, timers, `EV_SND_ALARM`).
   - `io.c`: timers, div/sqrt, DMA, IPC.
-  - `mem.c`: VRAM bank page table.
-  - `card.c`: B7 reads from the ROM.
-  - `swi.c`, `boot.c`, `log.c`.
+  - `mem.c`, `card.c`, `swi.c`, `boot.c`, `log.c`.
   - `coro.c`: Win32 fibers. **No Android backend yet: `#error`**.
   - `threads.c`: guest threads = coroutines; resume tokens 0xFFFE0000+16k (save) / +8 (IRQ).
-  - `arm7hle.c`: PXI sync handshake, callback-ready mask at 0x027FFF8C, RTC.
-  - `gx.c`: stub that only unpacks and counts.
-  - `hle/nitro_os.c`: OS_SaveContext/LoadContext overrides.
-- Recompiler conventions added this session (all in `emit.py` / `cpu.h`):
-  - `Cpu.ret` = C-level return target. Calls set it to lr; tail jumps pass the caller's. This is needed because OS_IrqHandler sets lr=ThreadSwitch and then jumps to the handler.
-  - `subs pc`/`ldm^` = exception return via `sasr_exception_return`.
-  - `ldm/stm ^` use the user bank (`sasr_ureg`).
-  - Call sites of `setjmp`-flagged overrides get a CRT `setjmp`. **Not `__builtin_setjmp`**: on Win64 it mis-restores the frame pointer.
-  - `RT_POLL(c, pc)` is a countdown budget that also samples the pc.
-  - Cross-function branch targets become secondary entries (soft-float dadd/dsub jump into each other).
-- The difftest still passes 44,553/44,553 after these changes.
+  - `hle/nitro_os.c`: OS_Save/LoadContext.
+- **ARM7 HLE (`arm7hle.c`, NitroSDK PXI; word = tag | err<<5 | data<<6):**
+  - Sync handshake; callback-ready mask 0x027FFF8C.
+  - RTC (tag 5).
+  - CARD backup (tag 11): CARDiCommandArg at +0 result, +4 type, +8 id, +0C src, +10 dst, +14 len; reply `tag|0x20|req<<6`.
+  - TOUCHPANEL (tag 6): sample at 0x027FFFAA; auto mode notifies cmd 0x10 each vblank. EXTKEYIN copy at 0x027FFFA8.
+  - SOUND (tag 7): command lists; finishCommandTag++ at shared work 0x02129400. **Alarms:** SETUP_ALARM 18 plus START/STOP_TIMER 12/13 alarm mask; ticks = 64 bus cycles; each period the ARM7 sends `alarmNo | id<<8` → SNDi_CallAlarmHandler 0x020D97B8. The movie player's audio clock depends on these.
+- **Recompiler conventions** (`cfg.py` / `emit.py` / `cpu.h`):
+  - `Cpu.ret` = C-level return target. Calls set it to lr; tail jumps pass the caller's. Exception return via `sasr_exception_return`; `ldm/stm ^` use the user bank.
+  - Call sites of `setjmp`-flagged overrides get a CRT `setjmp` (**not** `__builtin_setjmp`, which mis-restores the frame pointer on Win64).
+  - Cross-function branch targets become secondary entries.
+  - Thumb `bl` into the function's own interior = mwcc far branch → `lr=ret; goto` ("local calls"); its return addresses are local dispatch targets.
+  - Jump-table bound = the cmp whose flags the dispatch branch actually consumes.
+- **Code regions (`recomp/code_regions.txt`):** hand-written ARM that dsd sees as data (Mobiclip, 0x020ED000–0x021028B4).
+  - Seeds plus bl/branch discovery → `code_<addr>` functions. Each spans the whole region (`FuncCode.lo` = region start, so tables may point below the entry, and the emitter then starts with `goto L_entry`).
+  - Patterns handled:
+    - ARM ADR code labels (`add/sub rX, pc, #k`, also long `+ add rX, rX, #k2`);
+    - relative offset tables (`adr rB; ldr rX, [rB, rI(, lsl #2)]; add pc, rX, rB`, or the split form `add rT, rB, rX; ... mov pc, rT`). These are read while entries point at code; 0 = unused slot.
+  - 19 harmless "undecodable" reports remain: table walks that hit data words; they fault only if reached.
 
 - Difftest: `.venv\Scripts\python.exe -I tests\difftest\difftest.py [--rounds 8] [--no-build]`. It builds `build/difftest/dt.dll`. The harness forces aligned EAs because Unicorn's unaligned semantics ≠ ARM946E-S.
 - Ghidra project **`ghidra/SASASR.gpr`** holds `CS3E.nds` (a space-free ROM copy in `ghidra/`). It was imported with the dsd-ghidra loader (ARM9) and auto-analysed (209 s). dsd symbols are **not synced yet**: run `SyncDsd` from the GUI.
@@ -50,13 +57,10 @@
   - One decompiler warning: pcode error at 0x0206B8B4 in `func_0206b4c0` (the emitter also reports a dead end there: the code falls off at 0x0206B8B4).
 
 ## Next up
-1. Host runtime (`runtime/src/`, C, platform-neutral), Windows build first (CMake + zig/clang):
-   - memory map plus slow-path I/O register file;
-   - `sasr_call` via binary search of `g_sasr_functable`;
-   - CPSR/mode banking, CP15 (TCM setup, cache ops = no-ops), SWI HLE (div/sqrt/CpuSet/LZ77...).
-   - Boot: copy arm9 image, run autoload (ITCM/DTCM), call F_02000800.
-   - Goal: run until the first unhandled I/O and log it.
-2. Name the SDK clusters (OS/IRQ/VBlank wait, SwapBuffers, DMA, VRAM, CARD, PXI, FS, SND) → `overrides.txt` HLE list. Threads → coroutines.
-3. (user, GUI) Run dsd-ghidra `SyncDsd` against `config/arm9/config.yaml`.
-4. GX command-stream decoder, then the GLES2/Vulkan renderer (`platform/android/`).
-5. Still open: bottom-screen content in race; the 3D renderer's dispatch tables (Sumo .stdl vs NNS G3D).
+1. **GX command decoder + renderer.** Decode the stream in `gx.c`, then add a renderer abstraction (GLES2 for the Shield, Vulkan/GLES3 for the Thor and Odin), then the 2D engines (BG/OBJ, needed for the menus and the movie frames). Host preview window first (Win32 + GL) so progress is visible.
+2. **Intro on device:** play the APK's 16:9 `res/raw/intro_full.m4v` via MediaCodec (user-provided research). The recompiled Mobiclip path stays as the host/fallback (it works end to end).
+3. Native sound: SSEQ/SBNK/SWAR sequencer + mixer from the SND command stream (OpenSL ES on 4.4, AAudio on 13+). Mobiclip PCM goes through the same channel commands (14 SETUP_CHANNEL_PCM).
+4. Host save persistence (`g_sasr_save`); input mapping; Android coroutine backend (armv7/aarch64 asm); `platform/android/`.
+5. Performance: flag liveness and register locals in `emit.py` (headless already ~2,000+ fps host).
+6. (optional, high value) DS↔.so function matching via the 267 shared strings (plan in `docs/ANDROID_APK_NOTES.md`); import `libssasrsa.so` into Ghidra.
+7. (user, GUI) Run dsd-ghidra `SyncDsd` against `config/arm9/config.yaml`. Still open: bottom-screen content in race; the 3D renderer's dispatch tables (Sumo .stdl vs NNS G3D).

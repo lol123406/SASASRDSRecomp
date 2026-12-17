@@ -34,7 +34,9 @@ SASR_NORETURN void sasr_panic(const char *fmt, ...);
 #define SASR_IO_CYCLES 8u
 
 typedef enum {
-    EV_HBLANK, EV_LINE, EV_TIMER0, EV_TIMER1, EV_TIMER2, EV_TIMER3, EV_COUNT
+    EV_HBLANK, EV_LINE, EV_TIMER0, EV_TIMER1, EV_TIMER2, EV_TIMER3,
+    EV_SND_ALARM,       /* ARM7 sound driver alarms (NitroSDK SND_SetupAlarm) */
+    EV_COUNT
 } SasrEvent;
 
 void sasr_sched_init(void);
@@ -88,6 +90,7 @@ void sasr_arm7_reset(void);
 void sasr_arm7_ipcsync(u32 arm9_out, int irq);  /* ARM9 wrote IPCSYNC output bits (irq: bit 13 set) */
 void sasr_arm7_fifo_recv(u32 word);             /* ARM9 sent a FIFO word to the ARM7 */
 void sasr_arm7_vblank(void);                    /* once per frame: shared-memory input updates */
+void sasr_arm7_snd_alarm_event(void);           /* EV_SND_ALARM fired */
 /* ARM7 -> ARM9 */
 void sasr_ipc_set_sync_in(u32 bits4);
 void sasr_ipc_sync_irq(void);                   /* ARM7 requested an IPCSYNC IRQ */
