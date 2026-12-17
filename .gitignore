@@ -1,0 +1,36 @@
+# --- Copyrighted game data: never commit ---
+/Game/
+*.nds
+*.srl
+*.sav
+
+# --- ROM-derived output (regenerate from the ROM; contains game code/assets) ---
+/extract/
+/ghidra/
+/gen/
+/assets_cache/
+
+# --- Local toolchains / environments ---
+/toolchains/
+/.venv/
+
+# --- Build output ---
+/build/
+/out/
+/local/
+*.apk
+*.idsig
+*.o
+*.so
+*.a
+*.obj
+/platform/android/.keystore/
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store
+__pycache__/
+*.pyc

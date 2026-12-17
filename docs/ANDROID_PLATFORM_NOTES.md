@@ -1,0 +1,79 @@
+# Android platform notes (carried over from sibling projects)
+
+Distilled on 2026-12-17 from the user's other ports, which were measured on **the same physical devices**:
+`G:\codexslop\MC3PSPPort` (PSP → Android, most mature, GLES2 renderer tuned on the Shield),
+`G:\codexslop\Sa2Recomp` (Dreamcast → Android, device probes) and
+`G:\codexslop\MCLA360Port` (Xbox 360 → Android, Vulkan/Thor second-screen research).
+Each section names its source doc, so details can be checked there before relying on them.
+
+## Devices (confirmed again here via adb on 2026-12-17)
+| Nick | Serial | Notes |
+|---|---|---|
+| shield | 051341380375210595F2 | SHIELD Portable (`roth`), Tegra 4, GLES 2.0 driver 17.01214, API 19, armeabi-v7a only, 1280×720@60, 1.9 GB |
+| thor | a2daa9ff | AYN Thor, Adreno 740, API 33, arm64+v7a, 1080p 60/120 Hz + bottom screen 1080×1240@60 |
+| odin | 2cace07c | AYN Odin 3, Adreno 830, API 35, **arm64 only**, 1080p 60/120 Hz |
+| rgslide | RGSLD005312080 | Anbernic RG Slide, Mali-G57, API 33, arm64+v7a, 1280×960 (4:3) 60/90/120 Hz. Used as the Mali test device in MC3PSPPort |
+
+## Toolchain / APK
+*(Sa2Recomp docs/RESEARCH.md §5; MC3PSPPort docs/packaged-apk.md)*
+- NDK **r25c** for armeabi-v7a/API 19; **r27d** (min API 21) for arm64. r27d marks `ALooper_pollAll` unavailable, so use `ALooper_pollOnce`.
+- **targetSdk 28.** Android 14+ refuses targetSdk < 24 (`INSTALL_FAILED_DEPRECATED_SDK_VERSION`). With 28, legacy shared storage still works on Android 13 after the runtime permission grant.
+- **No Gradle.** Build the NativeActivity APK with CMake + Ninja + aapt2 + zipalign + apksigner, driven by a Python script.
+- Ship a stripped `.so` (the Shield's `/data` is small). Keep unstripped copies keyed by build-id for symbolizing crashes with `llvm-addr2line` from the NDK.
+- Modern big cores may lack AArch32: Snapdragon 8 Gen 2's X3/A715 still have it, 8 Gen 3+ do not, and the Odin 3 has no 32-bit userspace at all. **The arm64 build is mandatory.** This game's guest memory is a flat array indexed by guest address, so it has no 32/64-bit pointer-layout problem (unlike Sa2Recomp's decomp).
+- `configChanges` should include `keyboard|navigation|screenLayout|smallestScreenSize|uiMode|density|orientation|screenSize`, and `launchMode="singleTask"`. Otherwise connecting a controller recreates the Activity and kills the game.
+- Frontend launchers (Cocoon, Console Launcher) pick one activity per package (`CATEGORY_INFO` first).
+
+## Storage layout convention used across the user's ports
+*(MC3 packaged-apk.md, MCLA ANDROID_PORT_PLAN.md, Sa2 ARCHITECTURE.md)*
+- User-visible root `<volume>/games/<game>/` on internal storage **or** an SD card, holding the game files (here: the `.nds`), `saves/`, `mods/`, and logs if wanted.
+- Config, shader caches and crash logs go in app-private storage (`getExternalFilesDir`).
+- API 19–22: permissions are granted at install. API 23+: ask at runtime. API 30+: fall back to MANAGE_EXTERNAL_STORAGE ("All files access") if legacy access is refused.
+- Number the session logs. **The Shield's clock can read 2000-01-01**, so retention must not rely on the time.
+- Verify the ROM by hash on first run (CS3E). The dsd extract makes the SHA-1 easy to record.
+
+## Shield (Tegra 4) facts
+*(MC3 tegra-extension-research.md, gpu-profiles.md, learnings.md; Sa2 RESEARCH.md, device_probes/shield_fps.md)*
+- EGL gives RGBA8 + D24 + S8. **Fragment highp is unsupported**: mediump is FP20 (13-bit mantissa), so do UV/fog/lighting setup in the vertex shader (vertex = fp32).
+- **No `GL_OES_element_index_uint`**: 16-bit indices only, so split batches at 65,535 vertices.
+- Limits: 280 vertex uniform vec4s, 1024 fragment, **11 varyings**, 16 attribs, 16 texture units, max texture 4096. Lit vertex shaders are limited to ~256 instructions.
+- Tegra 4 rasterizes W≠1 depth at about **fp16 precision**. That matters for DS w-buffered polygons; Mali and Adreno are exact.
+- **What costs CPU:** program changes (~5–6 µs each), blend changes (blend lives in the fragment program on Tegra), and texture binds (~1.4 µs). Issuing draws costs more than drawing them. Design for few programs, with blend and texture as data.
+- **`GL_NV_texture_array` works** (max 64 layers/array): it turns texture changes into a per-vertex layer index. A good fit for DS textures (small, power-of-two sizes); bucket by size.
+- `GL_EXT_separate_shader_objects` is advertised but **broken**. **Never use `GL_NV_draw_texture`** (60–90 µs each). `GL_KHR_debug` reports nothing.
+- `glBufferSubData` forces driver flushes on Tegra (−8–12%). The mapped append path (`GL_NV_map_buffer_range`) won +6.4%. Pool textures by size: re-specifying a texture at a new size allocs/frees driver memory. On non-Tegra GPUs mapped/SubData appends **lose** 30–90%, so use per-upload `glBufferData` there.
+- Consumer-side `eglCreateSyncKHR` spins ~4 ms. `glFinish` after swap is cheap (~20 µs).
+- **Frame pacing:** a near-idle frame parks the SoC on the **LP companion core (102–324 MHz)** and drops EMC, so a bare clear+swap shows 50–55 fps. That's an artifact, not a GPU limit. About 10 ms of real CPU work per frame (or a second genuinely busy thread, such as a render thread) holds 59.9 fps. **Do not** use busy-spin threads (rejected as a cheap workaround). Light scenes (menus, loading) are the risk: use a separate render thread and timestamp-aware pacing (`eglPresentationTimeANDROID`, API 18+).
+- Clocks can be read without root (`/sys/kernel/debug/clock/{cpu_g,cpu_lp,3d,emc}/rate`), so a perf HUD can show them. API 19 has no app API to pin clocks.
+- API 19 adb has no `exec-out`. For binary dumps, write to `externalDataPath` and `adb pull`. Git Bash needs `MSYS_NO_PATHCONV=1` for `/sdcard` paths.
+
+## Adreno / Mali facts
+*(MC3 gpu-profiles.md, learnings.md; MCLA ANDROID_PORT_PLAN.md; Sa2 ARCHITECTURE.md)*
+- ES 3.2, fragment highp, 32-bit indices, `GL_EXT_shader_framebuffer_fetch`. The unchanged armeabi-v7a GLES2 APK runs on Mali-G57 and Adreno 740.
+- Adreno reserves `layout` as an identifier in GLSL ES 1.00.
+- Choose feature defaults per **GPU family from GL_VENDOR/GL_RENDERER**, never by device name. Keep a `debug.<proj>.*` system-property override per feature. Families: tegra / mali / adreno / powervr / generic.
+- A separate GL submission thread gained +24% (Shield), +19% (Adreno 740) and +54% (Mali-G57) in MC3.
+- A fenced upload pool was a big Adreno win (Adreno 830 35 → 60 lists/s).
+- **Vulkan:** Thor's swapchain has no PQ format (FP16 scRGB only); the Odin has all. Turnip on Adreno 7xx needs `TU_DEBUG=noubwc`, and Turnip GMEM rendering hangs under SurfaceFlinger preemption on the Thor. Use the Qualcomm driver by default. Load `libvulkan.so` via `dlopen`, so the API 19 armv7 build still runs and can still use Vulkan on newer devices.
+- Sa2Recomp's chosen design (2026-12-15): **GLES2 baseline + Vulkan backend behind one interface**. The seam is above the API, with shared batching/sorting/texture conversion, one shader source (GLSL 450 → SPIR-V via the NDK's `glslc`, then GLSL ES 1.00 mediump), and frame-dump parity tests. This is the model to follow here.
+
+## Display / pacing
+- 120 Hz panels: pace the game at its own rate independent of the display (swap interval 2, `ANativeWindow_setFrameRate` on API 30+, vblank from `AChoreographer`). Never assume vsync = 60 Hz.
+- On-screen nav bars need immersive sticky re-applied **on every focus gain**.
+- The guest should run exactly while the window is resumed + focused + has a surface. Recompute after every lifecycle command (MC3 had a freeze bug when relaunching from the launcher).
+
+## Audio / threads
+- OpenSL ES on every device (API 19). AAudio is optional on 26+. AudioFlinger frees track names asynchronously, so retry OpenSL player creation briefly. Size the PCM queue from the measured producer absence.
+- SCHED_FIFO is denied to apps. Use `nice -16`-style priority for the audio thread.
+- **Calling Java from a coroutine stack aborts** (Egg of Time). If guest threads become coroutines, keep JNI calls on real threads.
+
+## Thor bottom screen (optional future feature)
+*(MCLA RESEARCH_thor_second_screen.md)*
+- It's a Presentation display (`DisplayManager.DISPLAY_CATEGORY_PRESENTATION`). Skip your own display id; never hard-code its id. AYN's Cocoon launcher lives there.
+- Use `FLAG_NOT_FOCUSABLE` (touch still arrives). The panel is 60 Hz while the main one is 120 Hz: it must never pace the main present. Draw only when dirty.
+- Test off-device with `adb shell settings put global overlay_display_devices 1080x1240/320`.
+- For this game, the DS bottom screen (map/HUD/touch menus) could optionally go there. The default remains single-screen 16:9 per AGENTS.md.
+
+## Crash / diagnostics conventions worth copying
+- Signal handler (SEGV/BUS/ILL/FPE/ABRT/SYS/TRAP) on an alternate stack: dump host regs, guest regs and the guest call chain, then chain to the previous handler so a tombstone is still written.
+- Unknown HLE call, unhandled SWI or bad guest memory access = a **strict fault stop** with a full report, not a silent continue.
