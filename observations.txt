@@ -1,0 +1,12 @@
+# -- port observations and notes --
+
+
+# -- encountered bugs --
+
+
+# -- wishlist --
+- Full single screen integration with no weird stretching or cropping for both menus and race UI
+- support the game's vibration
+- native 16:9 support
+- improved controls (improve drift reliability, analog triggers, analog steering, right analog stick support)
+- AYN Thor bottom screen support

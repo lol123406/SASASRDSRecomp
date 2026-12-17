@@ -16,10 +16,13 @@
 - `.venv` (Py 3.13): pillow, capstone. `scripts/research/`: `dis_at.py`, `code_density.py`, `xref_region.py`, `nds_info.py`.
 - adb serials: shield=051341380375210595F2, thor=a2daa9ff, odin=2cace07c, rgslide=RGSLD005312080 (Mali).
 - git: local config user `lol123406` / `6173559+lol123406@users.noreply.github.com`, branch `main`.
-- `observations.txt` does not exist yet.
+- `observations.txt` exists (created by the user 2026-12-17), currently empty. Re-check it each session.
 
 ## In-progress / partial work
 - (none)
+- Ghidra project **`ghidra/SASASR.gpr`** holds `CS3E.nds` (a space-free ROM copy in `ghidra/`). It was imported with the dsd-ghidra loader (ARM9) and auto-analysed (209 s). dsd symbols are **not synced yet**: run `SyncDsd` from the GUI.
+  - The loader pops a **GUI dialog asking ARM7 or ARM9 even in headless mode**. Pick ARM9.
+  - One decompiler warning: pcode error at 0x0206B8B4 in `func_0206b4c0` (to inspect).
 
 ## Next up
 1. In the Ghidra GUI, run dsd-ghidra's `SyncDsd` script against `config/arm9/config.yaml` to pull in dsd's symbols.

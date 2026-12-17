@@ -195,7 +195,7 @@ Key decisions and reasons:
 - **Tegra 4 limits.** fp20 fragment precision, GLES2 only, 1.9 GB RAM, 32-bit. Keep the GLES2 shader set minimal; avoid float render targets.
 - **Saves.** Find the backup type/size via CARD calls; map it to an app-private file.
 - **Online (DWC/GameSpy):** servers are gone. Stub to "no connection". Local wireless multiplayer is out of scope for now (wishlist).
-- `observations.txt` (referenced in AGENTS.md) **does not exist yet**.
+- `observations.txt` (referenced in AGENTS.md) exists but was empty as of 2026-12-17.
 
 ---
 
