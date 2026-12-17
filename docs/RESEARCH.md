@@ -86,19 +86,45 @@ Present (`toolchains/`; AGENTS.md says `.\tools\`, but the folder is actually na
   - `toolchains/ghidra_11.2.1_PUBLIC/`: Ghidra **11.2.1** (sha256 `ce4db511…c461c`) with **dsd-ghidra v0.7.0** in `Ghidra/Extensions/dsd-ghidra` (built for exactly 11.2.1)
   - `toolchains/java/jdk21.0.13.1-win_x64/`: Temurin 21.0.13.1+2 (sha256 matched Adoptium). Ghidra 11.2 needs JDK 21. `support/launch.properties` sets `JAVA_HOME_OVERRIDE` to it. The folder was renamed from `jdk-21.0.13.1+2` because the `+` broke Ghidra's batch launcher.
   - Launch Ghidra with `scripts\ghidra.bat` (GUI) or `scripts\ghidra_headless.bat <projdir> <name> ...`. These put JDK 21 on PATH for that process only (Ghidra's launcher needs `java` on PATH to bootstrap). Headless heap raised to 4G.
-  - `toolchains/src/ds-decomp/`: source of upstream PR #81 (`7ucina:fix-thumb-ambiguous-branch` @ `e157f32`). **Not built yet** (see §3a).
+  - `toolchains/src/ds-decomp/`: source of upstream PR #81 (`7ucina:fix-thumb-ambiguous-branch` @ `e157f32`, based on upstream main after v0.12.1). Built with the portable Rust in `toolchains/rust/` (cargo 1.100.1, msvc host; set `RUSTUP_HOME`/`CARGO_HOME` to `toolchains/rust/{rustup,cargo}` to use it). The result is installed as **`toolchains/dsd/dsd-pr81.exe`. Use this one for this ROM.**
 
 ### 3a. dsd init status on this ROM (2026-12-17)
 - `dsd rom extract` works and writes `extract/` (git-ignored): `arm9/arm9.bin`, `itcm.bin` (0x7F20), `dtcm.bin` (0x60), `arm7/arm7.bin`, `files/`.
-- `dsd init` **fails** on v0.12.1: `Local function call from 0x0204f346 in ARM9 main to 0x0206135c leads to no function`.
-  - Cause: the upstream bug fixed by the unmerged **PR #81**. A 4-aligned Thumb function whose 2nd instruction is `b` (`f8b5 1ae0` = `push {r3-r7,lr}; b`) reads as an ARM AL-condition word, so dsd parses it as ARM, fails, and drops it.
-  - The same failure hits candidates `0x020631c0` and `0x020661e0`. The two ARM-parse failures at `0x0209c9f4`/`0x020bfa44` (`Stc`) still need checking.
-  - Fix path: build dsd from the PR #81 branch (needs a Rust toolchain; MSVC Build Tools are present). Alternative: wait for an upstream release.
-- What the debug pass already shows (`dsd -d init ... --dry`):
-  - **~8,449 functions** (8,376 in `.text` 0x02003000–0x020EA6C8, 65 in `.init`/ctors 0x020EA700–0x020EC248, 8 in crt0)
-  - two inline jump tables (0x020E8D1C, 0x020E9170)
-  - `__FindExceptionTable` at 0x020EA674 with an **empty** `.exceptix` (0x020EA700..0x020EA700), so there is no C++ exception unwinding to support
-  - **6 calls into the middle of functions** (e.g. 0x020198EA → 0x0201A3EC). The recompiler needs secondary entry points, as Egg of Time does.
+- **`config/` is generated and committed.** Command:
+  `toolchains/dsd/dsd-pr81.exe init --allow-unknown-function-calls --rom-config extract/config.yaml --output-path config --build-path build`
+- Problem 1 (fixed by the PR #81 build): release v0.12.1 failed with `call from 0x0204f346 to 0x0206135c leads to no function`.
+  - A 4-aligned Thumb function whose 2nd instruction is `b` reads as an ARM AL-condition word, so dsd parsed it as ARM, failed, and dropped it.
+  - Five functions here have this `push; b` shape: 0x0206135C, 0x020631C0, 0x020661E0, 0x0209C9F4, 0x020BFA44. The PR build re-parses all five as Thumb.
+- Problem 2 (worked around with the hidden flag `--allow-unknown-function-calls`): **an ARM code library linked inside `.rodata`**.
+  - Region ≈ **0x020ED000–0x020FA000**, ~64 ARM `push {…,lr}` prologues (first 0x020ED5E8, last 0x020F9CE4), 220 internal calls.
+  - Only **4 entry calls** come from `.text`: 0x02060150→0x020F9880, 0x0206028C→0x020ED378, 0x020602D0→0x020EDD38, 0x020B0160→0x020EE118.
+  - Wi-Fi hotspot strings (`Wayport`/`FREESPOT`/`NINTENDOWFC`) follow at ~0x020FA40C, and AES-like tables at ~0x020FC150. Probably networking/SSL/crypto middleware. *Identify in Ghidra.*
+  - dsd sees this region as data and gives its entry points placeholder symbols (`func_<addr>_unk`, size 0). **The recompiler must treat this range as an extra code region and do its own function discovery there** (`scripts/research/xref_region.py`, `code_density.py`).
+  - If the region turns out to be only Wi-Fi/SSL, it may be stubbed instead of recompiled.
+- Placeholder 4: `0x020EA6C8` (Thumb, 0x38 bytes up to `.exceptix`). It saves all registers into a stack frame and `bl 0x020EA1DC` with no return (C++ throw/unwind machinery). dsd rejects it because it ends in `0000` padding.
+- Resulting layout (`config/arm9/delinks.txt`):
+
+  | Section | Range |
+  |---|---|
+  | `.text` | 0x02000000–0x020EA700 |
+  | `.exceptix` | empty at 0x020EA700 |
+  | `.init` | 0x020EA700–0x020EC248 |
+  | `.rodata` | 0x020EC248–0x021028B4 |
+  | `.ctor` | 0x021028B4–0x021029B8 |
+  | `.data` | 0x021029C0–0x02113A00 |
+  | `.bss` | 0x02113A00–0x0212C6A0 |
+  | ITCM `.text` | 0x01FF8000–0x01FFFF10 |
+  | DTCM `.data` | 0x027E0000–0x027E0060 |
+
+- Symbol census:
+  - main: **8,204 Thumb + 265 ARM functions**, 44 Thumb + 3 ARM mid-function labels, 3,055 data and 838 bss symbols
+  - **ITCM: 27 functions**
+  - `relocs.txt` 2.5 MB
+- Other findings:
+  - Two inline jump tables (0x020E8D1C, 0x020E9170).
+  - `__FindExceptionTable` at 0x020EA674 with an **empty** `.exceptix`, so there is no C++ exception unwinding to support.
+  - **About 47 calls go into the middle of functions** (e.g. 0x020198EA → 0x0201A3EC; `func_02051b14` has 10). The recompiler needs secondary entry points, as Egg of Time does.
+- **Signatures:** `dsd sig list` ships only `FS_LoadOverlay`/`FS_UnloadOverlay`, so there are no NitroSDK signatures. SDK naming has to come from Ghidra work: strings, call patterns, NitroSDK 5.3 knowledge. A few BIOS/decompression routines are already named by dsd (`LZ77UnCompReadByCallbackWrite16bit` etc.).
 
 Missing / to acquire:
 | Need | Recommended tool | Why |
