@@ -28,14 +28,83 @@ static void map_pages(u32 base, int bank, u32 area_lo, u32 area_size, u32 mirror
     }
 }
 
+/* Engine-private views the CPU cannot see: 3D texture image (4 x 128 KB slots), texture palette
+ * (6 x 16 KB), BG/OBJ extended palettes. Offsets into g_vram + 1, 0 = unmapped, per 16 KB page
+ * (texture) / 16 KB page (texpal) / 8 KB slot pair (BG ext pal) / whole (OBJ ext pal). */
+static u32 s_tex_page[32];       /* 512 KB / 16 KB */
+static u32 s_texpal_page[6];     /* 96 KB / 16 KB */
+static u32 s_bgext[2][2];        /* [engine][16 KB half: slots 0-1, 2-3] */
+static u32 s_objext[2];          /* [engine] 8 KB */
+
+static void map_engine_private(int b, u32 mst, u32 ofs)
+{
+    u32 base = k_bank_off[b];
+    switch (b) {
+    case 0: case 1: case 2: case 3:
+        if (mst == 3) for (u32 p = 0; p < 8; p++) if (!s_tex_page[ofs * 8 + p]) s_tex_page[ofs * 8 + p] = base + p * 0x4000 + 1;
+        break;
+    case 4:
+        if (mst == 3) for (u32 p = 0; p < 4; p++) { if (!s_texpal_page[p]) s_texpal_page[p] = base + p * 0x4000 + 1; }
+        else if (mst == 4) { s_bgext[0][0] = base + 1; s_bgext[0][1] = base + 0x4000 + 1; }
+        else if (mst == 5) s_objext[0] = base + 1;
+        break;
+    case 5: case 6:
+        if (mst == 3) { u32 p = (ofs & 1) + (ofs >> 1) * 4; if (p < 6 && !s_texpal_page[p]) s_texpal_page[p] = base + 1; }
+        else if (mst == 4) s_bgext[0][ofs & 1] = base + 1;
+        else if (mst == 5) s_objext[0] = base + 1;
+        break;
+    case 7:
+        if (mst == 2) { s_bgext[1][0] = base + 1; s_bgext[1][1] = base + 0x4000 + 1; }
+        break;
+    case 8:
+        if (mst == 3) s_objext[1] = base + 1;
+        break;
+    }
+}
+
+u8 *sasr_vram_tex_ptr(u32 off)
+{
+    u32 p = s_tex_page[(off >> 14) & 31u];
+    return p ? g_vram + (p - 1u) + (off & 0x3FFFu) : NULL;
+}
+
+u8 *sasr_vram_texpal_ptr(u32 off)
+{
+    u32 i = off >> 14;
+    if (i >= 6) return NULL;
+    u32 p = s_texpal_page[i];
+    return p ? g_vram + (p - 1u) + (off & 0x3FFFu) : NULL;
+}
+
+u8 *sasr_vram_bgext_ptr(int engine, int slot)
+{
+    u32 p = s_bgext[engine & 1][(slot >> 1) & 1];
+    return p ? g_vram + (p - 1u) + (u32)(slot & 1) * 0x2000u : NULL;
+}
+
+u8 *sasr_vram_objext_ptr(int engine)
+{
+    u32 p = s_objext[engine & 1];
+    return p ? g_vram + (p - 1u) : NULL;
+}
+
+/* Bumped on every remap so renderers can invalidate cached views. */
+u32 g_sasr_vram_map_gen;
+
 void sasr_vram_remap(void)
 {
     memset(s_page, 0, sizeof s_page);
+    memset(s_tex_page, 0, sizeof s_tex_page);
+    memset(s_texpal_page, 0, sizeof s_texpal_page);
+    memset(s_bgext, 0, sizeof s_bgext);
+    memset(s_objext, 0, sizeof s_objext);
+    g_sasr_vram_map_gen++;
     static const u32 cnt_reg[9] = { 0x240, 0x241, 0x242, 0x243, 0x244, 0x245, 0x246, 0x248, 0x249 };
     for (int b = 0; b < 9; b++) {
         u8 cnt = g_io[cnt_reg[b]];
         if (!(cnt & 0x80u)) continue;
         u32 mst = cnt & 7u, ofs = (cnt >> 3) & 3u;
+        map_engine_private(b, mst, ofs);
         if (mst == 0) { map_pages(k_bank_lcdc[b], b, 0x06800000, 0x100000, 0x100000); continue; }
         switch (b) {
         case 0: case 1: case 2: case 3:

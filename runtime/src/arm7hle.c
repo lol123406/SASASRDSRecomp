@@ -1,10 +1,12 @@
 /* ARM7 side, high-level: answers the NitroSDK PXI protocol the ARM9 code speaks.
  * FIFO words: bits 0-4 tag, bit 5 error, bits 6-31 data. Services are added as the game needs them;
  * everything unknown is logged once so bring-up shows what to implement next. */
+#include <string.h>
 #include <time.h>
 #include "sasr/runtime.h"
 
 void sasr_trace_dump(int n);
+static void fw_build(void);
 
 static u32 s_sync_out;
 /* PXI FIFO init handshake (ARM9 side at 0x020D87B0): the ARM9 echoes our 4-bit IPCSYNC value and
@@ -29,6 +31,7 @@ void sasr_arm7_reset(void)
     /* PXI "callback ready" bitmasks (OSSharedArea +0x388 + 4*proc); PXI_IsCallbackReady at 0x020D88A4.
      * Claim every service tag on the ARM7 side: unimplemented requests then show up in the log. */
     wr32(0x027FFF8Cu, 0xFFFFFFFEu);
+    fw_build();
 }
 
 void sasr_arm7_ipcsync(u32 arm9_out, int irq)
@@ -247,10 +250,113 @@ static void tp_request(u32 data)
     reply(6, (1u << 24) | (cmd << 8));
 }
 
+/* ------------------------------------------------------------------ NVRAM (firmware flash, tag 4)
+ * NitroSDK SPI PXI framing: each request is a run of words, data bit 25 = first, bit 24 = last,
+ * bits 16-19 = word index, bits 0-15 = payload; the first word's bits 8-15 are the command. The
+ * ARM9 callback takes (data & 0xFF) as the result (0 = success). Used by the DWC (Wi-Fi) library,
+ * which keeps its user data next to the Wi-Fi settings: online is stripped, but its local init
+ * still reads and may write here. The image lives in memory only. */
+#define FW_SIZE 0x40000u
+static u8 s_fw[FW_SIZE];
+static u32 s_nv_words[16];
+static u8 s_nv_status;              /* flash status register: bit 0 WIP (never busy here), bit 1 WEL */
+static u32 s_nv_n;
+
+static u16 crc16(u16 crc, const u8 *p, u32 n)
+{
+    while (n--) {
+        crc ^= *p++;
+        for (int i = 0; i < 8; i++) crc = (crc & 1u) ? (u16)((crc >> 1) ^ 0xA001u) : (u16)(crc >> 1);
+    }
+    return crc;
+}
+
+static void fw_build(void)
+{
+    s_nv_status = 0;
+    memset(s_fw, 0xFF, FW_SIZE);
+    memset(s_fw, 0, 0x200);
+    s_fw[0x1D] = 0xFF;                                  /* console type: DS */
+    s_fw[0x20] = (u8)(0x3FE00u / 8u); s_fw[0x21] = (u8)((0x3FE00u / 8u) >> 8);   /* user settings offset */
+    /* Wi-Fi access point slots 0x3FA00-0x3FCFF: blank, status 0xFF = not configured, valid CRC. */
+    for (u32 ap = 0; ap < 3; ap++) {
+        u8 *a = s_fw + 0x3FA00u + ap * 0x100u;
+        memset(a, 0, 0x100);
+        a[0xE7] = 0xFF;
+        u16 c = crc16(0, a, 0xFE);
+        a[0xFE] = (u8)c; a[0xFF] = (u8)(c >> 8);
+    }
+    /* User settings, both copies, from the shared-area copy boot.c already wrote. */
+    for (u32 k = 0; k < 2; k++) {
+        u8 *u = s_fw + 0x3FE00u + k * 0x100u;
+        memset(u, 0, 0x100);
+        for (u32 i = 0; i < 0x70; i++) u[i] = (u8)rd8(0x027FFC80u + i);
+        u[0x70] = (u8)k;                                /* update counter */
+        u16 c = crc16(0xFFFF, u, 0x70);
+        u[0x72] = (u8)c; u[0x73] = (u8)(c >> 8);
+    }
+}
+
+static void nvram_execute(void)
+{
+    const u32 *w = s_nv_words;
+    u32 cmd = (w[0] >> 8) & 0xFFu, n = s_nv_n;
+    u32 addr = (((w[0] & 0xFFu) << 16) | (n > 1 ? w[1] : 0)) % FW_SIZE;
+    u32 result = 0;
+    SLOG_D("NVRAM cmd %02X words %u: %04X %04X %04X %04X %04X %04X", cmd, n, w[0], w[1], w[2], w[3], w[4], w[5]);
+    switch (cmd) {
+    case 0x20: s_nv_status |= 2u; break;                                        /* WREN */
+    case 0x21: s_nv_status &= (u8)~2u; break;                                   /* WRDI */
+    case 0x29: case 0x2A: case 0x2C: case 0x2D: break;                          /* DP RDP SR reset */
+    case 0x22:                                                                  /* RDSR -> buffer */
+        /* Buffer address packed as w0[7:0] = bits 24-31, w1 = bits 8-23, w2[15:8] = bits 0-7. */
+        if (n >= 3) wr8(((w[0] & 0xFFu) << 24) | (w[1] << 8) | (w[2] >> 8), s_nv_status);
+        break;
+    case 0x23: case 0x24: {                                                     /* READ / FAST_READ */
+        u32 size = (w[2] << 16) | w[3], dst = (w[4] << 16) | w[5];
+        SLOG_D("NVRAM read %05X+%X -> %08X", addr, size, dst);
+        for (u32 i = 0; i < size; i++) wr8(dst + i, s_fw[(addr + i) % FW_SIZE]);
+        break;
+    }
+    case 0x25: case 0x26: case 0x27: case 0x28: case 0x2B:
+        if (!(s_nv_status & 2u)) { SLOG_W("NVRAM write command %02X without WREN", cmd); result = 1; break; }
+        s_nv_status &= (u8)~2u;
+        if (cmd == 0x27) { memset(s_fw + (addr & ~0xFFu), 0xFF, 0x100); break; }        /* page erase */
+        if (cmd == 0x28) { memset(s_fw + (addr & ~0xFFFFu), 0xFF, 0x10000); break; }    /* sector erase */
+        if (cmd == 0x2B) { memset(s_fw, 0xFF, FW_SIZE); break; }                         /* chip erase */
+        {                                                                       /* page write / program */
+            /* 5 words: addr, 16-bit size (one page at most), src hi, src lo. */
+            u32 size = w[2] > 0x100u ? 0x100u : w[2], src = (w[3] << 16) | w[4];
+            SLOG_I("NVRAM %s %05X+%X from %08X", cmd == 0x25 ? "write" : "program", addr, size, src);
+            for (u32 i = 0; i < size; i++) {
+                u8 b = (u8)rd8(src + i);
+                u8 *d = &s_fw[(addr + i) % FW_SIZE];
+                *d = cmd == 0x25 ? b : (u8)(*d & b);
+            }
+        }
+        break;
+    default:
+        sasr_log_once(0xF1F04000u | cmd, "NVRAM command %02X (%u words) unknown", cmd, n);
+        result = 1;
+        break;
+    }
+    reply(4, result);
+}
+
+static void nvram_request(u32 data)
+{
+    if (data & (1u << 25)) s_nv_n = 0;
+    u32 idx = (data >> 16) & 15u;
+    s_nv_words[idx] = data & 0xFFFFu;
+    if (idx + 1u > s_nv_n) s_nv_n = idx + 1u;
+    if (data & (1u << 24)) nvram_execute();
+}
+
 void sasr_arm7_fifo_recv(u32 word)
 {
     u32 tag = word & 31u, data = word >> 6;
     switch (tag) {
+    case 4: nvram_request(data); return;
     case TAG_RTC: rtc_request(data); return;
     case 6: tp_request(data); return;
     case 7: if (data) snd_commands(data); return;
@@ -265,13 +371,14 @@ void sasr_arm7_fifo_recv(u32 word)
 
 void sasr_arm7_vblank(void)
 {
-    /* ARM7-only inputs (EXTKEYIN copy, active low): bit 0 X, bit 1 Y, bit 6 pen down, bit 7 hinge. */
+    /* ARM7-only buttons, NitroSDK HW_BUTTON_XY_BUF layout: the ARM9's PAD_Read ORs this word with
+     * KEYINPUT, so X / Y / DEBUG sit at bits 10 / 11 / 13 (active low, EXTKEYIN << 10) and bit 15
+     * is the "lid closed" flag (PAD_DetectFold). Bits 0-9 must stay 0. */
     u32 keys = g_sasr_keys;
-    u16 ext = 0x007Fu;
-    if (keys & (1u << 10)) ext &= (u16)~1u;
-    if (keys & (1u << 11)) ext &= (u16)~2u;
-    if (g_sasr_touch_down) ext &= (u16)~0x40u;
-    wr16(0x027FFFA8u, ext);
+    u16 xy = 0x2C00u;
+    if (keys & (1u << 10)) xy &= (u16)~0x0400u;
+    if (keys & (1u << 11)) xy &= (u16)~0x0800u;
+    wr16(0x027FFFA8u, xy);
     if (s_tp_auto) {
         tp_store_sample();
         reply(6, (1u << 24) | (0x10u << 8));

@@ -1,6 +1,8 @@
 /* Boot: put memory in the state the DS BIOS/firmware leave it in for a direct boot, then enter crt0. */
 #include <string.h>
 #include "sasr/runtime.h"
+#include "sasr/video.h"
+#include "sasr/gx.h"
 #include "sasr/threads.h"
 
 extern Cpu *g_cpu;
@@ -44,6 +46,8 @@ Cpu *sasr_boot(const u8 *rom, size_t size)
     sasr_sched_init();
     sasr_card_reset();
     sasr_gx_reset();
+    sasr_video_reset();
+    sasr_raster3d_init();     /* software 3D reference until the GPU renderer exists */
 
     u32 rom_off = le32(rom + 0x20), entry = le32(rom + 0x24), ram = le32(rom + 0x28), len = le32(rom + 0x2C);
     if (rom_off + len > size || (ram >> 24) != 0x02 || (ram & 0x3FFFFFu) + len > SASR_MAIN_RAM_SIZE)

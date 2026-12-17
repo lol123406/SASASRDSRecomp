@@ -41,6 +41,8 @@ add_library(sasr_runtime STATIC
   runtime/src/card.c
   runtime/src/boot.c
   runtime/src/gx.c
+  runtime/src/video/ds2d.c
+  runtime/src/video/raster3d.c
   runtime/src/arm7hle.c
   runtime/src/log.c
   runtime/src/coro.c

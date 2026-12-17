@@ -1,16 +1,87 @@
 /* Host (desktop) bring-up driver: boots the recompiled ARM9 code headless and reports progress.
- * Usage: sasr_host <rom.nds> [-v] [-frames N] */
+ * Usage: sasr_host <rom.nds> [-v] [-regs] [-frames N] [-dump F1,F2,... | -dumpevery N] [-dumpdir DIR]
+ *        [-input F:KEY[:DUR],...]
+ * Dumps are BMPs of both screens stacked (top screen first), named frame_NNNNNN.bmp. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include "sasr/runtime.h"
+#include "sasr/video.h"
 
 u64 sasr_gx_stat_commands(void);
 u64 sasr_gx_stat_swaps(void);
 void sasr_prof_report(int top, int reset);
 
 static long s_frames, s_max_frames = -1;
+static int s_dump_regs;
+static long s_dump_list[64];
+static int s_ndump;
+static long s_dump_every;
+static const char *s_dump_dir = "build/frames";
+
+/* Scripted input: "-input F:KEY[:DUR],..." holds KEY for DUR frames (default 6) from frame F.
+ * KEY is A B SELECT START RIGHT LEFT UP DOWN R L X Y, or Tx.y for a touch at screen (x, y). */
+typedef struct { long frame, dur; int key, tx, ty; } InputEv;
+static InputEv s_input[256];
+static int s_ninput;
+static const char *k_key_names[12] = { "A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L", "X", "Y" };
+
+static void parse_input(char *spec)
+{
+    for (char *t = strtok(spec, ","); t && s_ninput < 256; t = strtok(NULL, ",")) {
+        InputEv ev = { atol(t), 6, -1, 0, 0 };
+        char *k = strchr(t, ':');
+        if (!k) continue;
+        k++;
+        char *d = strchr(k, ':');
+        if (d) { *d = 0; ev.dur = atol(d + 1); }
+        if (k[0] == 'T') { ev.key = 100; sscanf(k + 1, "%d.%d", &ev.tx, &ev.ty); }
+        else for (int i = 0; i < 12; i++) if (!strcmp(k, k_key_names[i])) ev.key = i;
+        if (ev.key < 0) { fprintf(stderr, "unknown key %s\n", k); exit(2); }
+        s_input[s_ninput++] = ev;
+    }
+}
+
+static void apply_input(long frame)
+{
+    u32 keys = 0;
+    int touch = 0, tx = 0, ty = 0;
+    for (int i = 0; i < s_ninput; i++) {
+        const InputEv *ev = &s_input[i];
+        if (frame < ev->frame || frame >= ev->frame + ev->dur) continue;
+        if (ev->key == 100) { touch = 1; tx = ev->tx; ty = ev->ty; }
+        else keys |= 1u << ev->key;
+    }
+    g_sasr_keys = keys;
+    g_sasr_touch_x = tx; g_sasr_touch_y = ty; g_sasr_touch_down = touch;
+}
+
+static void dump_frame(long n)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/frame_%06ld.bmp", s_dump_dir, n);
+    FILE *f = fopen(path, "wb");
+    if (!f) { SLOG_W("cannot write %s", path); return; }
+    const int w = SASR_SCREEN_W, h = SASR_SCREEN_H * 2;
+    unsigned char hdr[54] = { 'B', 'M' };
+    unsigned size = 54u + (unsigned)(w * h * 4);
+    #define PUT32(o, v) do { hdr[o] = (unsigned char)(v); hdr[o + 1] = (unsigned char)((v) >> 8); hdr[o + 2] = (unsigned char)((v) >> 16); hdr[o + 3] = (unsigned char)((v) >> 24); } while (0)
+    PUT32(2, size); PUT32(10, 54u); PUT32(14, 40u); PUT32(18, (unsigned)w); PUT32(22, (unsigned)(-h));
+    hdr[26] = 1; hdr[28] = 32;
+    #undef PUT32
+    fwrite(hdr, 1, sizeof hdr, f);
+    int top = sasr_video_top_engine();
+    for (int s = 0; s < 2; s++) {
+        const u32 *fb = sasr_video_frame(s == 0 ? top : !top);
+        for (int i = 0; i < SASR_SCREEN_W * SASR_SCREEN_H; i++) {
+            u32 p = fb[i];
+            unsigned char px[4] = { (unsigned char)(p >> 16), (unsigned char)(p >> 8), (unsigned char)p, 255 };
+            fwrite(px, 1, 4, f);
+        }
+    }
+    fclose(f);
+}
 static clock_t s_t0;
 
 static void on_vblank(void *user)
@@ -23,6 +94,19 @@ static void on_vblank(void *user)
                (unsigned long long)sasr_gx_stat_commands(), (unsigned long long)sasr_gx_stat_swaps());
         sasr_prof_report(5, 1);
     }
+    if (s_dump_regs && s_frames % 300 == 0) {
+        SLOG_I("frame %ld CAPCNT %08X", s_frames, IO32(0x064));
+        SLOG_I("regs: DISPCNT A %08X B %08X  POWCNT %04X  3DCNT %04X  BRIGHT A %04X B %04X  VRAMCNT %02X %02X %02X %02X %02X %02X %02X %02X %02X",
+               IO32(0x000), IO32(0x1000), IO16(0x304), IO16(0x060), IO16(0x06C), IO16(0x106C), g_io[0x240], g_io[0x241],
+               g_io[0x242], g_io[0x243], g_io[0x244], g_io[0x245], g_io[0x246], g_io[0x248], g_io[0x249]);
+        SLOG_I("      BGCNT A %04X %04X %04X %04X  B %04X %04X %04X %04X  BLD A %04X %04X  B %04X %04X", IO16(8), IO16(10),
+               IO16(12), IO16(14), IO16(0x1008), IO16(0x100A), IO16(0x100C), IO16(0x100E), IO16(0x50), IO16(0x52),
+               IO16(0x1050), IO16(0x1052));
+    }
+    apply_input(s_frames);
+    int want = s_dump_every > 0 && s_frames % s_dump_every == 0;
+    for (int i = 0; i < s_ndump && !want; i++) want = s_dump_list[i] == s_frames;
+    if (want) dump_frame(s_frames);
     if (s_max_frames >= 0 && s_frames >= s_max_frames) {
         SLOG_I("reached %ld frames, exiting", s_frames);
         exit(0);
@@ -72,6 +156,13 @@ int main(int argc, char **argv)
     const char *path = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-v")) g_sasr_log_level = SASR_LOG_DEBUG;
+        else if (!strcmp(argv[i], "-regs")) s_dump_regs = 1;
+        else if (!strcmp(argv[i], "-input") && i + 1 < argc) parse_input(argv[++i]);
+        else if (!strcmp(argv[i], "-dumpevery") && i + 1 < argc) s_dump_every = atol(argv[++i]);
+        else if (!strcmp(argv[i], "-dumpdir") && i + 1 < argc) s_dump_dir = argv[++i];
+        else if (!strcmp(argv[i], "-dump") && i + 1 < argc) {
+            for (char *t = strtok(argv[++i], ","); t && s_ndump < 64; t = strtok(NULL, ",")) s_dump_list[s_ndump++] = atol(t);
+        }
         else if (!strcmp(argv[i], "-frames") && i + 1 < argc) s_max_frames = atol(argv[++i]);
         else path = argv[i];
     }

@@ -1,11 +1,16 @@
-/* 3D geometry engine front end. Bring-up stub: unpacks the command stream and counts commands so
- * the game sees an idle engine; the real decoder (matrix stacks, lighting, polygon setup ->
- * renderer back end) replaces the bodies here. */
+/* 3D geometry engine: command stream -> SasrGxFrame polygon list (see sasr/gx.h).
+ * Semantics follow GBATEK "DS 3D" chapters. Matrix maths is in the hardware's 20.12 fixed point so
+ * values the game reads back (clip matrix, tests, counts) match; lighting uses floats (colour only).
+ *
+ * Swap timing: on hardware, commands after SWAP_BUFFERS stall until VBlank. Here the stream is
+ * never stalled, so SWAP_BUFFERS closes the frame being built into a pending slot at once and later
+ * commands go into the next frame. At VBlank the pending frame becomes the render frame. */
+#include <string.h>
 #include "sasr/runtime.h"
+#include "sasr/gx.h"
 
-/* Parameter word counts per command (0x10-0x72); 0 = no parameters, -1 = invalid. */
-static const s8 k_params[128] = {
-    [0x00] = 0,
+/* Parameter word counts per command (0x10-0x72); 0 = no parameters. */
+static const u8 k_params[128] = {
     [0x10] = 1, [0x11] = 0, [0x12] = 1, [0x13] = 1, [0x14] = 1, [0x15] = 0, [0x16] = 16, [0x17] = 12,
     [0x18] = 16, [0x19] = 12, [0x1A] = 9, [0x1B] = 3, [0x1C] = 3,
     [0x20] = 1, [0x21] = 1, [0x22] = 1, [0x23] = 2, [0x24] = 1, [0x25] = 1, [0x26] = 1, [0x27] = 1,
@@ -13,62 +18,575 @@ static const s8 k_params[128] = {
     [0x30] = 1, [0x31] = 1, [0x32] = 1, [0x33] = 1, [0x34] = 32,
     [0x40] = 1, [0x41] = 0, [0x50] = 1, [0x60] = 1, [0x70] = 3, [0x71] = 2, [0x72] = 1,
 };
-static u32 s_pending_cmds;       /* up to 4 packed command bytes still to consume */
-static int s_ncmds;
-static int s_params_left;
-static u32 s_cur;
+static const u8 k_valid[128] = {
+    [0x10] = 1, [0x11] = 1, [0x12] = 1, [0x13] = 1, [0x14] = 1, [0x15] = 1, [0x16] = 1, [0x17] = 1,
+    [0x18] = 1, [0x19] = 1, [0x1A] = 1, [0x1B] = 1, [0x1C] = 1,
+    [0x20] = 1, [0x21] = 1, [0x22] = 1, [0x23] = 1, [0x24] = 1, [0x25] = 1, [0x26] = 1, [0x27] = 1,
+    [0x28] = 1, [0x29] = 1, [0x2A] = 1, [0x2B] = 1,
+    [0x30] = 1, [0x31] = 1, [0x32] = 1, [0x33] = 1, [0x34] = 1,
+    [0x40] = 1, [0x41] = 1, [0x50] = 1, [0x60] = 1, [0x70] = 1, [0x71] = 1, [0x72] = 1,
+};
+
+typedef s32 Mtx[16];                /* row-major, 20.12; vectors are rows: v' = v * M */
+
+/* ------------------------------------------------------------------ state */
+static SasrGxFrame s_frames[3];
+static SasrGxFrame *s_build = &s_frames[0], *s_pending = NULL, *s_render = &s_frames[2];
+SasrGxSwapHook g_sasr_gx_on_swap;
+static u32 s_frame_no;
 static u64 s_cmd_count, s_swap_count;
-static int s_swap_pending;
 
-void sasr_gx_reset(void) { s_pending_cmds = 0; s_ncmds = 0; s_params_left = 0; s_swap_pending = 0; }
+/* FIFO unpacking */
+static u32 s_pending_cmds;
+static int s_ncmds;
+static int s_nparam;
+static u32 s_param[32];
 
-static void exec(u32 cmd, u32 param) { (void)param; if (cmd == 0x50) s_swap_pending = 1; s_cmd_count++; }
+/* matrices */
+static int s_mtx_mode;
+static Mtx s_proj, s_pos, s_vec, s_tex, s_clip;
+static Mtx s_proj_stack, s_tex_stack, s_pos_stack[32], s_vec_stack[32];
+static int s_proj_sp, s_pos_sp, s_tex_sp;
+static int s_clip_dirty;
 
-static void next_cmd(void)
+/* vertex state */
+static s32 s_vx, s_vy, s_vz;        /* last vertex (object space, 4.12) */
+static u8 s_cr, s_cg, s_cb;         /* current vertex colour */
+static s32 s_raw_s, s_raw_t, s_cur_s, s_cur_t;
+static u32 s_attr, s_attr_latched, s_teximage, s_pltt;
+static u8 s_viewport[4] = { 0, 0, 255, 191 };
+static int s_prim_type = -1, s_prim_n, s_strip_odd;
+static SasrGxVertex s_prim[4];
+static u32 s_vtx_count;             /* vertex RAM usage (as submitted) */
+
+/* lighting */
+static float s_light_vec[4][3], s_half_vec[4][3];
+static u32 s_light_col[4];
+static u32 s_dif, s_amb, s_spe, s_emi;
+static int s_shine_table_on;
+static u8 s_shine[128];
+
+/* results */
+static s32 s_pos_result[4];
+static s16 s_vec_result[3];
+static int s_box_result;
+
+/* ------------------------------------------------------------------ matrix helpers */
+static void mtx_identity(Mtx m) { memset(m, 0, sizeof(Mtx)); m[0] = m[5] = m[10] = m[15] = 0x1000; }
+
+static void mtx_mul(Mtx m, const Mtx n)    /* m = n * m */
 {
-    while (s_ncmds > 0 && s_params_left == 0) {
-        s_cur = s_pending_cmds & 0xFFu;
+    Mtx r;
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++) {
+            s64 acc = 0;
+            for (int k = 0; k < 4; k++) acc += (s64)n[i * 4 + k] * m[k * 4 + j];
+            r[i * 4 + j] = (s32)(acc >> 12);
+        }
+    memcpy(m, r, sizeof(Mtx));
+}
+
+static void update_clip(void)
+{
+    if (!s_clip_dirty) return;
+    memcpy(s_clip, s_proj, sizeof(Mtx));
+    mtx_mul(s_clip, s_pos);            /* clip = pos * proj */
+    s_clip_dirty = 0;
+}
+
+static void xform4(const Mtx m, s32 x, s32 y, s32 z, s32 w, s32 out[4])
+{
+    for (int j = 0; j < 4; j++)
+        out[j] = (s32)(((s64)x * m[j] + (s64)y * m[4 + j] + (s64)z * m[8 + j] + (s64)w * m[12 + j]) >> 12);
+}
+
+/* Which matrices a load/multiply affects in the current mode. */
+static void apply_mtx(void (*op)(Mtx, const Mtx), const Mtx n, int vec_too)
+{
+    switch (s_mtx_mode) {
+    case 0: op(s_proj, n); s_clip_dirty = 1; break;
+    case 1: op(s_pos, n); s_clip_dirty = 1; break;
+    case 2: op(s_pos, n); if (vec_too) op(s_vec, n); s_clip_dirty = 1; break;
+    default: op(s_tex, n); break;
+    }
+}
+static void op_load(Mtx m, const Mtx n) { memcpy(m, n, sizeof(Mtx)); }
+
+/* ------------------------------------------------------------------ texture coordinates */
+static void texcoord_from_source(s32 sx, s32 sy, s32 sz, int shift)
+{
+    s_cur_s = s_raw_s + (s32)(((s64)sx * s_tex[0] + (s64)sy * s_tex[4] + (s64)sz * s_tex[8]) >> shift);
+    s_cur_t = s_raw_t + (s32)(((s64)sx * s_tex[1] + (s64)sy * s_tex[5] + (s64)sz * s_tex[9]) >> shift);
+}
+
+/* ------------------------------------------------------------------ lighting */
+static inline float sx10(u32 v) { return (float)((s32)(v << 22) >> 22) / 512.0f; }   /* 1.0.9 */
+
+static void xform_vec3(const float in[3], float out[3])
+{
+    for (int j = 0; j < 3; j++)
+        out[j] = (in[0] * s_vec[j] + in[1] * s_vec[4 + j] + in[2] * s_vec[8 + j]) / 4096.0f;
+}
+
+static void do_lighting(const float n[3])
+{
+    float col[3];
+    for (int c = 0; c < 3; c++) col[c] = (float)((s_emi >> (5 * c)) & 31u);
+    for (int i = 0; i < 4; i++) {
+        if (!(s_attr_latched & (1u << i))) continue;
+        const float *L = s_light_vec[i], *H = s_half_vec[i];
+        float diff = -(L[0] * n[0] + L[1] * n[1] + L[2] * n[2]);
+        if (diff < 0) diff = 0;
+        float shine = -(H[0] * n[0] + H[1] * n[1] + H[2] * n[2]);
+        if (shine < 0) shine = 0;
+        shine *= shine;
+        if (shine > 1) shine = 1;
+        if (s_shine_table_on) shine = s_shine[(int)(shine * 127.0f)] / 256.0f;
+        for (int c = 0; c < 3; c++) {
+            float lc = (float)((s_light_col[i] >> (5 * c)) & 31u) / 31.0f;
+            col[c] += (float)((s_spe >> (5 * c)) & 31u) * lc * shine + (float)((s_dif >> (5 * c)) & 31u) * lc * diff +
+                      (float)((s_amb >> (5 * c)) & 31u) * lc;
+        }
+    }
+    s_cr = (u8)(col[0] > 31 ? 31 : col[0]);
+    s_cg = (u8)(col[1] > 31 ? 31 : col[1]);
+    s_cb = (u8)(col[2] > 31 ? 31 : col[2]);
+}
+
+/* ------------------------------------------------------------------ polygon output */
+static int lerp_vtx(const SasrGxVertex *a, const SasrGxVertex *b, s64 da, s64 db, SasrGxVertex *o)
+{
+    /* Point where the plane distance crosses zero: t = da / (da - db). */
+    double t = (double)da / (double)(da - db);
+#define L(f) o->f = (s32)((double)a->f + ((double)b->f - (double)a->f) * t)
+    L(x); L(y); L(z); L(w); L(s); L(t);
+#undef L
+#define LC(f) o->f = (u8)((double)a->f + ((double)b->f - (double)a->f) * t + 0.5)
+    LC(r); LC(g); LC(b);
+#undef LC
+    return 1;
+}
+
+static s64 plane_dist(const SasrGxVertex *v, int plane)
+{
+    switch (plane) {
+    case 0: return (s64)v->w - v->x;   /* x <= w */
+    case 1: return (s64)v->w + v->x;   /* x >= -w */
+    case 2: return (s64)v->w - v->y;
+    case 3: return (s64)v->w + v->y;
+    case 4: return (s64)v->w + v->z;   /* near: z >= -w */
+    default: return (s64)v->w - v->z;  /* far: z <= w */
+    }
+}
+
+static void emit_polygon(const SasrGxVertex *in, int n)
+{
+    SasrGxFrame *F = s_build;
+    if (F->npoly >= SASR_GX_MAX_POLYS) return;
+    u32 attr = s_attr_latched;
+    /* Far plane: polygons crossing it are dropped unless attr bit 12 asks for clipping. */
+    int far_clip = (attr >> 12) & 1u;
+    if (!far_clip)
+        for (int i = 0; i < n; i++) if (in[i].z > in[i].w) return;
+    SasrGxVertex buf[2][SASR_GX_MAX_CLIPPED_VERTS + 2];
+    int cnt = n;
+    memcpy(buf[0], in, sizeof(SasrGxVertex) * (size_t)n);
+    int cur = 0;
+    for (int plane = 0; plane < 6 && cnt >= 3; plane++) {
+        if (plane == 5 && !far_clip) break;
+        int all_in = 1;
+        for (int i = 0; i < cnt; i++) if (plane_dist(&buf[cur][i], plane) < 0) { all_in = 0; break; }
+        if (all_in) continue;
+        int on = 0;
+        for (int i = 0; i < cnt; i++) {
+            const SasrGxVertex *a = &buf[cur][i], *b = &buf[cur][(i + 1) % cnt];
+            s64 da = plane_dist(a, plane), db = plane_dist(b, plane);
+            if (da >= 0 && on < SASR_GX_MAX_CLIPPED_VERTS) buf[cur ^ 1][on++] = *a;
+            if (((da >= 0) != (db >= 0)) && on < SASR_GX_MAX_CLIPPED_VERTS) lerp_vtx(a, b, da, db, &buf[cur ^ 1][on++]);
+        }
+        cur ^= 1;
+        cnt = on;
+    }
+    if (cnt < 3) return;
+    const SasrGxVertex *v = buf[cur];
+
+    /* Facing from the projected outline (signed area, y up). */
+    double area = 0;
+    float sx[SASR_GX_MAX_CLIPPED_VERTS], sy[SASR_GX_MAX_CLIPPED_VERTS];
+    for (int i = 0; i < cnt; i++) {
+        double w = v[i].w > 0 ? (double)v[i].w : 1.0;
+        sx[i] = (float)(v[i].x / w);
+        sy[i] = (float)(v[i].y / w);
+    }
+    for (int i = 0; i < cnt; i++) {
+        int j = (i + 1) % cnt;
+        area += (double)sx[i] * sy[j] - (double)sx[j] * sy[i];
+    }
+    int front = area >= 0;
+    if (front && !(attr & 0x80u)) return;
+    if (!front && !(attr & 0x40u)) return;
+
+    if (F->nvtx + (u32)cnt > SASR_GX_VTX_POOL) return;
+    SasrGxPoly *P = &F->poly[F->npoly++];
+    P->first = F->nvtx;
+    P->count = (u8)cnt;
+    memcpy(&F->vtx[F->nvtx], v, sizeof(SasrGxVertex) * (size_t)cnt);
+    F->nvtx += (u32)cnt;
+    P->attr = attr;
+    P->tex = s_teximage;
+    P->pltt = s_pltt;
+    memcpy(P->vp, s_viewport, 4);
+    u32 alpha = (attr >> 16) & 31u, fmt = (s_teximage >> 26) & 7u;
+    P->flags = (u8)((front ? GXP_FRONT : 0) |
+                    (((alpha > 0 && alpha < 31) || fmt == 1 || fmt == 6) ? GXP_TRANSLUCENT : 0));
+    /* Screen-space y extent (top = smallest screen y) for the hardware's sort order. */
+    float vh = (float)(s_viewport[3] - s_viewport[1] + 1);
+    float ymin = 1e9f, ymax = -1e9f;
+    for (int i = 0; i < cnt; i++) {
+        float y = 191.0f - ((sy[i] + 1.0f) * vh * 0.5f + s_viewport[1]);
+        if (y < ymin) ymin = y;
+        if (y > ymax) ymax = y;
+    }
+    P->ytop = (u16)(ymin < 0 ? 0 : ymin > 191 ? 191 : ymin);
+    P->ybot = (u16)(ymax < 0 ? 0 : ymax > 191 ? 191 : ymax);
+}
+
+static void add_vertex(void)
+{
+    if (s_prim_type < 0) return;
+    update_clip();
+    SasrGxVertex V;
+    s32 c[4];
+    xform4(s_clip, s_vx, s_vy, s_vz, 0x1000, c);
+    V.x = c[0]; V.y = c[1]; V.z = c[2]; V.w = c[3];
+    if (((s_teximage >> 30) & 3u) == 3u) texcoord_from_source(s_vx, s_vy, s_vz, 24);
+    V.s = s_cur_s; V.t = s_cur_t;
+    V.r = s_cr; V.g = s_cg; V.b = s_cb; V.pad = 0;
+    if (s_vtx_count >= SASR_GX_MAX_VERTS) return;
+    s_vtx_count++;
+    s_prim[s_prim_n++] = V;
+    switch (s_prim_type) {
+    case 0:
+        if (s_prim_n == 3) { emit_polygon(s_prim, 3); s_prim_n = 0; }
+        break;
+    case 1:
+        if (s_prim_n == 4) { emit_polygon(s_prim, 4); s_prim_n = 0; }
+        break;
+    case 2:
+        if (s_prim_n == 3) {
+            if (s_strip_odd) { SasrGxVertex t[3] = { s_prim[1], s_prim[0], s_prim[2] }; emit_polygon(t, 3); }
+            else emit_polygon(s_prim, 3);
+            s_strip_odd ^= 1;
+            s_prim[0] = s_prim[1]; s_prim[1] = s_prim[2]; s_prim_n = 2;
+        }
+        break;
+    case 3:
+        if (s_prim_n == 4) {
+            SasrGxVertex t[4] = { s_prim[0], s_prim[1], s_prim[3], s_prim[2] };
+            emit_polygon(t, 4);
+            s_prim[0] = s_prim[2]; s_prim[1] = s_prim[3]; s_prim_n = 2;
+        }
+        break;
+    }
+}
+
+/* ------------------------------------------------------------------ command execution */
+static void close_frame(u32 param)
+{
+    s_build->swap_param = param;
+    s_build->frame_no = s_frame_no++;
+    if (s_pending) sasr_log_once(0x5A9u, "GX: second SWAP_BUFFERS before VBlank (frame dropped)");
+    else {
+        s_pending = s_build;
+        /* Next build buffer: the one that is neither pending nor being displayed. */
+        for (int i = 0; i < 3; i++)
+            if (&s_frames[i] != s_pending && &s_frames[i] != s_render) { s_build = &s_frames[i]; break; }
+    }
+    s_build->npoly = 0;
+    s_build->nvtx = 0;
+    s_vtx_count = 0;
+}
+
+static void exec(u32 cmd, const u32 *p)
+{
+    s_cmd_count++;
+    switch (cmd) {
+    case 0x10: s_mtx_mode = p[0] & 3u; break;
+    case 0x11:  /* MTX_PUSH */
+        if (s_mtx_mode == 0) { memcpy(s_proj_stack, s_proj, sizeof(Mtx)); if (s_proj_sp++ >= 1) IO32(0x600) |= 0x8000u; }
+        else if (s_mtx_mode == 3) { memcpy(s_tex_stack, s_tex, sizeof(Mtx)); s_tex_sp = 1; }
+        else {
+            if (s_pos_sp >= 31) IO32(0x600) |= 0x8000u;
+            memcpy(s_pos_stack[s_pos_sp & 31], s_pos, sizeof(Mtx));
+            memcpy(s_vec_stack[s_pos_sp & 31], s_vec, sizeof(Mtx));
+            s_pos_sp = (s_pos_sp + 1) & 63;
+        }
+        break;
+    case 0x12: {  /* MTX_POP */
+        if (s_mtx_mode == 0) { if (s_proj_sp > 0) s_proj_sp--; memcpy(s_proj, s_proj_stack, sizeof(Mtx)); s_clip_dirty = 1; }
+        else if (s_mtx_mode == 3) { memcpy(s_tex, s_tex_stack, sizeof(Mtx)); }
+        else {
+            int n = (s32)(p[0] << 26) >> 26;
+            s_pos_sp = (s_pos_sp - n) & 63;
+            if (s_pos_sp >= 31) IO32(0x600) |= 0x8000u;
+            memcpy(s_pos, s_pos_stack[s_pos_sp & 31], sizeof(Mtx));
+            memcpy(s_vec, s_vec_stack[s_pos_sp & 31], sizeof(Mtx));
+            s_clip_dirty = 1;
+        }
+        break;
+    }
+    case 0x13: {  /* MTX_STORE */
+        if (s_mtx_mode == 0) memcpy(s_proj_stack, s_proj, sizeof(Mtx));
+        else if (s_mtx_mode == 3) memcpy(s_tex_stack, s_tex, sizeof(Mtx));
+        else {
+            u32 i = p[0] & 31u;
+            if (i == 31) IO32(0x600) |= 0x8000u;
+            memcpy(s_pos_stack[i], s_pos, sizeof(Mtx));
+            memcpy(s_vec_stack[i], s_vec, sizeof(Mtx));
+        }
+        break;
+    }
+    case 0x14: {  /* MTX_RESTORE */
+        if (s_mtx_mode == 0) { memcpy(s_proj, s_proj_stack, sizeof(Mtx)); s_clip_dirty = 1; }
+        else if (s_mtx_mode == 3) memcpy(s_tex, s_tex_stack, sizeof(Mtx));
+        else {
+            u32 i = p[0] & 31u;
+            if (i == 31) IO32(0x600) |= 0x8000u;
+            memcpy(s_pos, s_pos_stack[i], sizeof(Mtx));
+            memcpy(s_vec, s_vec_stack[i], sizeof(Mtx));
+            s_clip_dirty = 1;
+        }
+        break;
+    }
+    case 0x15: { Mtx m; mtx_identity(m); apply_mtx(op_load, m, 1); break; }
+    case 0x16: { Mtx m; for (int i = 0; i < 16; i++) m[i] = (s32)p[i]; apply_mtx(op_load, m, 1); break; }
+    case 0x17: {
+        Mtx m;
+        for (int r = 0; r < 4; r++) { for (int c = 0; c < 3; c++) m[r * 4 + c] = (s32)p[r * 3 + c]; m[r * 4 + 3] = r == 3 ? 0x1000 : 0; }
+        apply_mtx(op_load, m, 1);
+        break;
+    }
+    case 0x18: { Mtx m; for (int i = 0; i < 16; i++) m[i] = (s32)p[i]; apply_mtx(mtx_mul, m, 1); break; }
+    case 0x19: {
+        Mtx m;
+        for (int r = 0; r < 4; r++) { for (int c = 0; c < 3; c++) m[r * 4 + c] = (s32)p[r * 3 + c]; m[r * 4 + 3] = r == 3 ? 0x1000 : 0; }
+        apply_mtx(mtx_mul, m, 1);
+        break;
+    }
+    case 0x1A: {
+        Mtx m;
+        mtx_identity(m);
+        for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) m[r * 4 + c] = (s32)p[r * 3 + c];
+        apply_mtx(mtx_mul, m, 1);
+        break;
+    }
+    case 0x1B: {  /* MTX_SCALE: not applied to the vector matrix */
+        Mtx m; mtx_identity(m);
+        m[0] = (s32)p[0]; m[5] = (s32)p[1]; m[10] = (s32)p[2];
+        apply_mtx(mtx_mul, m, 0);
+        break;
+    }
+    case 0x1C: {
+        Mtx m; mtx_identity(m);
+        m[12] = (s32)p[0]; m[13] = (s32)p[1]; m[14] = (s32)p[2];
+        apply_mtx(mtx_mul, m, 1);
+        break;
+    }
+    case 0x20:
+        s_cr = (u8)(p[0] & 31u); s_cg = (u8)((p[0] >> 5) & 31u); s_cb = (u8)((p[0] >> 10) & 31u);
+        break;
+    case 0x21: {  /* NORMAL */
+        float n[3] = { sx10(p[0]), sx10(p[0] >> 10), sx10(p[0] >> 20) };
+        if (((s_teximage >> 30) & 3u) == 2u) {
+            s32 nx = (s32)(p[0] << 22) >> 22, ny = (s32)(p[0] << 12) >> 22, nz = (s32)(p[0] << 2) >> 22;
+            texcoord_from_source(nx, ny, nz, 21);
+        }
+        if (s_attr_latched & 15u) { float tn[3]; xform_vec3(n, tn); do_lighting(tn); }
+        break;
+    }
+    case 0x22: {  /* TEXCOORD */
+        s_raw_s = (s16)(p[0] & 0xFFFFu); s_raw_t = (s16)(p[0] >> 16);
+        if (((s_teximage >> 30) & 3u) == 1u) {
+            s_cur_s = (s32)(((s64)s_raw_s * s_tex[0] + (s64)s_raw_t * s_tex[4] + s_tex[8] + s_tex[12]) >> 12);
+            s_cur_t = (s32)(((s64)s_raw_s * s_tex[1] + (s64)s_raw_t * s_tex[5] + s_tex[9] + s_tex[13]) >> 12);
+        } else {
+            s_cur_s = s_raw_s; s_cur_t = s_raw_t;
+        }
+        break;
+    }
+    case 0x23: s_vx = (s16)(p[0] & 0xFFFFu); s_vy = (s16)(p[0] >> 16); s_vz = (s16)(p[1] & 0xFFFFu); add_vertex(); break;
+    case 0x24:
+        s_vx = ((s32)(p[0] << 22) >> 22) << 6; s_vy = ((s32)(p[0] << 12) >> 22) << 6; s_vz = ((s32)(p[0] << 2) >> 22) << 6;
+        add_vertex();
+        break;
+    case 0x25: s_vx = (s16)(p[0] & 0xFFFFu); s_vy = (s16)(p[0] >> 16); add_vertex(); break;
+    case 0x26: s_vx = (s16)(p[0] & 0xFFFFu); s_vz = (s16)(p[0] >> 16); add_vertex(); break;
+    case 0x27: s_vy = (s16)(p[0] & 0xFFFFu); s_vz = (s16)(p[0] >> 16); add_vertex(); break;
+    case 0x28:
+        s_vx = (s16)(s_vx + ((s32)(p[0] << 22) >> 22));
+        s_vy = (s16)(s_vy + ((s32)(p[0] << 12) >> 22));
+        s_vz = (s16)(s_vz + ((s32)(p[0] << 2) >> 22));
+        add_vertex();
+        break;
+    case 0x29: s_attr = p[0]; break;
+    case 0x2A: s_teximage = p[0]; break;
+    case 0x2B: s_pltt = p[0] & 0x1FFFu; break;
+    case 0x30:
+        s_dif = p[0] & 0x7FFFu; s_amb = (p[0] >> 16) & 0x7FFFu;
+        if (p[0] & 0x8000u) { s_cr = (u8)(s_dif & 31u); s_cg = (u8)((s_dif >> 5) & 31u); s_cb = (u8)((s_dif >> 10) & 31u); }
+        break;
+    case 0x31: s_spe = p[0] & 0x7FFFu; s_shine_table_on = (p[0] >> 15) & 1u; s_emi = (p[0] >> 16) & 0x7FFFu; break;
+    case 0x32: {
+        int i = (int)(p[0] >> 30);
+        float v[3] = { sx10(p[0]), sx10(p[0] >> 10), sx10(p[0] >> 20) };
+        xform_vec3(v, s_light_vec[i]);
+        for (int k = 0; k < 3; k++) s_half_vec[i][k] = (s_light_vec[i][k] + (k == 2 ? -1.0f : 0.0f)) * 0.5f;
+        break;
+    }
+    case 0x33: s_light_col[p[0] >> 30] = p[0] & 0x7FFFu; break;
+    case 0x34: for (int i = 0; i < 32; i++) for (int b = 0; b < 4; b++) s_shine[i * 4 + b] = (u8)(p[i] >> (8 * b)); break;
+    case 0x40:
+        s_prim_type = (int)(p[0] & 3u); s_prim_n = 0; s_strip_odd = 0;
+        s_attr_latched = s_attr;
+        break;
+    case 0x41: break;   /* END_VTXS: no effect on hardware */
+    case 0x50: close_frame(p[0] & 3u); break;
+    case 0x60:
+        s_viewport[0] = (u8)p[0]; s_viewport[1] = (u8)(p[0] >> 8); s_viewport[2] = (u8)(p[0] >> 16); s_viewport[3] = (u8)(p[0] >> 24);
+        break;
+    case 0x70: {  /* BOX_TEST: is any part of the box inside the view volume? */
+        update_clip();
+        s32 x = (s16)(p[0] & 0xFFFFu), y = (s16)(p[0] >> 16), z = (s16)(p[1] & 0xFFFFu);
+        s32 w = (s16)(p[1] >> 16), h = (s16)(p[2] & 0xFFFFu), d = (s16)(p[2] >> 16);
+        s32 c[8][4];
+        for (int i = 0; i < 8; i++)
+            xform4(s_clip, x + ((i & 1) ? w : 0), y + ((i & 2) ? h : 0), z + ((i & 4) ? d : 0), 0x1000, c[i]);
+        int inside = 1;
+        for (int k = 0; k < 3 && inside; k++) {
+            int all_lo = 1, all_hi = 1;
+            for (int i = 0; i < 8; i++) { if (c[i][k] >= -c[i][3]) all_lo = 0; if (c[i][k] <= c[i][3]) all_hi = 0; }
+            if (all_lo || all_hi) inside = 0;
+        }
+        s_box_result = inside;
+        break;
+    }
+    case 0x71:
+        update_clip();
+        s_vx = (s16)(p[0] & 0xFFFFu); s_vy = (s16)(p[0] >> 16); s_vz = (s16)(p[1] & 0xFFFFu);
+        xform4(s_clip, s_vx, s_vy, s_vz, 0x1000, s_pos_result);
+        break;
+    case 0x72: {
+        s32 v[3] = { ((s32)(p[0] << 22) >> 22) << 3, ((s32)(p[0] << 12) >> 22) << 3, ((s32)(p[0] << 2) >> 22) << 3 };
+        for (int j = 0; j < 3; j++) {
+            s32 r = (s32)(((s64)v[0] * s_vec[j] + (s64)v[1] * s_vec[4 + j] + (s64)v[2] * s_vec[8 + j]) >> 12);
+            s_vec_result[j] = (s16)((r << 4) >> 4);     /* 4.12, sign-extended from 12 bits of fraction + 3 int */
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
+/* ------------------------------------------------------------------ FIFO / ports */
+/* Packed FIFO: a word holding up to 4 command bytes, then each command's parameters in order. */
+static u32 s_fifo_cmd;
+static int s_fifo_need;
+/* Direct ports: each store is one parameter of the command at that address. */
+static u32 s_port_cmd, s_port_param[32];
+static int s_port_n;
+
+static int check_cmd(u32 cmd)
+{
+    if (cmd < 128 && k_valid[cmd]) return 1;
+    sasr_log_once(0x6C00u + (cmd & 0xFFu), "GX: unknown command %02X", cmd);
+    return 0;
+}
+
+static void drain_packed(void)
+{
+    while (s_ncmds > 0 && s_fifo_need == 0) {
+        u32 cmd = s_pending_cmds & 0xFFu;
         s_pending_cmds >>= 8;
         s_ncmds--;
-        int n = s_cur < 128 ? k_params[s_cur] : 0;
-        if (n == 0) { if (s_cur) exec(s_cur, 0); }
-        else s_params_left = n;
+        if (cmd == 0 || !check_cmd(cmd)) continue;
+        if (k_params[cmd] == 0) { exec(cmd, s_param); continue; }
+        s_fifo_cmd = cmd; s_fifo_need = k_params[cmd]; s_nparam = 0;
     }
 }
 
 void sasr_gx_fifo_write(u32 word)
 {
-    if (s_params_left > 0) {
-        exec(s_cur, word);
-        s_params_left--;
-        next_cmd();
+    if (s_fifo_need > 0) {
+        s_param[s_nparam++] = word;
+        if (--s_fifo_need == 0) { exec(s_fifo_cmd, s_param); drain_packed(); }
         return;
     }
     s_pending_cmds = word;
     s_ncmds = 4;
-    next_cmd();
+    drain_packed();
 }
 
 void sasr_gx_port_write(u32 addr, u32 val)
 {
     u32 cmd = (addr - 0x04000400u) >> 2;
-    exec(cmd, val);
+    if (!check_cmd(cmd)) return;
+    if (k_params[cmd] == 0) { exec(cmd, s_port_param); s_port_n = 0; return; }
+    if (cmd != s_port_cmd) { s_port_cmd = cmd; s_port_n = 0; }
+    s_port_param[s_port_n++] = val;
+    if (s_port_n == k_params[cmd]) { exec(cmd, s_port_param); s_port_n = 0; }
+}
+
+void sasr_gx_reset(void)
+{
+    memset(s_frames, 0, sizeof s_frames);
+    s_build = &s_frames[0]; s_pending = NULL; s_render = &s_frames[2];
+    s_pending_cmds = 0; s_ncmds = 0; s_nparam = 0; s_fifo_need = 0; s_port_n = 0; s_port_cmd = 0;
+    s_mtx_mode = 0;
+    mtx_identity(s_proj); mtx_identity(s_pos); mtx_identity(s_vec); mtx_identity(s_tex);
+    s_clip_dirty = 1;
+    s_proj_sp = s_pos_sp = s_tex_sp = 0;
+    s_prim_type = -1;
+    s_vtx_count = 0;
 }
 
 u32 sasr_gx_read(u32 addr, int size)
 {
-    u32 off = addr & 0xFFFu;
+    u32 off = addr & 0xFFFu, w = off & ~3u;
     u32 v = 0;
-    if ((off & ~3u) == 0x600) v = (IO32(0x600) & 0xC0008000u) | (1u << 26) | (1u << 25);  /* FIFO empty, < half */
-    else sasr_log_once(addr & ~3u, "GX read %08X (stub returns 0)", addr);
+    if (w == 0x600) {
+        v = (IO32(0x600) & 0xC0008000u) | (1u << 26) | (1u << 25) | ((u32)s_box_result << 1) |
+            ((u32)(s_pos_sp & 31) << 8) | ((u32)(s_proj_sp & 1) << 13);
+    } else if (w == 0x604) {
+        v = (s_build->npoly & 0xFFFu) | ((s_vtx_count & 0x1FFFu) << 16);
+    } else if (w >= 0x620 && w < 0x630) {
+        v = (u32)s_pos_result[(w - 0x620) >> 2];
+    } else if (w >= 0x630 && w < 0x636) {
+        u32 i = (w - 0x630) >> 1;    /* 16-bit results, packed two per word */
+        v = (u16)s_vec_result[i] | (i + 1 < 3 ? (u32)(u16)s_vec_result[i + 1] << 16 : 0);
+        if (off & 2) v >>= 16;
+        off &= ~2u;
+    } else if (w >= 0x640 && w < 0x680) {
+        update_clip();
+        v = (u32)s_clip[(w - 0x640) >> 2];
+    } else if (w >= 0x680 && w < 0x6A4) {
+        u32 i = (w - 0x680) >> 2;
+        v = (u32)s_vec[(i / 3) * 4 + i % 3];
+    } else {
+        sasr_log_once(addr & ~3u, "GX read %08X (returns 0)", addr);
+    }
     v >>= (off & 3u) * 8u;
     return size == 4 ? v : size == 2 ? (v & 0xFFFFu) : (v & 0xFFu);
 }
 
 void sasr_gx_swap(void)
 {
-    if (s_swap_pending) { s_swap_pending = 0; s_swap_count++; }
+    if (!s_pending) return;
+    s_render = s_pending;
+    s_pending = NULL;
+    s_swap_count++;
+    if (g_sasr_gx_on_swap) g_sasr_gx_on_swap(s_render);
 }
 
+const SasrGxFrame *sasr_gx_render_frame(void) { return s_render; }
 u64 sasr_gx_stat_commands(void) { return s_cmd_count; }
 u64 sasr_gx_stat_swaps(void) { return s_swap_count; }

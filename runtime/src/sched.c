@@ -1,5 +1,6 @@
 /* Hardware time and the event scheduler (video timing, timers). */
 #include "sasr/runtime.h"
+#include "sasr/video.h"
 
 #define NEVER (~(u64)0)
 
@@ -39,7 +40,8 @@ static void on_line(void)
     s_line = (s_line + 1) % SASR_LINES_PER_FRAME;
     s_line_start = s_when[EV_LINE];
     u16 stat = IO16(0x004) & ~2u;                       /* leave HBlank */
-    if (s_line == 192) { IO16(0x004) = stat; on_vblank(); stat = IO16(0x004); }
+    if (s_line < 192) sasr_video_line((int)s_line);
+    if (s_line == 192) { sasr_video_frame_done(); IO16(0x004) = stat; on_vblank(); stat = IO16(0x004); }
     if (s_line == SASR_LINES_PER_FRAME - 1) stat &= ~1u; /* VBlank flag clears on the last line */
     u32 cmp = ((stat >> 8) & 0xFFu) | ((stat & 0x80u) << 1);
     if (s_line == cmp) {
