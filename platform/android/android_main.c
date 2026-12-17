@@ -48,6 +48,8 @@ static EGLContext s_ctx = EGL_NO_CONTEXT;
 static EGLConfig s_config;
 static int s_win_w, s_win_h, s_renderer_ready;
 static void *s_gles_lib;
+static long s_hash_every;           /* debug.sasr.hash: state hash every N frames */
+static long s_state_dump_at = -1;   /* debug.sasr.statedump: raw state dump at frame N */
 
 static void *gl_getproc(const char *name)
 {
@@ -101,6 +103,11 @@ static void surface_create(ANativeWindow *win)
         if (scale < 1) scale = 1;
         if (scale > 8) scale = 8;
         SasrGlConfig cfg = { 1, scale, ext && strstr(ext, "GL_OES_depth24") != NULL };
+        g_sasr_glr_probe = prop_int("debug.sasr.probe", 0);
+        s_hash_every = prop_int("debug.sasr.hash", 0);
+        s_state_dump_at = prop_int("debug.sasr.statedump", -1);
+        g_sasr_div_log = prop_int("debug.sasr.divlog", 0);
+        if (prop_int("debug.sasr.fixedrtc", 0)) g_sasr_rtc_fixed = 1767268800u;   /* 2026-01-01 12:00 UTC */
         s_renderer_ready = sasr_glr_init(&cfg);
     }
     SLOG_I("surface %dx%d", s_win_w, s_win_h);
@@ -155,6 +162,13 @@ static void game_vblank(void *user)
     (void)user;
     static double t_last;
     double t0 = now_ms();
+    long frame = ++s_frames;            /* frame N = the Nth VBlank, as on the host */
+    if (s_hash_every > 0 && frame % s_hash_every == 0) sasr_state_hash_log(frame);
+    if (frame == s_state_dump_at) {
+        char path[512];
+        snprintf(path, sizeof path, "%s/state.bin", s_app->activity->externalDataPath);
+        sasr_state_dump(path);
+    }
     if (t_last > 0) s_emu_ms += t0 - t_last;
     pthread_mutex_lock(&s_mx);
     s_frame_pending = 1;
@@ -174,9 +188,9 @@ static void game_vblank(void *user)
     t_last = now_ms();
     s_wait_ms += t_last - t0;
     if (sasr_inscript_count()) apply_script();
-    if (++s_frames % 600 == 0) {
-        SLOG_I("frame %ld: emulation %.2f ms, handoff+pacing %.2f ms (GL issue %.2f ms, swap %.2f ms) per frame",
-               s_frames, s_emu_ms / 600.0, s_wait_ms / 600.0, s_gl_ms / 600.0, s_swap_ms / 600.0);
+    if (frame % 600 == 0) {
+        SLOG_I("frame %ld: emulation %.2f ms, handoff+pacing %.2f ms (GL issue %.2f ms, swap %.2f ms) per frame; keys btn %03X axis %03X",
+               s_frames, s_emu_ms / 600.0, s_wait_ms / 600.0, s_gl_ms / 600.0, s_swap_ms / 600.0, s_btn_keys, s_axis_keys);
         s_emu_ms = s_wait_ms = s_gl_ms = s_swap_ms = 0;
     }
 }

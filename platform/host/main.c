@@ -1,6 +1,6 @@
 /* Host (desktop) bring-up driver: boots the recompiled ARM9 code headless and reports progress.
  * Usage: sasr_host <rom.nds> [-v] [-regs] [-frames N] [-dump F1,F2,... | -dumpevery N] [-dumpdir DIR]
- *        [-input F:KEY[:DUR],...] [-window | -glhidden] [-scale N] [-nothrottle]
+ *        [-input F:KEY[:DUR],...] [-window | -glhidden] [-scale N] [-nothrottle] [-hide E:MASK] [-clearbd E]
  * -window opens the GL preview (keys in win_gl.c); -glhidden renders GL offscreen so dumps also
  * write frame_N_gl.bmp (the GPU composite).
  * Dumps are BMPs of both screens stacked (top screen first), named frame_NNNNNN.bmp. */
@@ -124,11 +124,14 @@ static void dump_frame(long n)
     fclose(f);
 }
 static clock_t s_t0;
+static long s_hash_every, s_state_dump_at = -1;
 
 static void on_vblank(void *user)
 {
     (void)user;
     s_frames++;
+    if (s_hash_every > 0 && s_frames % s_hash_every == 0) sasr_state_hash_log(s_frames);
+    if (s_state_dump_at == s_frames) sasr_state_dump("build/state_host.bin");
     if (s_frames % 60 == 0) {
         double sec = (double)(clock() - s_t0) / CLOCKS_PER_SEC;
         SLOG_I("frame %ld (%.1f fps host), gx cmds %llu, swaps %llu", s_frames, s_frames / (sec > 0 ? sec : 1),
@@ -219,6 +222,15 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-window")) s_gl = 1;
         else if (!strcmp(argv[i], "-glhidden")) { s_gl = 1; s_gl_visible = 0; s_throttle = 0; }
         else if (!strcmp(argv[i], "-nothrottle")) s_throttle = 0;
+        else if (!strcmp(argv[i], "-hash") && i + 1 < argc) s_hash_every = atol(argv[++i]);   /* state hash every N frames */
+        else if (!strcmp(argv[i], "-statedump") && i + 1 < argc) s_state_dump_at = atol(argv[++i]);
+        else if (!strcmp(argv[i], "-divlog") && i + 1 < argc) g_sasr_div_log = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-fixedrtc")) g_sasr_rtc_fixed = 1767268800u;                /* 2026-01-01 12:00 UTC */
+        else if (!strcmp(argv[i], "-hide") && i + 1 < argc) {      /* debug: -hide E:MASK (E 0=A 1=B) */
+            const char *a = argv[++i];
+            g_sasr_video_layout[a[0] == '1' || a[0] == 'B'].hide = (u32)strtoul(a + 2, NULL, 0);
+        }
+        else if (!strcmp(argv[i], "-clearbd") && i + 1 < argc) { const char *a = argv[++i]; g_sasr_video_layout[a[0] == '1' || a[0] == 'B'].clear_backdrop = 1; }
         else if (!strcmp(argv[i], "-scale") && i + 1 < argc) s_gl_scale = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-input") && i + 1 < argc) { if (!sasr_inscript_parse(argv[++i])) return 2; }
         else if (!strcmp(argv[i], "-dumpevery") && i + 1 < argc) s_dump_every = atol(argv[++i]);

@@ -23,15 +23,20 @@ typedef struct {
     u32 obj[256];
     u8 objprio[256], objflag[256], objwin[256];
     u32 line_c18[256];          /* composited line before master brightness (capture source) */
+    u8 line_bd[256];            /* composited pixel shows the backdrop (layout clear_backdrop) */
+    u8 objanc[256];             /* anchor of the OBJ that owns obj[x] */
+    u8 obj_anchor[128];         /* per OBJ, grouped once per frame (layout anchor_objs) */
     u32 frame[SASR_SCREEN_W * SASR_SCREEN_H];
-    /* GPU split output (engine A only), RGBA8: 2D above the 3D layer (alpha = coverage/blend) and
-     * the 2D seen through transparent 3D. */
-    u32 front[SASR_SCREEN_W * SASR_SCREEN_H], back[SASR_SCREEN_W * SASR_SCREEN_H];
+    /* GPU split output (engine A only), RGBA8, see sasr/video.h. */
+    u32 front[SASR_ANCHORS][SASR_SCREEN_W * SASR_SCREEN_H];
+    u32 fx[SASR_SCREEN_W * SASR_SCREEN_H], back[SASR_SCREEN_W * SASR_SCREEN_H];
+    u32 used;                   /* split layers with visible pixels this frame */
     int split_lines;            /* lines of the current frame rendered in split mode */
     u32 bright_reg;             /* MASTER_BRIGHT at the last split line */
 } Engine;
 
 int g_sasr_video_gpu3d;
+SasrEngineLayout g_sasr_video_layout[2];
 
 static Engine s_eng[2];
 static int s_capture_active;
@@ -309,8 +314,63 @@ static void render_objs(Engine *E, int y)
             if ((E->obj[x] & OPAQUE) && E->objprio[x] <= prio) continue;
             E->obj[x] = c15_to_c18(col) | OPAQUE | (mode == 3 ? (alpha << 18) : 0);
             E->objprio[x] = (u8)prio;
+            E->objanc[x] = E->obj_anchor[i];
             E->objflag[x] = (u8)(mode == 1 ? OF_SEMI : mode == 3 ? OF_BITMAP : 0);
         }
+    }
+}
+
+/* OBJ groups for widescreen anchoring: OBJs whose boxes touch (within a few pixels) form one HUD
+ * element; the element is anchored by where its centre lies (left/right third of the screen),
+ * unless it is wide (dialogs, banners), which stays centred. Once per frame, from line 0's OAM. */
+static void group_objs(Engine *E)
+{
+    enum { GAP = 3 };
+    s16 bx0[128], by0[128], bx1[128], by1[128];
+    u8 vis[128], parent[128];
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = E->oam + i * 8;
+        u32 a0 = rd16le(o), a1 = rd16le(o + 2), a2 = rd16le(o + 4);
+        int rs = (a0 & 0x100u) != 0;
+        u32 shape = (a0 >> 14) & 3u, sz = (a1 >> 14) & 3u;
+        parent[i] = (u8)i;
+        E->obj_anchor[i] = SASR_ANCHOR_CENTER;
+        vis[i] = !(!rs && (a0 & 0x200u)) && shape != 3 && ((a0 >> 10) & 3u) != 2u;
+        if (!vis[i]) continue;
+        s32 w = k_obj_w[shape][sz], h = k_obj_h[shape][sz];
+        if (rs && (a0 & 0x200u)) { w *= 2; h *= 2; }
+        s32 x = (s32)(a1 & 511u), y = (s32)(a0 & 255u);
+        if (x >= 256) x -= 512;
+        if (y >= 192) y -= 256;
+        if (x + w <= 0 || x >= 256 || y + h <= 0 || y >= 192) { vis[i] = 0; continue; }
+        bx0[i] = (s16)x; by0[i] = (s16)y; bx1[i] = (s16)(x + w); by1[i] = (s16)(y + h);
+        (void)a2;
+    }
+    for (int i = 0; i < 128; i++) {
+        if (!vis[i]) continue;
+        for (int j = i + 1; j < 128; j++) {
+            if (!vis[j] || bx0[j] > bx1[i] + GAP || bx0[i] > bx1[j] + GAP || by0[j] > by1[i] + GAP || by0[i] > by1[j] + GAP) continue;
+            int a = i, b = j;
+            while (parent[a] != a) a = parent[a];
+            while (parent[b] != b) b = parent[b];
+            if (a != b) parent[a > b ? a : b] = (u8)(a < b ? a : b);
+        }
+    }
+    s16 gx0[128], gx1[128];
+    for (int i = 0; i < 128; i++) { gx0[i] = 256; gx1[i] = -256; }
+    for (int i = 0; i < 128; i++) {
+        if (!vis[i]) continue;
+        int r = i;
+        while (parent[r] != r) r = parent[r];
+        parent[i] = (u8)r;
+        if (bx0[i] < gx0[r]) gx0[r] = bx0[i];
+        if (bx1[i] > gx1[r]) gx1[r] = bx1[i];
+    }
+    for (int i = 0; i < 128; i++) {
+        if (!vis[i]) continue;
+        int r = parent[i], w = gx1[r] - gx0[r], cx = (gx0[r] + gx1[r]) / 2;
+        E->obj_anchor[i] = (u8)(w > 128 ? SASR_ANCHOR_CENTER : cx < 256 / 3 ? SASR_ANCHOR_LEFT
+                                : cx > 512 / 3 ? SASR_ANCHOR_RIGHT : SASR_ANCHOR_CENTER);
     }
 }
 
@@ -334,7 +394,7 @@ static void compose_line(Engine *E, int y, int split)
     u32 dispcnt = IO32(E->io);
     u32 io = E->io;
     int bgprio[4];
-    u32 enabled = (dispcnt >> 8) & 0x1Fu;
+    u32 enabled = (dispcnt >> 8) & 0x1Fu & ~g_sasr_video_layout[E->e].hide;
     for (int n = 0; n < 4; n++) bgprio[n] = IO16(io + 8 + 2 * n) & 3;
     int is3d = E->e == 0 && (dispcnt & 8u);
     u32 bldcnt = IO16(io + 0x50), bldalpha = IO16(io + 0x52), bldy = IO16(io + 0x54) & 31u;
@@ -345,7 +405,9 @@ static void compose_line(Engine *E, int y, int split)
     if (bldy > 16) bldy = 16;
     u32 wins = (dispcnt >> 13) & 7u;
     u32 backdrop = c15_to_c18(E->bgpal[0]);
-    u32 *front = E->front + y * 256, *back = E->back + y * 256;
+    u32 *fc = E->front[SASR_ANCHOR_CENTER] + y * 256, *fl = E->front[SASR_ANCHOR_LEFT] + y * 256;
+    u32 *fr = E->front[SASR_ANCHOR_RIGHT] + y * 256, *fxl = E->fx + y * 256, *back = E->back + y * 256;
+    int anchored = g_sasr_video_layout[E->e].anchor_objs;
     if (split) { E->split_lines++; E->bright_reg = IO16(io + 0x6C); }
     for (int x = 0; x < 256; x++) {
         u32 mask = 0x3F;
@@ -372,16 +434,20 @@ static void compose_line(Engine *E, int y, int split)
         u32 ctop = col[0], csec = col[1];
         int sec_t2 = (t2 >> second) & 1u;
         int fx = (mask & 0x20u) && ((t1 >> top) & 1u);
+        E->line_bd[x] = top == 5;
         if (split) {
+            fc[x] = fl[x] = fr[x] = 0;
             if (top == 0) {
-                /* 3D on top: the GPU draws it; fades of the 3D layer go in front as a mix. */
+                /* 3D on top: the GPU draws it; fades of the 3D layer go to the fx layer as a mix. */
                 back[x] = c18_to_rgb8(csec) | 0xFF000000u;
-                if (fx && effect == 2) front[x] = 0x00FFFFFFu | (bldy * 255u / 16u) << 24;
-                else if (fx && effect == 3) front[x] = (bldy * 255u / 16u) << 24;
-                else front[x] = 0;
+                if (fx && effect == 2) fxl[x] = 0x00FFFFFFu | (bldy * 255u / 16u) << 24;
+                else if (fx && effect == 3) fxl[x] = (bldy * 255u / 16u) << 24;
+                else fxl[x] = 0;
+                if (fxl[x]) E->used |= 8u;
                 E->line_c18[x] = csec & C18_MASK;
                 continue;
             }
+            fxl[x] = 0;
             if (second == 0) {
                 /* 2D over 3D: blends become a partial-alpha front layer. */
                 u32 a = 16;
@@ -391,7 +457,9 @@ static void compose_line(Engine *E, int y, int split)
                 u32 c = ctop & C18_MASK;
                 if (a == 16 && fx && effect == 2) c = brighten(c, bldy);
                 else if (a == 16 && fx && effect == 3) c = darken(c, bldy);
-                front[x] = c18_to_rgb8(c) | ((a * 255u / 16u) << 24);
+                int an = (anchored && top == 4) ? E->objanc[x] : SASR_ANCHOR_CENTER;
+                E->front[an][y * 256 + x] = c18_to_rgb8(c) | ((a * 255u / 16u) << 24);
+                E->used |= 1u << an;
                 back[x] = c18_to_rgb8(col[2]) | 0xFF000000u;
                 E->line_c18[x] = c;
                 continue;
@@ -417,7 +485,7 @@ static void compose_line(Engine *E, int y, int split)
             else if (effect == 3) out = darken(out, bldy);
         }
         E->line_c18[x] = out;
-        if (split) { front[x] = c18_to_rgb8(out) | 0xFF000000u; back[x] = front[x]; }
+        if (split) { fc[x] = c18_to_rgb8(out) | 0xFF000000u; back[x] = fc[x]; E->used |= 1u; }
     }
 }
 
@@ -430,6 +498,7 @@ static void finish_line(Engine *E, int y)
     if (dispcnt & 0x80u) mode = 0;
     u32 bright = IO16(E->io + 0x6C), bmode = bright >> 14, f = bright & 31u;
     if (f > 16) f = 16;
+    int clear_bd = g_sasr_video_layout[E->e].clear_backdrop && mode == 1;
     for (int x = 0; x < 256; x++) {
         u32 c;
         switch (mode) {
@@ -441,6 +510,7 @@ static void finish_line(Engine *E, int y)
         if (bmode == 1) c = brighten(c, f);
         else if (bmode == 2) c = darken(c, f);
         dst[x] = c18_to_rgba(c);
+        if (clear_bd && E->line_bd[x]) dst[x] &= 0x00FFFFFFu;
     }
 }
 
@@ -518,7 +588,12 @@ void sasr_video_line(int y)
         u32 dispcnt = IO32(E->io);
         int bgmode = dispcnt & 7u;
         int split = e == 0 && g_sasr_video_gpu3d && (dispcnt & 8u) && ((dispcnt >> 16) & 3u) == 1u && !(dispcnt & 0x80u);
-        if (y == 0) E->split_lines = 0;
+        if (y == 0) {
+            E->split_lines = 0;
+            E->used = 0;
+            if (g_sasr_video_layout[e].anchor_objs) group_objs(E);
+            else memset(E->obj_anchor, SASR_ANCHOR_CENTER, sizeof E->obj_anchor);
+        }
         latch_affine(E, y);
         for (int n = 0; n < 4; n++) {
             int type = k_bg_types[bgmode][n];
@@ -555,8 +630,10 @@ const u32 *sasr_video_frame(int engine) { return s_eng[engine & 1].frame; }
 int sasr_video_split(SasrSplitFrame *out)
 {
     Engine *E = &s_eng[0];
-    out->front = E->front;
+    for (int a = 0; a < SASR_ANCHORS; a++) out->front[a] = E->front[a];
+    out->fx = E->fx;
     out->back = E->back;
+    out->used = E->used;
     out->bright = E->bright_reg;
     return out->split = E->split_lines > 0;
 }

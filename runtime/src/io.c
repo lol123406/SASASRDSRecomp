@@ -65,6 +65,7 @@ static void tm_write_ctl(int n, u16 v)
 }
 
 /* ------------------------------------------------------------------ divider / square root */
+int g_sasr_div_log;     /* debug: log this many divider operations */
 static void math_div(void)
 {
     u32 mode = IO16(0x280) & 3u;
@@ -84,6 +85,10 @@ static void math_div(void)
         q = (s64)(u64)0x80000000u; r = 0;
     } else {
         q = num / den; r = num % den;
+    }
+    if (g_sasr_div_log > 0) {
+        g_sasr_div_log--;
+        SLOG_I("div m%u %016llX / %016llX = %016llX", mode, (unsigned long long)num, (unsigned long long)den, (unsigned long long)q);
     }
     IO32(0x2A0) = (u32)q; IO32(0x2A4) = (u32)((u64)q >> 32);
     IO32(0x2A8) = (u32)r; IO32(0x2AC) = (u32)((u64)r >> 32);

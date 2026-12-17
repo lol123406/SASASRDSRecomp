@@ -47,9 +47,17 @@ typedef struct {
     u32 npoly, nvtx;
     u32 swap_param;         /* SWAP_BUFFERS parameter: bit0 manual translucent sort, bit1 w-buffer */
     u32 frame_no;
+    s32 xscale;             /* 20.12 horizontal widening applied to this frame's perspective
+                               projections (4096 = none): clip x spans xscale/4096 x the 4:3 view */
     SasrGxPoly poly[SASR_GX_MAX_POLYS];
     SasrGxVertex vtx[SASR_GX_VTX_POOL];
 } SasrGxFrame;
+
+/* Widescreen: set by a renderer that shows the top screen's 3D wider than 4:3 (e.g. 16:9 -> 4096
+ * * (16/9) / (4/3)). Perspective projection loads are narrowed by this factor in x, so the game's
+ * own camera shows the wider view (and hardware BOX/POS tests see the same frustum). Only applied
+ * while engine A shows the 3D layer directly (not captured menus); 4096 = off. */
+extern s32 g_sasr_gx_wide;
 
 /* The list the renderers draw: the one most recently swapped in (at VBlank after SWAP_BUFFERS). */
 const SasrGxFrame *sasr_gx_render_frame(void);

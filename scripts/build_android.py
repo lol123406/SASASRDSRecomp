@@ -38,17 +38,17 @@ def run(cmd, **kw):
     subprocess.run([str(c) for c in cmd], check=True, **kw)
 
 
-def build_abi(abi, build_type, clean):
+def build_abi(abi, build_type, clean, defines=(), variant=''):
     ndk_name, api = ABIS[abi]
     ndk = SDK / ndk_name
-    bdir = ROOT / 'build' / f'android-{abi}'
+    bdir = ROOT / 'build' / (f'android-{abi}-{variant}' if variant else f'android-{abi}')
     if clean and bdir.exists():
         shutil.rmtree(bdir)
-    if not (bdir / 'build.ninja').exists():
+    if defines or not (bdir / 'build.ninja').exists():
         run(['cmake', '-S', ROOT, '-B', bdir, '-G', 'Ninja', f'-DCMAKE_MAKE_PROGRAM={NINJA.as_posix()}',
              f'-DCMAKE_TOOLCHAIN_FILE={(ndk / "build" / "cmake" / "android.toolchain.cmake").as_posix()}',
              f'-DANDROID_ABI={abi}', f'-DANDROID_PLATFORM=android-{api}', f'-DCMAKE_BUILD_TYPE={build_type}',
-             '-DANDROID_ARM_NEON=ON'])
+             '-DANDROID_ARM_NEON=ON'] + [f'-D{d}' for d in defines])
     run(['cmake', '--build', bdir, '--target', 'sasr'])
     lib = bdir / 'libsasr.so'
     strip = next((ndk / 'toolchains' / 'llvm' / 'prebuilt').glob('*/bin/llvm-strip.exe'))
@@ -97,11 +97,13 @@ def main():
     ap.add_argument('--install', default='')
     ap.add_argument('--debug', action='store_true')
     ap.add_argument('--clean', action='store_true')
+    ap.add_argument('--define', action='append', default=[], help='extra CMake definition, e.g. SASR_TRACE=ON (debug builds)')
+    ap.add_argument('--variant', default='', help='separate build directory suffix for --define builds')
     a = ap.parse_args()
     abis = list(ABIS) if a.abi == 'all' else a.abi.split(',')
     OUT.mkdir(parents=True, exist_ok=True)
     for abi in abis:
-        build_abi(abi, 'RelWithDebInfo' if a.debug else 'Release', a.clean)
+        build_abi(abi, 'RelWithDebInfo' if a.debug else 'Release', a.clean, a.define, a.variant)
     # Package every ABI that has a staged library (so a single-ABI rebuild keeps the other).
     staged = [abi for abi in ABIS if (OUT / 'lib' / abi / 'libsasr.so').exists()]
     apk = package(staged)

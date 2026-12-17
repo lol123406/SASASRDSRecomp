@@ -6,3 +6,9 @@
 # --- NitroSDK OS: thread contexts (runtime/src/hle/nitro_os.c)
 0x020D7020  hle_os_save_context  setjmp   # OS_SaveContext(OSContext*) -> 0, later "returns" 1
 0x020D706C  hle_os_load_context           # OS_LoadContext(OSContext*), does not return
+
+# --- Mobiclip movie decoder entries called by the intro glue: counted for the movie layout
+#     (runtime/src/hle/movie.c), then the recompiled decoder runs unchanged.
+0x020ED378  hle_mobi_entry_a   # decoder entry (bl from glue)
+0x020EDD38  hle_mobi_entry_b   # decoder entry (bl from glue)
+0x020F9880  hle_mobi_entry_c   # decoder entry (bl from glue)

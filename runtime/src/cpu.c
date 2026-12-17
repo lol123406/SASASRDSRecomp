@@ -137,6 +137,15 @@ u32 g_sasr_trace[256];
 u32 g_sasr_trace_pos;
 #endif
 
+#ifdef SASR_WATCH
+void sasr_trace_dump(int n);
+void sasr_watch_hit(u32 addr, u32 val, int size)
+{
+    SLOG_W("watch: write%d %08X = %08X", size * 8, addr, val);
+    sasr_trace_dump(12);
+}
+#endif
+
 void sasr_trace_dump(int n)
 {
 #ifdef SASR_TRACE

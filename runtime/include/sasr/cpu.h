@@ -109,14 +109,25 @@ SASR_INLINE u32 rd8(u32 a)
     if (SASR_LIKELY(p != 0)) return *p;
     return sasr_mem_slow_r8(a) & 0xFFu;
 }
+/* Debug write watch (build with -DSASR_WATCH=<word address>, best with SASR_TRACE): logs writes
+ * to that word with the recent function entries. Free otherwise. */
+#ifdef SASR_WATCH
+void sasr_watch_hit(u32 addr, u32 val, int size);
+#define SASR_WATCH_CHECK(a, v, sz) do { if (((a) & ~3u) == (u32)(SASR_WATCH)) sasr_watch_hit((a), (v), (sz)); } while (0)
+#else
+#define SASR_WATCH_CHECK(a, v, sz) ((void)0)
+#endif
+
 SASR_INLINE void wr32(u32 a, u32 v)
 {
+    SASR_WATCH_CHECK(a, v, 4);
     u8 *p = sasr_fast_ptr(a & ~3u);
     if (SASR_LIKELY(p != 0)) memcpy(p, &v, 4);
     else sasr_mem_slow_w32(a & ~3u, v);
 }
 SASR_INLINE void wr16(u32 a, u32 v)
 {
+    SASR_WATCH_CHECK(a, v, 2);
     u16 h = (u16)v;
     u8 *p = sasr_fast_ptr(a & ~1u);
     if (SASR_LIKELY(p != 0)) memcpy(p, &h, 2);
@@ -124,6 +135,7 @@ SASR_INLINE void wr16(u32 a, u32 v)
 }
 SASR_INLINE void wr8(u32 a, u32 v)
 {
+    SASR_WATCH_CHECK(a, v, 1);
     u8 *p = sasr_fast_ptr(a);
     if (SASR_LIKELY(p != 0)) *p = (u8)v;
     else sasr_mem_slow_w8(a, v & 0xFFu);

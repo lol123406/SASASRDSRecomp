@@ -7,8 +7,17 @@
  *   order). Consecutive polygons with equal state are merged into one draw call.
  * Textures: decoded once per change into a cache keyed by TEXIMAGE_PARAM/PLTT_BASE and validated
  *   with VRAM page write generations (no per-frame hashing).
- * 2D: the scanline engines produce RGBA8 frames; engine A with 3D on BG0 comes "split" into front
- *   and back layers that are composited around the hi-res 3D here.
+ * 2D: the scanline engines produce RGBA8 frames; engine A with 3D on BG0 comes "split" into
+ *   back / fx / anchored front layers that are composited around the hi-res 3D here.
+ * Layouts (single screen, any aspect; see gl_renderer.h):
+ *   race  engine A shows its 3D directly on the top screen: the 3D fills the output with the
+ *         game's projection widened to the output aspect (gx g_sasr_gx_wide), HUD OBJ groups are
+ *         anchored to the left/centre/right, and the bottom screen becomes a transparent overlay
+ *         (minimap: frame and background layers hidden).
+ *   movie the intro's Mobiclip decoder is running: the top screen alone, cropped to the output
+ *         aspect (the DS movie is letterboxed 16:9 inside 4:3); the bottom screen only shows a
+ *         logo then. Touches anywhere still reach the touch screen (skip).
+ *   dual  everything else: the DS screens side by side, bottom (touch) screen on the left.
  * Not yet: fog, edge marking, shadow polygons, wireframe, polygon-ID translucency rules, w-buffer
  *   depth precision (ordering is the same as z/w for the game's projections). */
 #include <math.h>
@@ -68,21 +77,35 @@ static const char *k_fs_3d =
 static const char *k_vs_2d =
     "attribute vec2 a_pos; attribute vec2 a_uv; varying HP vec2 v_uv;\n"
     "void main() { gl_Position = vec4(a_pos, 0.0, 1.0); v_uv = a_uv; }\n";
-/* u_cfg: x split (front/back/3D) vs plain frame, y master brightness mode (1 up, 2 down), z factor,
- * w: 1 = sample u_front with GL bottom-up rows (present texture). */
+/* Plain textured quad; u_cfg.w: 1 = keep the texture's alpha (overlays, with blending). */
 static const char *k_fs_2d =
     "varying HP vec2 v_uv;\n"
-    "uniform sampler2D u_front; uniform sampler2D u_back; uniform sampler2D u_3d; uniform vec4 u_cfg;\n"
+    "uniform sampler2D u_front; uniform vec4 u_cfg;\n"
     "void main() {\n"
     "  vec4 f = texture2D(u_front, v_uv);\n"
-    "  vec3 c = f.rgb;\n"
-    "  if (u_cfg.x > 0.5) {\n"
-    "    vec3 b = texture2D(u_back, v_uv).rgb;\n"
-    "    vec4 t = texture2D(u_3d, vec2(v_uv.x, 1.0 - v_uv.y));\n"
-    "    c = mix(mix(b, t.rgb, t.a), f.rgb, f.a);\n"
-    "  }\n"
-    "  if (u_cfg.y > 0.5 && u_cfg.y < 1.5) c = mix(c, vec3(1.0), u_cfg.z);\n"
-    "  else if (u_cfg.y > 1.5) c = mix(c, vec3(0.0), u_cfg.z);\n"
+    "  gl_FragColor = vec4(f.rgb, u_cfg.w > 0.5 ? f.a : 1.0);\n"
+    "}\n";
+/* Engine A split composite over a rectangle (v_uv 0..1, top-down). u_k: x = width of a 4:3 layer
+ * as a fraction of the rectangle, y = used u extent of the 3D texture, z = master brightness mode
+ * (1 up, 2 down), w = its factor. back, 3D and fx stretch over the rectangle; the front layers
+ * keep the 4:3 pixel aspect, anchored to the left edge, the centre and the right edge. */
+static const char *k_fs_split =
+    "varying HP vec2 v_uv;\n"
+    "uniform sampler2D u_back; uniform sampler2D u_3d; uniform sampler2D u_fx;\n"
+    "uniform sampler2D u_fl; uniform sampler2D u_fc; uniform sampler2D u_fr; uniform vec4 u_k;\n"
+    "void main() {\n"
+    "  HP vec2 uv = v_uv;\n"
+    "  vec3 c = texture2D(u_back, uv).rgb;\n"
+    "  vec4 t = texture2D(u_3d, vec2(uv.x * u_k.y, 1.0 - uv.y));\n"
+    "  c = mix(c, t.rgb, t.a);\n"
+    "  vec4 f = texture2D(u_fx, uv); c = mix(c, f.rgb, f.a);\n"
+    "  HP float ul = uv.x / u_k.x, uc = (uv.x - 0.5) / u_k.x + 0.5, ur = (uv.x - 1.0) / u_k.x + 1.0;\n"
+    "  vec4 l = texture2D(u_fl, vec2(ul, uv.y)); l.a *= step(ul, 1.0);\n"
+    "  vec4 m = texture2D(u_fc, vec2(uc, uv.y)); m.a *= step(0.0, uc) * step(uc, 1.0);\n"
+    "  vec4 r = texture2D(u_fr, vec2(ur, uv.y)); r.a *= step(0.0, ur);\n"
+    "  c = mix(c, l.rgb, l.a); c = mix(c, m.rgb, m.a); c = mix(c, r.rgb, r.a);\n"
+    "  if (u_k.z > 0.5 && u_k.z < 1.5) c = mix(c, vec3(1.0), u_k.w);\n"
+    "  else if (u_k.z > 1.5) c = mix(c, vec3(0.0), u_k.w);\n"
     "  gl_FragColor = vec4(c, 1.0);\n"
     "}\n";
 
@@ -123,14 +146,26 @@ static GLuint link(const char *vs, const char *fs, const char *const *attribs, i
 }
 
 /* ------------------------------------------------------------------ state */
-static GLuint s_prog3d, s_prog2d;
-static GLint u3_tex, u3_toon, u3_cfg, u2_front, u2_back, u2_3d, u2_cfg;
+static GLuint s_prog3d, s_prog2d, s_progsplit;
+static GLint u3_tex, u3_toon, u3_cfg, u2_front, u2_cfg, us_k;
 static GLuint s_vbo, s_quad_vbo;
 static GLuint s_fbo3d, s_tex3d, s_depth3d;
-static GLuint s_tex_toon, s_tex_frame[2], s_tex_front, s_tex_back;
+static GLuint s_tex_toon, s_tex_frame[2], s_tex_back, s_tex_fx, s_tex_front[SASR_ANCHORS], s_tex_clear;
 static GLuint s_fbo_present, s_tex_present;
 static int s_present_w, s_present_h;
-static int s_w3d, s_h3d;
+static int s_w3d, s_h3d;          /* 3D target allocation */
+static int s_w3d_used;             /* width the last 3D frame was drawn at (wider when widened) */
+static int s_layout = SASR_LAYOUT_DUAL;
+static u32 s_movie_seen;           /* g_sasr_movie_calls at the last frame */
+static int s_movie_hold;           /* frames the movie layout stays after the last decoder call */
+static float s_crop_v0, s_crop_v1 = 1.0f;   /* movie: visible rows of the top screen */
+
+/* 3D target width for a widening factor (20.12); the same rounding everywhere. */
+static int width_3d(s32 xscale) { return (int)(((s64)256 * s_cfg.scale * (xscale > 4096 ? xscale : 4096) + 4095) >> 12); }
+/* Widening factor for an output aspect: (W/H) / (4/3). */
+static s32 wide_factor(int W, int H) { return (s32)(4096.0 * ((double)W / (double)H) / (4.0 / 3.0)); }
+int g_sasr_glr_probe;
+SasrLayoutParams g_sasr_layout = { 0.42f, 0.015f, 0x3u, 1, 1, 1 };
 static u32 s_frame_counter, s_last_frame_no = ~0u;
 static const SasrGxFrame *s_last_frame;
 static int s_rect[2][4];
@@ -242,6 +277,30 @@ static void upload_toon(void)
     p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 32, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
 }
 
+/* (Re)allocate the 3D target at w x 192*scale (wider than 256*scale for widescreen frames). */
+static int alloc_3d_target(int w)
+{
+    if (!s_depth3d) p_glGenRenderbuffers(1, &s_depth3d);
+    if (!s_fbo3d) p_glGenFramebuffers(1, &s_fbo3d);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo3d);
+    if (s_tex3d) {
+        /* Detach before deleting: a texture deleted while attached to an unbound framebuffer stays
+         * attached, and drivers that reuse the name (Adreno) then leave the target broken. */
+        p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+        p_glDeleteTextures(1, &s_tex3d);
+    }
+    s_w3d = w; s_h3d = 192 * s_cfg.scale;
+    s_tex3d = new_texture(s_w3d, s_h3d, GL_LINEAR, NULL);
+    p_glBindRenderbuffer(GL_RENDERBUFFER, s_depth3d);
+    p_glRenderbufferStorage(GL_RENDERBUFFER, s_cfg.depth24 ? GL_DEPTH_COMPONENT24 : GL_DEPTH_COMPONENT16, s_w3d, s_h3d);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo3d);
+    p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_tex3d, 0);
+    p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s_depth3d);
+    if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { SLOG_E("GL: 3D framebuffer incomplete"); return 0; }
+    SLOG_I("GL: 3D target %dx%d", s_w3d, s_h3d);
+    return 1;
+}
+
 static void render_3d(const SasrGxFrame *F)
 {
     u32 disp3d = IO16(0x060);
@@ -289,8 +348,11 @@ static void render_3d(const SasrGxFrame *F)
             s_batch[nb++] = cur;
     }
 
+    int want_w = width_3d(F->xscale);
+    if (want_w > s_w3d) alloc_3d_target(want_w);
+    s_w3d_used = want_w;
     p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo3d);
-    p_glViewport(0, 0, s_w3d, s_h3d);
+    p_glViewport(0, 0, s_w3d_used, s_h3d);
     u32 cc = IO32(0x350);
     p_glClearColor((float)(cc & 31u) / 31.0f, (float)((cc >> 5) & 31u) / 31.0f, (float)((cc >> 10) & 31u) / 31.0f,
                    (float)((cc >> 16) & 31u) / 31.0f);
@@ -366,15 +428,95 @@ static void rect_ndc(const int r[4], int w, int h, float *x0, float *y0, float *
     *y0 = 1.0f - (float)(r[1] + r[3]) / (float)h * 2.0f;
 }
 
-static void layout(int W, int H)
+static void set_rect(int which, int x, int y, int w, int h)
 {
-    /* Preview layout: the top screen as large as fits on the left, the bottom screen in a column
-     * of a quarter of the width on the right. (The 16:9 single-screen layout comes later.) */
-    int bw = W / 4, avail = W - bw;
-    int tw = avail, th = tw * 3 / 4;
-    if (th > H) { th = H; tw = th * 4 / 3; }
-    s_rect[0][0] = (avail - tw) / 2; s_rect[0][1] = (H - th) / 2; s_rect[0][2] = tw; s_rect[0][3] = th;
-    s_rect[1][0] = avail; s_rect[1][1] = s_rect[0][1]; s_rect[1][2] = bw; s_rect[1][3] = bw * 3 / 4;
+    s_rect[which][0] = x; s_rect[which][1] = y; s_rect[which][2] = w; s_rect[which][3] = h;
+}
+
+/* Choose the layout for this frame and set the runtime controls for the next one (2D layer
+ * selection and 3D widening take effect from the next scanline / projection load). */
+static void choose_layout(int split, int top, int W, int H)
+{
+    const SasrLayoutParams *L = &g_sasr_layout;
+    u32 mc = g_sasr_movie_calls;
+    if (mc != s_movie_seen) { s_movie_seen = mc; s_movie_hold = 8; }
+    else if (s_movie_hold > 0) s_movie_hold--;
+    s_layout = (split && top == 0) ? SASR_LAYOUT_RACE : (s_movie_hold > 0 && L->movie_single) ? SASR_LAYOUT_MOVIE
+             : SASR_LAYOUT_DUAL;
+    int race = s_layout == SASR_LAYOUT_RACE;
+    g_sasr_video_layout[0].anchor_objs = race && L->anchor_hud;
+    g_sasr_video_layout[1].hide = race ? L->map_hide : 0u;
+    g_sasr_video_layout[1].clear_backdrop = race;
+    s32 wide = wide_factor(W, H);
+    g_sasr_gx_wide = (race && L->wide3d && wide > 4096) ? wide : 4096;
+    s_crop_v0 = 0.0f; s_crop_v1 = 1.0f;
+    if (s_layout == SASR_LAYOUT_MOVIE) {
+        /* Fill the output with the middle band of the 4:3 top screen that matches its aspect. */
+        float vis = (4.0f / 3.0f) / ((float)W / (float)H);
+        if (vis < 1.0f) { s_crop_v0 = (1.0f - vis) * 0.5f; s_crop_v1 = 1.0f - s_crop_v0; set_rect(0, 0, 0, W, H); }
+        else { int w = H * 4 / 3; set_rect(0, (W - w) / 2, 0, w, H); }
+        set_rect(1, 0, 0, W, H);
+        return;
+    }
+    if (race) {
+        int mh = (int)(L->map_h * (float)H), mw = mh * 4 / 3, m = (int)(L->map_margin * (float)H);
+        set_rect(0, 0, 0, W, H);
+        set_rect(1, m, H - mh - m, mw, mh);
+    } else {
+        int w = W / 2, h;
+        if (w * 3 > H * 4) w = H * 4 / 3;
+        h = w * 3 / 4;
+        int x0 = (W - 2 * w) / 2, y0 = (H - h) / 2;
+        set_rect(1, x0, y0, w, h);
+        set_rect(0, x0 + w, y0, w, h);
+    }
+}
+
+static void draw_split(const SasrSplitFrame *sp, const int r[4], int W, int H)
+{
+    float x0, y0, x1, y1;
+    rect_ndc(r, W, H, &x0, &y0, &x1, &y1);
+    upload_2d(s_tex_back, sp->back);
+    if (sp->used & 8u) upload_2d(s_tex_fx, sp->fx);
+    for (int a = 0; a < SASR_ANCHORS; a++) if (sp->used & (1u << a)) upload_2d(s_tex_front[a], sp->front[a]);
+    static const int unit_of[SASR_ANCHORS] = { 4, 3, 5 };    /* centre, left, right */
+    p_glUseProgram(s_progsplit);
+    for (int a = 0; a < SASR_ANCHORS; a++) {
+        p_glActiveTexture(GL_TEXTURE0 + (GLenum)unit_of[a]);
+        p_glBindTexture(GL_TEXTURE_2D, (sp->used & (1u << a)) ? s_tex_front[a] : s_tex_clear);
+    }
+    p_glActiveTexture(GL_TEXTURE2); p_glBindTexture(GL_TEXTURE_2D, (sp->used & 8u) ? s_tex_fx : s_tex_clear);
+    p_glActiveTexture(GL_TEXTURE1); p_glBindTexture(GL_TEXTURE_2D, s_tex3d);
+    p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, s_tex_back);
+    u32 bm = sp->bright >> 14, f = sp->bright & 31u;
+    float k43 = (float)r[3] * 4.0f / 3.0f / (float)r[2];
+    p_glUniform4f(us_k, k43 > 1.0f ? 1.0f : k43, (float)s_w3d_used / (float)s_w3d, (float)(bm == 1 || bm == 2 ? bm : 0),
+                  (float)(f > 16 ? 16 : f) / 16.0f);
+    draw_quad(x0, y0, x1, y1, 0.0f, 0.0f, 1.0f, 1.0f);
+    if (g_sasr_glr_probe && s_frame_counter % 600 == 0) {
+        /* Diagnostics: composite centre, 3D target centre, uniforms, GL error. */
+        u8 px[4] = { 0 }, p3[4] = { 0 };
+        p_glReadPixels(W / 2, H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo3d);
+        p_glReadPixels(s_w3d_used / 2, s_h3d / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p3);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);
+        SLOG_I("probe: out %02X%02X%02X%02X 3d %02X%02X%02X%02X k %.3f %.3f bright %04X used %X loc %d back[c] %08X err %04X",
+               px[0], px[1], px[2], px[3], p3[0], p3[1], p3[2], p3[3], k43, (float)s_w3d_used / (float)s_w3d, sp->bright,
+               sp->used, us_k, sp->back[96 * 256 + 128], p_glGetError());
+    }
+}
+
+static void draw_frame(int e, const int r[4], int W, int H, int overlay, float v0, float v1)
+{
+    float x0, y0, x1, y1;
+    rect_ndc(r, W, H, &x0, &y0, &x1, &y1);
+    upload_2d(s_tex_frame[e], sasr_video_frame(e));
+    p_glUseProgram(s_prog2d);
+    p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, s_tex_frame[e]);
+    p_glUniform4f(u2_cfg, 0.0f, 0.0f, 0.0f, overlay ? 1.0f : 0.0f);
+    if (overlay) p_glEnable(GL_BLEND);
+    draw_quad(x0, y0, x1, y1, 0.0f, v0, 1.0f, v1);
+    if (overlay) p_glDisable(GL_BLEND);
 }
 
 static void compose(int W, int H)
@@ -386,37 +528,24 @@ static void compose(int W, int H)
         p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_tex_present, 0);
         s_present_w = W; s_present_h = H;
     }
-    layout(W, H);
+    SasrSplitFrame sp;
+    int split = sasr_video_split(&sp);
+    int top = sasr_video_top_engine();
+    choose_layout(split, top, W, H);
     p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);
     p_glViewport(0, 0, W, H);
     p_glClearColor(0.08f, 0.08f, 0.1f, 1.0f);
     p_glClear(GL_COLOR_BUFFER_BIT);
-    p_glUseProgram(s_prog2d);
-    p_glUniform1i(u2_front, 0); p_glUniform1i(u2_back, 1); p_glUniform1i(u2_3d, 2);
-
-    SasrSplitFrame sp;
-    int split = sasr_video_split(&sp);
-    upload_2d(s_tex_frame[0], sasr_video_frame(0));
-    upload_2d(s_tex_frame[1], sasr_video_frame(1));
-    if (split) { upload_2d(s_tex_front, sp.front); upload_2d(s_tex_back, sp.back); }
-    int top = sasr_video_top_engine();
     for (int scr = 0; scr < 2; scr++) {
         int e = scr == 0 ? top : !top;
-        float x0, y0, x1, y1;
-        rect_ndc(s_rect[scr], W, H, &x0, &y0, &x1, &y1);
-        if (e == 0 && split) {
-            u32 bm = sp.bright >> 14, f = sp.bright & 31u;
-            p_glActiveTexture(GL_TEXTURE2); p_glBindTexture(GL_TEXTURE_2D, s_tex3d);
-            p_glActiveTexture(GL_TEXTURE1); p_glBindTexture(GL_TEXTURE_2D, s_tex_back);
-            p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, s_tex_front);
-            p_glUniform4f(u2_cfg, 1.0f, (float)(bm == 1 || bm == 2 ? bm : 0), (float)(f > 16 ? 16 : f) / 16.0f, 0.0f);
-        } else {
-            p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, s_tex_frame[e]);
-            p_glUniform4f(u2_cfg, 0.0f, 0.0f, 0.0f, 0.0f);
-        }
-        draw_quad(x0, y0, x1, y1, 0.0f, 0.0f, 1.0f, 1.0f);
+        if (s_layout == SASR_LAYOUT_MOVIE && scr == 1) continue;          /* touch only */
+        if (e == 0 && split) draw_split(&sp, s_rect[scr], W, H);
+        else if (scr == 0) draw_frame(e, s_rect[scr], W, H, 0, s_crop_v0, s_crop_v1);
+        else draw_frame(e, s_rect[scr], W, H, s_layout == SASR_LAYOUT_RACE, 0.0f, 1.0f);
     }
 }
+
+int sasr_glr_layout(void) { return s_layout; }
 
 void sasr_glr_frame(int out_w, int out_h)
 {
@@ -428,7 +557,7 @@ void sasr_glr_frame(int out_w, int out_h)
     p_glUseProgram(s_prog2d);
     p_glActiveTexture(GL_TEXTURE0);
     p_glBindTexture(GL_TEXTURE_2D, s_tex_present);
-    p_glUniform4f(u2_cfg, 0.0f, 0.0f, 0.0f, 1.0f);
+    p_glUniform4f(u2_cfg, 0.0f, 0.0f, 0.0f, 0.0f);
     draw_quad(-1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f);
     /* Then the 3D for the next frame, from the list swapped in at this VBlank. */
     const SasrGxFrame *F = sasr_gx_render_frame();
@@ -462,38 +591,39 @@ int sasr_glr_init(const SasrGlConfig *cfg)
 {
     s_cfg = *cfg;
     if (s_cfg.scale < 1) s_cfg.scale = 1;
-    SLOG_I("GL: %s / %s, 3D at %dx%d", (const char *)p_glGetString(GL_VERSION), (const char *)p_glGetString(GL_RENDERER),
-           256 * s_cfg.scale, 192 * s_cfg.scale);
+    SLOG_I("GL: %s / %s, 3D scale %d (%d lines)", (const char *)p_glGetString(GL_VERSION), (const char *)p_glGetString(GL_RENDERER),
+           s_cfg.scale, 192 * s_cfg.scale);
     static const char *const a3[] = { "a_pos", "a_col", "a_uv" };
     static const char *const a2[] = { "a_pos", "a_uv" };
     s_prog3d = link(k_vs_3d, k_fs_3d, a3, 3);
     s_prog2d = link(k_vs_2d, k_fs_2d, a2, 2);
+    s_progsplit = link(k_vs_2d, k_fs_split, a2, 2);
     u3_tex = p_glGetUniformLocation(s_prog3d, "u_tex");
     u3_toon = p_glGetUniformLocation(s_prog3d, "u_toon");
     u3_cfg = p_glGetUniformLocation(s_prog3d, "u_cfg");
     u2_front = p_glGetUniformLocation(s_prog2d, "u_front");
-    u2_back = p_glGetUniformLocation(s_prog2d, "u_back");
-    u2_3d = p_glGetUniformLocation(s_prog2d, "u_3d");
     u2_cfg = p_glGetUniformLocation(s_prog2d, "u_cfg");
+    us_k = p_glGetUniformLocation(s_progsplit, "u_k");
+    p_glUseProgram(s_prog2d);
+    p_glUniform1i(u2_front, 0);
+    p_glUseProgram(s_progsplit);
+    static const char *const samplers[6] = { "u_back", "u_3d", "u_fx", "u_fl", "u_fc", "u_fr" };
+    for (int i = 0; i < 6; i++) p_glUniform1i(p_glGetUniformLocation(s_progsplit, samplers[i]), i);
     p_glGenBuffers(1, &s_vbo);
     p_glGenBuffers(1, &s_quad_vbo);
 
-    s_w3d = 256 * s_cfg.scale; s_h3d = 192 * s_cfg.scale;
-    s_tex3d = new_texture(s_w3d, s_h3d, GL_LINEAR, NULL);
-    p_glGenRenderbuffers(1, &s_depth3d);
-    p_glBindRenderbuffer(GL_RENDERBUFFER, s_depth3d);
-    p_glRenderbufferStorage(GL_RENDERBUFFER, s_cfg.depth24 ? GL_DEPTH_COMPONENT24 : GL_DEPTH_COMPONENT16, s_w3d, s_h3d);
-    p_glGenFramebuffers(1, &s_fbo3d);
-    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo3d);
-    p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_tex3d, 0);
-    p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s_depth3d);
-    if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { SLOG_E("GL: 3D framebuffer incomplete"); return 0; }
+    /* 3D target: wide enough for 16:9 from the start (reallocated if a wider frame comes). */
+    if (!alloc_3d_target(width_3d(wide_factor(16, 9)))) return 0;
+    s_w3d_used = 256 * s_cfg.scale;
     p_glGenFramebuffers(1, &s_fbo_present);
 
     s_tex_toon = new_texture(32, 1, GL_NEAREST, NULL);
     for (int i = 0; i < 2; i++) s_tex_frame[i] = new_texture(SASR_SCREEN_W, SASR_SCREEN_H, GL_NEAREST, NULL);
-    s_tex_front = new_texture(SASR_SCREEN_W, SASR_SCREEN_H, GL_NEAREST, NULL);
+    for (int a = 0; a < SASR_ANCHORS; a++) s_tex_front[a] = new_texture(SASR_SCREEN_W, SASR_SCREEN_H, GL_NEAREST, NULL);
     s_tex_back = new_texture(SASR_SCREEN_W, SASR_SCREEN_H, GL_NEAREST, NULL);
+    s_tex_fx = new_texture(SASR_SCREEN_W, SASR_SCREEN_H, GL_NEAREST, NULL);
+    static const u32 clear_px = 0;
+    s_tex_clear = new_texture(1, 1, GL_NEAREST, &clear_px);
     p_glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     p_glBindFramebuffer(GL_FRAMEBUFFER, 0);

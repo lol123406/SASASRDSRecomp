@@ -8,6 +8,10 @@ if(ANDROID)
 endif()
 option(SASR_BUILD_HOST "Build the desktop bring-up driver" ON)
 option(SASR_TRACE "Record recent guest function entries (debug)" OFF)
+set(SASR_WATCH "" CACHE STRING "Debug write watch: guest word address (e.g. 0x021032E4), empty = off")
+if(SASR_WATCH)
+  add_compile_definitions(SASR_WATCH=${SASR_WATCH})
+endif()
 if(SASR_TRACE)
   add_compile_definitions(SASR_TRACE=1)
 endif()
@@ -25,8 +29,12 @@ endif()
 
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
   set(SASR_WARN -Wall -Wextra -Wno-unused-parameter)
-  # The generated code: labels are emitted for every branch target; strict aliasing is not an
-  # issue (all guest memory goes through memcpy-style accessors) but keep wrapping arithmetic.
+  # Guest state is type-punned throughout (IO16/IO32 views of the u8 register file, palette/OAM
+  # arrays, mixed-width accesses to the same words), so type-based alias analysis is off everywhere.
+  # Measured on arm64 (2026-12-17): with it on, clang -O3 made the game diverge from the host by
+  # frame 60 (wrong values in heap/static data, black menus); armv7 and x64 happened to be fine.
+  add_compile_options(-fno-strict-aliasing)
+  # The generated code: labels are emitted for every branch target; keep wrapping arithmetic.
   set(SASR_GEN_FLAGS -fwrapv -Wno-unused-label -Wno-unused-variable)
 endif()
 
@@ -49,6 +57,7 @@ add_library(sasr_runtime STATIC
   runtime/src/boot.c
   runtime/src/gx.c
   runtime/src/inscript.c
+  runtime/src/debugstate.c
   runtime/src/video/ds2d.c
   runtime/src/video/raster3d.c
   runtime/src/video/texture.c
@@ -56,7 +65,8 @@ add_library(sasr_runtime STATIC
   runtime/src/log.c
   runtime/src/coro.c
   runtime/src/threads.c
-  runtime/src/hle/nitro_os.c)
+  runtime/src/hle/nitro_os.c
+  runtime/src/hle/movie.c)
 target_include_directories(sasr_runtime PUBLIC runtime/include)
 target_compile_options(sasr_runtime PRIVATE ${SASR_WARN} -fwrapv)
 

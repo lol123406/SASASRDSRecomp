@@ -83,6 +83,12 @@ void sasr_dma_event(u32 timing);                /* start DMAs waiting on timing 
 
 /* Keypad, active high here: bit0 A,1 B,2 Select,3 Start,4 Right,5 Left,6 Up,7 Down,8 R,9 L,10 X,11 Y. */
 extern volatile u32 g_sasr_keys;
+extern volatile u32 g_sasr_movie_calls;
+/* Determinism checks (debugstate.c): fixed RTC (Unix time, UTC; 0 = real clock) and a state hash log. */
+extern u32 g_sasr_rtc_fixed;
+void sasr_state_hash_log(long frame);
+void sasr_state_dump(const char *path);
+extern int g_sasr_div_log;                      /* debug: log the next N divider operations (io.c) */         /* main RAM + VRAM, raw */            /* Mobiclip decoder calls so far (hle/movie.c): movie playing */
 extern volatile int g_sasr_touch_down, g_sasr_touch_x, g_sasr_touch_y;
 
 /* ------------------------------------------------------------------ ARM7 side (HLE) */

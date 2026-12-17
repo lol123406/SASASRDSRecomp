@@ -46,6 +46,19 @@ static u32 s_param[32];
 
 /* matrices */
 static int s_mtx_mode;
+s32 g_sasr_gx_wide = 4096;
+static s32 s_proj_x = 4096, s_proj_stack_x = 4096;   /* widening of the current / stacked projection */
+static s32 s_frame_x = 4096;                          /* widening seen by this frame's polygons */
+
+/* A perspective projection (w taken from z: m[15] == 0) loaded while engine A shows 3D directly
+ * gets its x column divided by the wide factor. Returns the factor applied. */
+static s32 widen_projection(Mtx m)
+{
+    u32 dispcnt = IO32(0);
+    if (g_sasr_gx_wide == 4096 || m[15] != 0 || !(dispcnt & 8u) || ((dispcnt >> 16) & 3u) != 1u) return 4096;
+    for (int r = 0; r < 4; r++) m[r * 4] = (s32)(((s64)m[r * 4] << 12) / g_sasr_gx_wide);
+    return g_sasr_gx_wide;
+}
 static Mtx s_proj, s_pos, s_vec, s_tex, s_clip;
 static Mtx s_proj_stack, s_tex_stack, s_pos_stack[32], s_vec_stack[32];
 static int s_proj_sp, s_pos_sp, s_tex_sp;
@@ -230,6 +243,7 @@ static void emit_polygon(const SasrGxVertex *in, int n)
 
     if (F->nvtx + (u32)cnt > SASR_GX_VTX_POOL) return;
     SasrGxPoly *P = &F->poly[F->npoly++];
+    if (s_proj_x != 4096) s_frame_x = s_proj_x;
     P->first = F->nvtx;
     P->count = (u8)cnt;
     memcpy(&F->vtx[F->nvtx], v, sizeof(SasrGxVertex) * (size_t)cnt);
@@ -297,6 +311,8 @@ static void close_frame(u32 param)
 {
     s_build->swap_param = param;
     s_build->frame_no = s_frame_no++;
+    s_build->xscale = s_frame_x;
+    s_frame_x = 4096;
     if (s_pending) sasr_log_once(0x5A9u, "GX: second SWAP_BUFFERS before VBlank (frame dropped)");
     else {
         s_pending = s_build;
@@ -315,7 +331,7 @@ static void exec(u32 cmd, const u32 *p)
     switch (cmd) {
     case 0x10: s_mtx_mode = p[0] & 3u; break;
     case 0x11:  /* MTX_PUSH */
-        if (s_mtx_mode == 0) { memcpy(s_proj_stack, s_proj, sizeof(Mtx)); if (s_proj_sp++ >= 1) IO32(0x600) |= 0x8000u; }
+        if (s_mtx_mode == 0) { memcpy(s_proj_stack, s_proj, sizeof(Mtx)); s_proj_stack_x = s_proj_x; if (s_proj_sp++ >= 1) IO32(0x600) |= 0x8000u; }
         else if (s_mtx_mode == 3) { memcpy(s_tex_stack, s_tex, sizeof(Mtx)); s_tex_sp = 1; }
         else {
             if (s_pos_sp >= 31) IO32(0x600) |= 0x8000u;
@@ -325,7 +341,7 @@ static void exec(u32 cmd, const u32 *p)
         }
         break;
     case 0x12: {  /* MTX_POP */
-        if (s_mtx_mode == 0) { if (s_proj_sp > 0) s_proj_sp--; memcpy(s_proj, s_proj_stack, sizeof(Mtx)); s_clip_dirty = 1; }
+        if (s_mtx_mode == 0) { if (s_proj_sp > 0) s_proj_sp--; memcpy(s_proj, s_proj_stack, sizeof(Mtx)); s_proj_x = s_proj_stack_x; s_clip_dirty = 1; }
         else if (s_mtx_mode == 3) { memcpy(s_tex, s_tex_stack, sizeof(Mtx)); }
         else {
             int n = (s32)(p[0] << 26) >> 26;
@@ -338,7 +354,7 @@ static void exec(u32 cmd, const u32 *p)
         break;
     }
     case 0x13: {  /* MTX_STORE */
-        if (s_mtx_mode == 0) memcpy(s_proj_stack, s_proj, sizeof(Mtx));
+        if (s_mtx_mode == 0) { memcpy(s_proj_stack, s_proj, sizeof(Mtx)); s_proj_stack_x = s_proj_x; }
         else if (s_mtx_mode == 3) memcpy(s_tex_stack, s_tex, sizeof(Mtx));
         else {
             u32 i = p[0] & 31u;
@@ -349,7 +365,7 @@ static void exec(u32 cmd, const u32 *p)
         break;
     }
     case 0x14: {  /* MTX_RESTORE */
-        if (s_mtx_mode == 0) { memcpy(s_proj, s_proj_stack, sizeof(Mtx)); s_clip_dirty = 1; }
+        if (s_mtx_mode == 0) { memcpy(s_proj, s_proj_stack, sizeof(Mtx)); s_proj_x = s_proj_stack_x; s_clip_dirty = 1; }
         else if (s_mtx_mode == 3) memcpy(s_tex, s_tex_stack, sizeof(Mtx));
         else {
             u32 i = p[0] & 31u;
@@ -360,11 +376,18 @@ static void exec(u32 cmd, const u32 *p)
         }
         break;
     }
-    case 0x15: { Mtx m; mtx_identity(m); apply_mtx(op_load, m, 1); break; }
-    case 0x16: { Mtx m; for (int i = 0; i < 16; i++) m[i] = (s32)p[i]; apply_mtx(op_load, m, 1); break; }
+    case 0x15: { Mtx m; mtx_identity(m); if (s_mtx_mode == 0) s_proj_x = 4096; apply_mtx(op_load, m, 1); break; }
+    case 0x16: {
+        Mtx m;
+        for (int i = 0; i < 16; i++) m[i] = (s32)p[i];
+        if (s_mtx_mode == 0) s_proj_x = widen_projection(m);
+        apply_mtx(op_load, m, 1);
+        break;
+    }
     case 0x17: {
         Mtx m;
         for (int r = 0; r < 4; r++) { for (int c = 0; c < 3; c++) m[r * 4 + c] = (s32)p[r * 3 + c]; m[r * 4 + 3] = r == 3 ? 0x1000 : 0; }
+        if (s_mtx_mode == 0) s_proj_x = 4096;
         apply_mtx(op_load, m, 1);
         break;
     }

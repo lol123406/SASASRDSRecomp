@@ -48,12 +48,32 @@ const u32 *sasr_video_frame(int engine);
 int sasr_video_top_engine(void);
 
 /* GPU 3D: set by a platform whose GPU renderer draws the 3D layer at native resolution. Engine A
- * then renders frames with 3D on BG0 in "split" form: `front` (2D above the 3D: RGBA8, alpha =
- * coverage or blend weight, also used for fades of the 3D layer) and `back` (2D seen where the 3D
- * is transparent). Final = mix(mix(back, 3D, 3D.a), front.rgb, front.a), then master brightness.
+ * then renders frames with 3D on BG0 in "split" form, all RGBA8 at 256x192:
+ *   back      2D seen where the 3D is transparent (stretchable: backdrop/BG behind the 3D);
+ *   fx        colour effects applied to the 3D layer itself (BLDY fades), stretchable;
+ *   front[a]  2D above the 3D (alpha = coverage or blend weight), one layer per anchor. Without
+ *             anchoring everything is in front[SASR_ANCHOR_CENTER].
+ * Final = mix(mix(mix(back, 3D, 3D.a), fx, fx.a), front.., front.a), then master brightness.
  * Frames that are not split (no 3D BG, VRAM display, capture) are complete in sasr_video_frame. */
 extern int g_sasr_video_gpu3d;
-typedef struct { const u32 *front, *back; int split; u32 bright; } SasrSplitFrame;
+
+/* Native layout support. Layouts that move parts of a DS screen elsewhere (widescreen HUD, the
+ * minimap as an overlay) set these per engine; they take effect from the next scanline. */
+enum { SASR_ANCHOR_CENTER, SASR_ANCHOR_LEFT, SASR_ANCHOR_RIGHT, SASR_ANCHORS };
+typedef struct {
+    u32 hide;               /* layers left out of composition: bit n = BGn, bit 4 = OBJ */
+    int clear_backdrop;     /* sasr_video_frame pixels that show the backdrop get alpha 0 */
+    int anchor_objs;        /* engine A split frames: OBJ groups go to the left/centre/right front
+                               layer by their position (groups = OBJs touching each other) */
+} SasrEngineLayout;
+extern SasrEngineLayout g_sasr_video_layout[2];
+
+typedef struct {
+    const u32 *back, *fx, *front[SASR_ANCHORS];
+    u32 used;               /* layers with any visible pixel: bit a = front[a], bit 3 = fx */
+    int split;
+    u32 bright;
+} SasrSplitFrame;
 int sasr_video_split(SasrSplitFrame *out);      /* engine A; returns out->split */
 
 /* 3D layer source for engine A's BG0 when DISPCNT bit 3 is set. Returns 256 C18 pixels with

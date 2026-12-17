@@ -59,8 +59,8 @@ static u32 bcd(u32 v) { return ((v / 10u) << 4) | (v % 10u); }
 
 static void rtc_fill(int date, int time_)
 {
-    time_t now = time(NULL);
-    struct tm *t = localtime(&now);
+    time_t now = g_sasr_rtc_fixed ? (time_t)g_sasr_rtc_fixed : time(NULL);
+    struct tm *t = g_sasr_rtc_fixed ? gmtime(&now) : localtime(&now);
     if (date)
         wr32(0x027FFDE8u, bcd((u32)(t->tm_year % 100)) | (bcd((u32)t->tm_mon + 1u) << 8) |
                           (bcd((u32)t->tm_mday) << 16) | ((u32)t->tm_wday << 24));
