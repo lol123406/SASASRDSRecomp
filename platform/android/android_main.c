@@ -321,13 +321,10 @@ static int32_t on_input(struct android_app *app, AInputEvent *ev)
     if ((src & AINPUT_SOURCE_TOUCHSCREEN) == AINPUT_SOURCE_TOUCHSCREEN) {
         int32_t act = AMotionEvent_getAction(ev) & AMOTION_EVENT_ACTION_MASK;
         if (act == AMOTION_EVENT_ACTION_UP || act == AMOTION_EVENT_ACTION_CANCEL) { g_sasr_touch_down = 0; return 1; }
-        int x, y, w, h;
-        sasr_glr_screen_rect(1, &x, &y, &w, &h);
-        float px = AMotionEvent_getX(ev, 0), py = AMotionEvent_getY(ev, 0);
-        int tx = (int)((px - (float)x) * 256.0f / (float)(w > 0 ? w : 1));
-        int ty = (int)((py - (float)y) * 192.0f / (float)(h > 0 ? h : 1));
-        if (tx >= 0 && ty >= 0 && tx < 256 && ty < 192) { g_sasr_touch_x = tx; g_sasr_touch_y = ty; g_sasr_touch_down = 1; }
-        else g_sasr_touch_down = 0;
+        int tx, ty;
+        if (sasr_glr_touch(AMotionEvent_getX(ev, 0), AMotionEvent_getY(ev, 0), &tx, &ty)) {
+            g_sasr_touch_x = tx; g_sasr_touch_y = ty; g_sasr_touch_down = 1;
+        } else g_sasr_touch_down = 0;
         return 1;
     }
     return 0;

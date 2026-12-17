@@ -23,14 +23,19 @@ void sasr_glr_present(int out_w, int out_h);
 /* Read the last composited frame (bottom-up rows flipped to top-down), RGBA8. */
 void sasr_glr_read(u32 *rgba, int w, int h);
 /* Screen rectangles of the last layout, in window pixels, top-left origin: [0] top, [1] bottom
- * (touch input maps through [1]). */
+ * (w = 0: the screen has no area of its own in this layout). */
 void sasr_glr_screen_rect(int which, int *x, int *y, int *w, int *h);
+/* Window point (top-left origin) -> touch-screen coordinates for the last layout (through moved
+ * and anchored UI elements). Returns 0 when the point is not on the touch screen. */
+int sasr_glr_touch(float px, float py, int *tx, int *ty);
 
 /* Single-screen layouts. RACE: engine A shows 3D directly on the top screen (races); the 3D fills
  * the output, widened to its aspect, with the HUD anchored to the edges and the bottom screen as a
- * transparent overlay. MOVIE: the intro movie alone, cropped to the output aspect. DUAL: anything
- * else; both DS screens side by side, bottom screen left. */
-enum { SASR_LAYOUT_DUAL, SASR_LAYOUT_RACE, SASR_LAYOUT_MOVIE };
+ * transparent overlay. MOVIE: the intro movie alone, cropped to the output aspect. UI: title and
+ * menus (both screens are captured 3D): each screen's polygon list re-drawn into the output with
+ * per-element rules (ui_layout.h). DUAL: anything else; both DS screens side by side, bottom
+ * screen left. */
+enum { SASR_LAYOUT_DUAL, SASR_LAYOUT_RACE, SASR_LAYOUT_MOVIE, SASR_LAYOUT_UI };
 typedef struct {
     float map_h;        /* race: bottom-screen overlay height, fraction of the output height */
     float map_margin;   /* race: overlay distance from the left/bottom edges, fraction of height */
@@ -41,8 +46,8 @@ typedef struct {
     int movie_single;   /* show the intro movie alone (its other screen is a static logo) */
 } SasrLayoutParams;
 extern SasrLayoutParams g_sasr_layout;      /* defaults set here; platforms and mods may change */
-int sasr_glr_layout(void);
+int sasr_glr_layout(void);                  /* layout of the last composited frame */
 extern int g_sasr_glr_exp;                  /* debug experiments (see gl_renderer.c) */
-extern int g_sasr_glr_probe;                /* debug: log composite/3D pixel probes every 600 frames */                  /* layout of the last composited frame */
+extern int g_sasr_glr_probe;                /* debug: log composite/3D pixel probes every 600 frames */
 
 #endif

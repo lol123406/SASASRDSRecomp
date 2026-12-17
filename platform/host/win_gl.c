@@ -41,12 +41,9 @@ static u32 key_bit(WPARAM vk)
 static void mouse_touch(LPARAM lp, int down)
 {
     int mx = (short)LOWORD(lp), my = (short)HIWORD(lp);
-    int x, y, w, h;
-    sasr_glr_screen_rect(1, &x, &y, &w, &h);   /* the physical bottom screen */
+    int tx, ty;
     s_touch = 0;
-    if (!down || w <= 0 || h <= 0) return;
-    int tx = (mx - x) * 256 / w, ty = (my - y) * 192 / h;
-    if (tx < 0 || ty < 0 || tx >= 256 || ty >= 192) return;
+    if (!down || !sasr_glr_touch((float)mx, (float)my, &tx, &ty)) return;
     s_touch = 1; s_tx = tx; s_ty = ty;
 }
 

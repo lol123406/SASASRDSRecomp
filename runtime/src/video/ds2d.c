@@ -515,8 +515,8 @@ static void compose_line(Engine *E, int y, int vl)
             if (ctop & V3D) {
                 /* GPU layer on top: the GPU draws it; fades of that layer go to the fx layer as a mix. */
                 back[x] = c18_to_rgb8(csec) | 0xFF000000u;
-                if (fx && effect == 2) fxl[x] = 0x00FFFFFFu | (bldy * 255u / 16u) << 24;
-                else if (fx && effect == 3) fxl[x] = (bldy * 255u / 16u) << 24;
+                if (fx && effect == 2 && bldy) fxl[x] = 0x00FFFFFFu | (bldy * 255u / 16u) << 24;
+                else if (fx && effect == 3 && bldy) fxl[x] = (bldy * 255u / 16u) << 24;
                 else fxl[x] = 0;
                 if (fxl[x]) E->used |= 8u;
                 E->line_c18[x] = csec & C18_MASK;

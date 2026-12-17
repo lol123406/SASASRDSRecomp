@@ -92,13 +92,22 @@ static void dump_frame(long n)
         extern u32 g_sasr_r3d_probe_info[8];
         SLOG_I("  probe pixel: poly %d vtx %06X out %06X a %u st %d,%d", g_sasr_r3d_probe_poly, g_sasr_r3d_probe_info[0],
                g_sasr_r3d_probe_info[1], g_sasr_r3d_probe_info[2], (s32)g_sasr_r3d_probe_info[3], (s32)g_sasr_r3d_probe_info[4]);
+        SLOG_I("  POWCNT %04X (engine A on %s)", IO16(0x304), (IO16(0x304) >> 15) & 1 ? "top" : "bottom");
         for (u32 k = 0; k < F->npoly && k < (u32)s_dump_polys; k++) {
-            u32 i = k == 0 && g_sasr_r3d_probe_poly >= 0 ? (u32)g_sasr_r3d_probe_poly : k;
+            u32 i = s_dump_polys < 50 && k == 0 && g_sasr_r3d_probe_poly >= 0 ? (u32)g_sasr_r3d_probe_poly : k;
             const SasrGxPoly *P = &F->poly[i];
             const SasrGxVertex *v = &F->vtx[P->first];
-            SLOG_I("  poly %u: n %u attr %08X tex %08X pltt %04X vp %u,%u,%u,%u v0 (%d %d %d %d) st (%d %d) rgb %u %u %u",
-                   i, P->count, P->attr, P->tex, P->pltt, P->vp[0], P->vp[1], P->vp[2], P->vp[3], v->x, v->y, v->z, v->w,
-                   v->s, v->t, v->r, v->g, v->b);
+            float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+            for (u32 j = 0; j < P->count; j++) {
+                const SasrGxVertex *q = &v[j];
+                float sx = ((float)q->x / (float)q->w + 1.0f) * 0.5f * (float)(P->vp[2] - P->vp[0] + 1) + P->vp[0];
+                float sy = 192.0f - (((float)q->y / (float)q->w + 1.0f) * 0.5f * (float)(P->vp[3] - P->vp[1] + 1) + P->vp[1]);
+                if (sx < bx0) bx0 = sx; if (sx > bx1) bx1 = sx; if (sy < by0) by0 = sy; if (sy > by1) by1 = sy;
+            }
+            SLOG_I("  poly %u: n %u box %.1f,%.1f-%.1f,%.1f fmt %u tex %05X %ux%u pltt %04X a %u id %u attr %08X w %d rgb %u %u %u",
+                   i, P->count, bx0, by0, bx1, by1, (P->tex >> 26) & 7u, (P->tex & 0xFFFFu) << 3, 8u << ((P->tex >> 20) & 7u),
+                   8u << ((P->tex >> 23) & 7u), P->pltt, (P->attr >> 16) & 31u, (P->attr >> 24) & 63u, P->attr, v->w,
+                   v->r, v->g, v->b);
         }
     }
     char path[512];
@@ -225,6 +234,7 @@ int main(int argc, char **argv)
             s_regs_hi = *e ? strtol(e + 1, NULL, 10) : s_regs_lo;
         }
         else if (!strcmp(argv[i], "-dump3d")) s_dump3d = 1;
+        else if (!strcmp(argv[i], "-cardlog")) { extern int g_sasr_card_log; g_sasr_card_log = 1; }
         else if (!strcmp(argv[i], "-dumppolys") && i + 1 < argc) { s_dump3d = 1; s_dump_polys = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "-window")) s_gl = 1;
         else if (!strcmp(argv[i], "-glhidden")) { s_gl = 1; s_gl_visible = 0; s_throttle = 0; }

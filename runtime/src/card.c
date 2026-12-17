@@ -1,9 +1,12 @@
 /* Gamecard bus as the ARM9 sees it: KEY2-mode commands answered straight from the ROM image. */
 #include "sasr/runtime.h"
+#include "sasr/romfs.h"
 
 const u8 *g_rom;
 size_t g_rom_size;
 static u32 s_pos, s_left, s_mode;   /* mode: 0 data, 1 chip id, 2 0xFF fill */
+int g_sasr_card_log;                /* debug: log the start of each sequential ROM read run */
+static u32 s_log_next;
 
 void sasr_card_reset(void) { s_pos = s_left = s_mode = 0; }
 
@@ -58,6 +61,11 @@ void sasr_card_write_romctrl(u32 v)
         s_mode = 0;
         s_pos = ((u32)cmd[1] << 24) | ((u32)cmd[2] << 16) | ((u32)cmd[3] << 8) | cmd[4];
         if (s_pos < 0x8000u) s_pos = 0x8000u + (s_pos & 0x1FFu);   /* secure area is not readable in KEY2 mode */
+        if (s_pos != s_log_next) {
+            if (g_sasr_card_log) SLOG_I("card: read run at %08X (%s)", s_pos, sasr_romfs_path_at(s_pos) ? sasr_romfs_path_at(s_pos) : "-");
+            sasr_romfs_note_read(s_pos);
+        }
+        s_log_next = s_pos + len;
         break;
     case 0xB8: s_mode = 1; break;
     default:

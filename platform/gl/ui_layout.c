@@ -1,0 +1,383 @@
+/* Per-element 16:9 layout rules for the 3D-drawn UI screens. See ui_layout.h. */
+#include "ui_layout.h"
+#include "sasr/romfs.h"
+#include "sasr/runtime.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Default rules, from the user's templates (docs/crudetemplate2.png, docs/UI_16x9.md). */
+static const char *k_default_rules =
+    "# Scenes: each UI screen loads its description (Assets/<Screen>.dat) when it opens; a race\n"
+    "# loads its track (races use the race layout).\n"
+    "scene - */Assets/Common_text*\n"
+    "scene - */Assets/GlobalBG*\n"
+    "scene none */Assets/bootseq*\n"
+    "scene none /Tracks/*\n"
+    "scene none */Assets/TutorialHud*\n"
+    "scene title */Assets/title.dat\n"
+    "scene menu */Assets/*.dat\n"
+    "\n"
+    "# Title: the logo screen alone; its sky widened to the output; the bottom screen's\n"
+    "# 'PRESS THE A BUTTON' line moved under the logo; the car art dropped.\n"
+    "layout title single\n"
+    "rule title any cover notex : fill\n"
+    "rule title top w>=4096 : stretch\n"
+    "rule title bottom in 0 140 256 172 w<4096 : move top 0 16\n"
+    "rule title bottom : hide\n"
+    "\n"
+    "# Menus: both screens side by side on one shared background; the bottom strip's button\n"
+    "# prompts to the output corners, larger; the strip's full-width bar dropped. Full-screen\n"
+    "# quads in front of the background (modal dims, fades) cover the whole output.\n"
+    "layout menu pair\n"
+    "background menu gradient 0:010745 0.31:010745 0.5:013E77 0.68:0092C1 1:00D7FF\n"
+    "set menu pair_top 0.04\n"
+    "set menu pair_width 0.96\n"
+    "set menu margin 0.02\n"
+    "rule menu any w>=4096 : hide\n"
+    "rule menu any cover notex : fill\n"
+    "rule menu bottom in 0 150 256 192 wider 128 : hide\n"
+    "rule menu bottom in 0 150 256 192 : corner 1.35\n";
+
+enum { A_KEEP, A_HIDE, A_STRETCH, A_FILL, A_CORNER, A_MOVE };
+#define MAX_SCENES 16
+#define MAX_PATTERNS 64
+#define MAX_RULES 128
+#define MAX_STOPS 8
+#define MAX_TOUCH 16
+
+typedef struct {
+    char name[24];
+    int layout;
+    int nstops;
+    float stop_pos[MAX_STOPS];
+    u32 stop_rgb[MAX_STOPS];
+    float pair_top, pair_width, margin;
+} Scene;
+typedef struct { int scene; char pat[96]; } Pattern;     /* scene -1 = no change */
+typedef struct {
+    int scene, screen;                      /* screen 0 top, 1 bottom, 2 any */
+    int has_in; float x0, y0, x1, y1;
+    int cover;                              /* bounding box covers the whole screen */
+    int tex;                                /* 1 textured only, -1 untextured only */
+    s32 wlo, whi;                           /* w in [wlo, whi) */
+    float wider, narrower;
+    int action; float a0, a1, a2;
+} Rule;
+typedef struct {
+    Scene scene[MAX_SCENES]; int nscene;
+    Pattern pat[MAX_PATTERNS]; int npat;
+    Rule rule[MAX_RULES]; int nrule;
+} RuleSet;
+
+static RuleSet s_rs;
+static volatile int s_scene = -1;           /* set from the game thread (ROM reads) */
+static int s_W, s_H;
+static UiXform s_base[2];                   /* each screen's own transform this frame */
+static int s_rect[2][4];
+static struct { float x0, y0, x1, y1; UiXform xf; } s_touch[MAX_TOUCH];
+static int s_ntouch;
+
+/* ------------------------------------------------------------------ parsing */
+static int find_scene(RuleSet *rs, const char *name, int create)
+{
+    for (int i = 0; i < rs->nscene; i++) if (!strcmp(rs->scene[i].name, name)) return i;
+    if (!create || rs->nscene >= MAX_SCENES) return -1;
+    Scene *s = &rs->scene[rs->nscene];
+    memset(s, 0, sizeof *s);
+    snprintf(s->name, sizeof s->name, "%s", name);
+    s->layout = UI_LAYOUT_NONE;
+    s->pair_top = 0.04f; s->pair_width = 0.96f; s->margin = 0.02f;
+    return rs->nscene++;
+}
+
+static int parse(RuleSet *rs, const char *text)
+{
+    memset(rs, 0, sizeof *rs);
+    char line[512];
+    int lineno = 0;
+    while (*text) {
+        size_t n = strcspn(text, "\n");
+        if (n >= sizeof line) n = sizeof line - 1;
+        memcpy(line, text, n); line[n] = 0;
+        text += n; if (*text) text++;
+        lineno++;
+        char *hash = strchr(line, '#'); if (hash) *hash = 0;
+        char *tok[40]; int nt = 0;
+        for (char *t = strtok(line, " \t\r"); t && nt < 40; t = strtok(NULL, " \t\r")) tok[nt++] = t;
+        if (!nt) continue;
+        int bad = 0;
+        if (!strcmp(tok[0], "scene") && nt == 3) {
+            if (rs->npat >= MAX_PATTERNS) { bad = 1; goto done; }
+            Pattern *p = &rs->pat[rs->npat++];
+            p->scene = strcmp(tok[1], "-") ? find_scene(rs, tok[1], 1) : -1;
+            snprintf(p->pat, sizeof p->pat, "%s", tok[2]);
+        } else if (!strcmp(tok[0], "layout") && nt == 3) {
+            int s = find_scene(rs, tok[1], 1);
+            if (s < 0) { bad = 1; goto done; }
+            rs->scene[s].layout = !strcmp(tok[2], "pair") ? UI_LAYOUT_PAIR : !strcmp(tok[2], "single") ? UI_LAYOUT_SINGLE : UI_LAYOUT_NONE;
+        } else if (!strcmp(tok[0], "background") && nt >= 3) {
+            int s = find_scene(rs, tok[1], 1);
+            if (s < 0) { bad = 1; goto done; }
+            Scene *S = &rs->scene[s];
+            S->nstops = 0;
+            if (!strcmp(tok[2], "gradient"))
+                for (int i = 3; i < nt && S->nstops < MAX_STOPS; i++) {
+                    float pos; unsigned rgb;
+                    if (sscanf(tok[i], "%f:%x", &pos, &rgb) != 2) { bad = 1; break; }
+                    S->stop_pos[S->nstops] = pos; S->stop_rgb[S->nstops] = rgb; S->nstops++;
+                }
+        } else if (!strcmp(tok[0], "set") && nt == 4) {
+            int s = find_scene(rs, tok[1], 1);
+            if (s < 0) { bad = 1; goto done; }
+            float v = (float)atof(tok[3]);
+            if (!strcmp(tok[2], "pair_top")) rs->scene[s].pair_top = v;
+            else if (!strcmp(tok[2], "pair_width")) rs->scene[s].pair_width = v;
+            else if (!strcmp(tok[2], "margin")) rs->scene[s].margin = v;
+            else bad = 1;
+        } else if (!strcmp(tok[0], "rule") && nt >= 5) {
+            if (rs->nrule >= MAX_RULES) { bad = 1; goto done; }
+            Rule *r = &rs->rule[rs->nrule];
+            memset(r, 0, sizeof *r);
+            r->scene = find_scene(rs, tok[1], 1);
+            r->screen = !strcmp(tok[2], "top") ? 0 : !strcmp(tok[2], "bottom") ? 1 : !strcmp(tok[2], "any") ? 2 : -1;
+            r->wlo = -0x7FFFFFFF; r->whi = 0x7FFFFFFF; r->narrower = 1e9f;
+            if (r->scene < 0 || r->screen < 0) { bad = 1; goto done; }
+            int i = 3;
+            for (; i < nt && strcmp(tok[i], ":"); i++) {
+                if (!strcmp(tok[i], "in") && i + 4 < nt) {
+                    r->has_in = 1;
+                    r->x0 = (float)atof(tok[i + 1]); r->y0 = (float)atof(tok[i + 2]);
+                    r->x1 = (float)atof(tok[i + 3]); r->y1 = (float)atof(tok[i + 4]);
+                    i += 4;
+                } else if (!strncmp(tok[i], "w>=", 3)) r->wlo = atoi(tok[i] + 3);
+                else if (!strncmp(tok[i], "w<", 2)) r->whi = atoi(tok[i] + 2);
+                else if (!strcmp(tok[i], "cover")) r->cover = 1;
+                else if (!strcmp(tok[i], "tex")) r->tex = 1;
+                else if (!strcmp(tok[i], "notex")) r->tex = -1;
+                else if (!strcmp(tok[i], "wider") && i + 1 < nt) r->wider = (float)atof(tok[++i]);
+                else if (!strcmp(tok[i], "narrower") && i + 1 < nt) r->narrower = (float)atof(tok[++i]);
+                else { bad = 1; goto done; }
+            }
+            if (i + 1 >= nt) { bad = 1; goto done; }
+            const char *a = tok[i + 1];
+            if (!strcmp(a, "keep")) r->action = A_KEEP;
+            else if (!strcmp(a, "hide")) r->action = A_HIDE;
+            else if (!strcmp(a, "stretch")) r->action = A_STRETCH;
+            else if (!strcmp(a, "fill")) r->action = A_FILL;
+            else if (!strcmp(a, "corner") && i + 2 < nt) { r->action = A_CORNER; r->a0 = (float)atof(tok[i + 2]); }
+            else if (!strcmp(a, "move") && i + 4 < nt) {
+                r->action = A_MOVE;
+                r->a0 = !strcmp(tok[i + 2], "bottom") ? 1.0f : 0.0f;
+                r->a1 = (float)atof(tok[i + 3]); r->a2 = (float)atof(tok[i + 4]);
+            } else { bad = 1; goto done; }
+            rs->nrule++;
+        } else bad = 1;
+    done:
+        if (bad) { SLOG_W("ui_layout: rules line %d not understood", lineno); return 0; }
+    }
+    return 1;
+}
+
+/* ------------------------------------------------------------------ scene tracking */
+static void on_read(const char *path)
+{
+    for (int i = 0; i < s_rs.npat; i++) {
+        if (!sasr_romfs_match(s_rs.pat[i].pat, path)) continue;
+        if (s_rs.pat[i].scene >= 0 && s_rs.pat[i].scene != s_scene) {
+            s_scene = s_rs.pat[i].scene;
+            SLOG_I("ui_layout: scene '%s' (%s)", s_rs.scene[s_scene].name, path);
+        }
+        return;
+    }
+}
+
+void ui_layout_init(void)
+{
+    if (!parse(&s_rs, k_default_rules)) SLOG_E("ui_layout: default rules do not parse");
+    g_sasr_romfs_on_read = on_read;
+}
+
+int ui_layout_load(const char *text)
+{
+    static RuleSet tmp;
+    if (!parse(&tmp, text)) return 0;
+    char cur[24] = "";
+    if (s_scene >= 0) snprintf(cur, sizeof cur, "%s", s_rs.scene[s_scene].name);
+    s_rs = tmp;
+    s_scene = cur[0] ? find_scene(&s_rs, cur, 0) : -1;
+    return 1;
+}
+
+static const Scene *cur_scene(void) { int s = s_scene; return s >= 0 && s < s_rs.nscene ? &s_rs.scene[s] : NULL; }
+int ui_layout_kind(void) { const Scene *S = cur_scene(); return S ? S->layout : UI_LAYOUT_NONE; }
+const char *ui_layout_scene(void) { const Scene *S = cur_scene(); return S ? S->name : ""; }
+
+int ui_layout_background(const float **pos, const u32 **rgb)
+{
+    const Scene *S = cur_scene();
+    if (!S) return 0;
+    *pos = S->stop_pos; *rgb = S->stop_rgb;
+    return S->nstops;
+}
+
+/* ------------------------------------------------------------------ geometry */
+static void set_screen(int scr, float s, float x, float y)
+{
+    s_base[scr].sx = s_base[scr].sy = s;
+    s_base[scr].ox = x; s_base[scr].oy = y;
+    s_rect[scr][0] = (int)(x + 0.5f); s_rect[scr][1] = (int)(y + 0.5f);
+    s_rect[scr][2] = (int)(256.0f * s + 0.5f); s_rect[scr][3] = (int)(192.0f * s + 0.5f);
+}
+
+void ui_layout_begin(int W, int H)
+{
+    s_W = W; s_H = H; s_ntouch = 0;
+    memset(s_rect, 0, sizeof s_rect);
+    const Scene *S = cur_scene();
+    float fw = (float)W, fh = (float)H;
+    if (S && S->layout == UI_LAYOUT_SINGLE) {
+        float s = fh / 192.0f;
+        if (256.0f * s > fw) s = fw / 256.0f;
+        set_screen(0, s, (fw - 256.0f * s) * 0.5f, (fh - 192.0f * s) * 0.5f);
+        s_base[1] = s_base[0];
+        s_rect[1][2] = s_rect[1][3] = 0;            /* no area of its own */
+    } else {
+        float pw = S ? S->pair_width : 0.96f, pt = S ? S->pair_top : 0.04f;
+        float s = pw * fw * 0.5f / 256.0f;
+        if (192.0f * s > fh * 0.72f) s = fh * 0.72f / 192.0f;
+        float y = pt * fh;
+        set_screen(1, s, fw * 0.25f - 128.0f * s, y);
+        set_screen(0, s, fw * 0.75f - 128.0f * s, y);
+    }
+}
+
+void ui_layout_screen_rect(int screen, int r[4]) { memcpy(r, s_rect[screen & 1], sizeof s_rect[0]); }
+
+static const Rule *match(int scr, const UiPoly *p)
+{
+    for (int i = 0; i < s_rs.nrule; i++) {
+        const Rule *r = &s_rs.rule[i];
+        if (r->scene != s_scene || (r->screen != 2 && r->screen != scr)) continue;
+        if (p->w < r->wlo || p->w >= r->whi) continue;
+        float wd = p->x1 - p->x0;
+        if (wd <= r->wider || wd >= r->narrower) continue;
+        if ((r->tex > 0 && !p->tex) || (r->tex < 0 && p->tex)) continue;
+        if (r->cover && (p->x0 > 1.0f || p->y0 > 1.0f || p->x1 < 255.0f || p->y1 < 191.0f)) continue;
+        if (r->has_in && (p->x0 < r->x0 - 1.0f || p->y0 < r->y0 - 1.0f || p->x1 > r->x1 + 1.0f || p->y1 > r->y1 + 1.0f)) continue;
+        return r;
+    }
+    return NULL;
+}
+
+static void add_touch(float x0, float y0, float x1, float y1, const UiXform *xf)
+{
+    for (int i = 0; i < s_ntouch; i++)
+        if (!memcmp(&s_touch[i].xf, xf, sizeof *xf)) {
+            if (x0 < s_touch[i].x0) s_touch[i].x0 = x0;
+            if (y0 < s_touch[i].y0) s_touch[i].y0 = y0;
+            if (x1 > s_touch[i].x1) s_touch[i].x1 = x1;
+            if (y1 > s_touch[i].y1) s_touch[i].y1 = y1;
+            return;
+        }
+    if (s_ntouch >= MAX_TOUCH) return;
+    s_touch[s_ntouch].x0 = x0; s_touch[s_ntouch].y0 = y0; s_touch[s_ntouch].x1 = x1; s_touch[s_ntouch].y1 = y1;
+    s_touch[s_ntouch].xf = *xf;
+    s_ntouch++;
+}
+
+void ui_layout_screen(int scr, const UiPoly *p, int n, UiXform *xf, u8 *vis)
+{
+    scr &= 1;
+    const Scene *S = cur_scene();
+    float fw = (float)s_W, fh = (float)s_H, m = (S ? S->margin : 0.02f) * fh;
+    const UiXform *B = &s_base[scr];
+    /* Corner groups: polygons that touch (gap <= 6 px) share a group (union-find on indices). */
+    static int parent[SASR_UI_MAX_POLYS];
+    static float gx0[SASR_UI_MAX_POLYS], gx1[SASR_UI_MAX_POLYS];
+    static const Rule *rule_of[SASR_UI_MAX_POLYS];
+    if (n > SASR_UI_MAX_POLYS) n = SASR_UI_MAX_POLYS;
+    for (int i = 0; i < n; i++) { rule_of[i] = match(scr, &p[i]); parent[i] = i; }
+    for (int i = 0; i < n; i++) {
+        if (!rule_of[i] || rule_of[i]->action != A_CORNER) continue;
+        for (int j = 0; j < i; j++) {
+            if (rule_of[j] != rule_of[i]) continue;
+            if (p[i].x0 > p[j].x1 + 6.0f || p[j].x0 > p[i].x1 + 6.0f || p[i].y0 > p[j].y1 + 6.0f || p[j].y0 > p[i].y1 + 6.0f) continue;
+            int a = i, b = j;
+            while (parent[a] != a) a = parent[a];
+            while (parent[b] != b) b = parent[b];
+            if (a != b) parent[a] = b;
+        }
+    }
+    for (int i = 0; i < n; i++) { gx0[i] = 1e9f; gx1[i] = -1e9f; }
+    for (int i = 0; i < n; i++) {
+        if (!rule_of[i] || rule_of[i]->action != A_CORNER) continue;
+        int r = i;
+        while (parent[r] != r) r = parent[r];
+        parent[i] = r;
+        if (p[i].x0 < gx0[r]) gx0[r] = p[i].x0;
+        if (p[i].x1 > gx1[r]) gx1[r] = p[i].x1;
+    }
+    for (int i = 0; i < n; i++) {
+        const Rule *r = rule_of[i];
+        int action = r ? r->action : A_KEEP;
+        vis[i] = 1;
+        switch (action) {
+        case A_HIDE: vis[i] = 0; break;
+        case A_STRETCH:
+            xf[i] = *B;
+            xf[i].sx = fw / 256.0f; xf[i].ox = 0.0f;
+            break;
+        case A_FILL:
+            xf[i].sx = fw / 256.0f; xf[i].ox = 0.0f;
+            xf[i].sy = fh / 192.0f; xf[i].oy = 0.0f;
+            break;
+        case A_MOVE:
+            xf[i] = s_base[r->a0 > 0.5f ? 1 : 0];
+            xf[i].ox += r->a1 * xf[i].sx; xf[i].oy += r->a2 * xf[i].sy;
+            break;
+        case A_CORNER: {
+            float cs = r->a0 * B->sx, c = (gx0[parent[i]] + gx1[parent[i]]) * 0.5f;
+            xf[i].sx = xf[i].sy = cs;
+            xf[i].oy = fh - m - 192.0f * cs;
+            if (c < 256.0f / 3.0f) xf[i].ox = m;
+            else if (c > 512.0f / 3.0f) xf[i].ox = fw - m - 256.0f * cs;
+            else xf[i].ox = fw * 0.5f - 128.0f * cs;
+            break;
+        }
+        default:
+            xf[i] = *B;
+            if (s_rect[scr][2] == 0) vis[i] = 0;        /* the screen has no area of its own */
+            break;
+        }
+        if (scr == 1 && vis[i] && action != A_KEEP) add_touch(p[i].x0, p[i].y0, p[i].x1, p[i].y1, &xf[i]);
+    }
+}
+
+int ui_layout_touch(float px, float py, int *tx, int *ty)
+{
+    for (int i = 0; i < s_ntouch; i++) {
+        const UiXform *X = &s_touch[i].xf;
+        float x = (px - X->ox) / X->sx, y = (py - X->oy) / X->sy;
+        if (x >= s_touch[i].x0 - 2.0f && x <= s_touch[i].x1 + 2.0f && y >= s_touch[i].y0 - 2.0f && y <= s_touch[i].y1 + 2.0f) {
+            *tx = (int)x; *ty = (int)y;
+            goto clamp;
+        }
+    }
+    if (s_rect[1][2] > 0) {
+        *tx = (int)((px - (float)s_rect[1][0]) * 256.0f / (float)s_rect[1][2]);
+        *ty = (int)((py - (float)s_rect[1][1]) * 192.0f / (float)s_rect[1][3]);
+        if (*tx < 0 || *ty < 0 || *tx >= 256 || *ty >= 192) return 0;
+        return 1;
+    }
+    /* No bottom-screen area (single layout): the whole output stands for the touch screen. */
+    *tx = (int)(px * 256.0f / (float)(s_W > 0 ? s_W : 1));
+    *ty = (int)(py * 192.0f / (float)(s_H > 0 ? s_H : 1));
+clamp:
+    if (*tx < 0) *tx = 0;
+    if (*tx > 255) *tx = 255;
+    if (*ty < 0) *ty = 0;
+    if (*ty > 191) *ty = 191;
+    return 1;
+}

@@ -1,0 +1,53 @@
+/* Single-screen 16:9 layouts for the 3D-drawn UI screens (title, menus): per-element rules.
+ *
+ * The DS draws these screens as 3D polygon lists, one screen per frame (docs/UI_16x9.md). The
+ * renderer keeps each screen's list and re-draws it into the output with a transform per polygon,
+ * chosen by data rules: hide it, keep it on its screen, stretch it to the output width, anchor it
+ * to an output corner, or move it onto the other screen. The scene (which rules apply) comes from
+ * the UI screen file the game last read from the ROM.
+ *
+ * Rules are text (default set in ui_layout.c; ui_layout_load replaces it, e.g. from a mod file):
+ *   scene NAME PATTERN          the last file read matching PATTERN selects scene NAME (first
+ *                               matching line wins; NAME '-' = this file does not change the scene)
+ *   layout NAME pair|single     pair: both screens side by side (bottom left, top right);
+ *                               single: the top screen alone at full height
+ *   background NAME none|gradient POS:RRGGBB ...   shared background behind both screens
+ *   set NAME KEY VALUE          pair_top, pair_width, margin (fractions of the output)
+ *   rule NAME top|bottom|any [conditions] : ACTION
+ *       conditions: in X0 Y0 X1 Y1 (bounding box inside, DS pixels), cover (bounding box covers
+ *                   the whole screen), tex / notex (textured or not), w>=N / w<N (vertex w,
+ *                   20.12: the UI draws its layers at w 4096, 4064, 4032, ...; 4096 = background),
+ *                   wider N / narrower N (bounding box width)
+ *       actions: keep | hide | stretch (to the output width) | fill (the whole output) |
+ *                corner SCALE | move top|bottom DX DY
+ *       corner: touching polygons form groups; a group is anchored to the bottom-left, bottom
+ *       centre or bottom-right output corner by its centre (thirds of the screen), at SCALE times
+ *       the screen scale. The first matching rule wins; no match = keep. */
+#ifndef SASR_UI_LAYOUT_H
+#define SASR_UI_LAYOUT_H
+
+#include "sasr/cpu.h"
+
+enum { UI_LAYOUT_NONE, UI_LAYOUT_PAIR, UI_LAYOUT_SINGLE };
+
+typedef struct { float sx, ox, sy, oy; } UiXform;      /* DS screen pixel -> output pixel (top-left origin) */
+typedef struct { float x0, y0, x1, y1; s32 w; int tex; } UiPoly; /* DS screen-pixel bounding box, vertex w, textured */
+#define SASR_UI_MAX_POLYS 2048
+
+void ui_layout_init(void);                  /* default rules; installs the ROM read hook */
+int ui_layout_load(const char *text);       /* replace the rules; 0 on a parse error (old rules kept) */
+int ui_layout_kind(void);                   /* layout of the current scene (UI_LAYOUT_*) */
+const char *ui_layout_scene(void);          /* current scene name ("" = none) */
+
+/* Per composited frame, before the screens. */
+void ui_layout_begin(int W, int H);
+/* One screen's polygons (0 top, 1 bottom): a transform per polygon; vis[i] = 0 when hidden. */
+void ui_layout_screen(int screen, const UiPoly *p, int n, UiXform *xf, u8 *vis);
+/* Background: number of gradient stops (0 = none), positions 0..1 and RGB. */
+int ui_layout_background(const float **pos, const u32 **rgb);
+/* Output rectangle of a screen's own area ({x, y, w, h}; w = 0 when the screen has none). */
+void ui_layout_screen_rect(int screen, int r[4]);
+/* Window point -> bottom-screen touch coordinates, through moved and anchored elements. */
+int ui_layout_touch(float px, float py, int *tx, int *ty);
+
+#endif
