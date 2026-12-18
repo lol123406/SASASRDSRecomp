@@ -252,7 +252,8 @@ static GLuint s_tex_toon, s_tex_clear, s_tex_black, s_tex_white;
 /* Textures streamed from the 2D engines every frame, in rings: an upload never targets a texture
  * that an in-flight frame may still sample (drivers stall or copy on that). */
 #define N_RING 3
-typedef struct { GLuint t[N_RING]; int cur; } Ring;
+typedef struct { GLuint t[N_RING]; int cur; u32 stamp; const u32 *src; } Ring;
+static u32 s_issue_stamp;          /* one per compose_issue: a layer is uploaded once per frame */
 static Ring s_ring_frame[2];                                         /* complete engine frames */
 static Ring s_ring_back[2], s_ring_fx[2], s_ring_front[2][SASR_ANCHORS];   /* per engine split layers */
 /* Present targets, in a ring: composing frame N must not wait for frame N-1's blit to the window,
@@ -804,6 +805,8 @@ static void upload_2d(GLuint tex, const u32 *px)
 
 static GLuint ring_upload(Ring *r, const u32 *px)
 {
+    if (r->stamp == s_issue_stamp && r->src == px) return r->t[r->cur];    /* drawn twice this frame */
+    r->stamp = s_issue_stamp; r->src = px;
     r->cur = (r->cur + 1) % N_RING;
     upload_2d(r->t[r->cur], px);
     return r->t[r->cur];
@@ -892,10 +895,30 @@ static void choose_layout(int race_frame, int ui_ok, u32 top_blank, int W, int H
     }
 }
 
+/* Binds the split composite of engine e (program, layers, uniforms) for a w x h rectangle; returns
+ * the GPU layer's target (NULL: none). */
+static const Target3D *bind_split(int e, const SasrSplitFrame *sp, int w, int h);
 static void draw_split(int e, const SasrSplitFrame *sp, const int r[4], int W, int H)
 {
     float x0, y0, x1, y1;
     rect_ndc(r, W, H, &x0, &y0, &x1, &y1);
+    const Target3D *T = bind_split(e, sp, r[2], r[3]);
+    if (!(g_sasr_glr_exp & 4)) draw_quad(x0, y0, x1, y1, 0.0f, 0.0f, 1.0f, 1.0f);
+    if (g_sasr_glr_probe && s_frame_counter % 600 == 0 && T) {
+        /* Diagnostics: composite centre, GPU layer centre, uniforms, GL error. */
+        u8 px[4] = { 0 }, p3[4] = { 0 };
+        p_glReadPixels(W / 2, H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, T->fbo);
+        p_glReadPixels(T->used_w / 2, s_h3d / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p3);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);
+        SLOG_I("probe: engine %d vsrc %d out %02X%02X%02X%02X 3d %02X%02X%02X%02X bright %04X used %X back[c] %08X err %04X",
+               e, sp->vsrc, px[0], px[1], px[2], px[3], p3[0], p3[1], p3[2], p3[3],
+               sp->bright, sp->used, sp->back[96 * 256 + 128], p_glGetError());
+    }
+}
+
+static const Target3D *bind_split(int e, const SasrSplitFrame *sp, int w, int h)
+{
     GLuint tback = (sp->used & 16u) ? ring_upload(&s_ring_back[e], sp->back) : s_tex_black;
     GLuint tfx = (sp->used & 8u) ? ring_upload(&s_ring_fx[e], sp->fx) : s_tex_clear;
     GLuint tfront[SASR_ANCHORS];
@@ -913,22 +936,11 @@ static void draw_split(int e, const SasrSplitFrame *sp, const int r[4], int W, i
     p_glActiveTexture(GL_TEXTURE1); p_glBindTexture(GL_TEXTURE_2D, T ? T->tex : s_tex_clear);
     p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, tback);
     u32 bm = sp->bright >> 14, f = sp->bright & 31u;
-    float k43 = (float)r[3] * 4.0f / 3.0f / (float)r[2];
+    float k43 = (float)h * 4.0f / 3.0f / (float)w;
     p_glUniform4f(us_geo, k43 > 1.0f ? 1.0f : k43, T ? (float)T->used_w / (float)s_w3d : 1.0f, 0.0f, 0.0f);
     p_glUniform4f(us_k, 0.0f, 0.0f, (float)(bm == 1 || bm == 2 ? bm : 0), (float)(f > 16 ? 16 : f) / 16.0f);
     p_glUniform4f(us_m, (float)sp->valpha, 0.0f, 0.0f, 0.0f);
-    if (!(g_sasr_glr_exp & 4)) draw_quad(x0, y0, x1, y1, 0.0f, 0.0f, 1.0f, 1.0f);
-    if (g_sasr_glr_probe && s_frame_counter % 600 == 0 && T) {
-        /* Diagnostics: composite centre, GPU layer centre, uniforms, GL error. */
-        u8 px[4] = { 0 }, p3[4] = { 0 };
-        p_glReadPixels(W / 2, H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
-        p_glBindFramebuffer(GL_FRAMEBUFFER, T->fbo);
-        p_glReadPixels(T->used_w / 2, s_h3d / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p3);
-        p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);
-        SLOG_I("probe: engine %d vsrc %d out %02X%02X%02X%02X 3d %02X%02X%02X%02X k %.3f %.3f bright %04X used %X back[c] %08X err %04X",
-               e, sp->vsrc, px[0], px[1], px[2], px[3], p3[0], p3[1], p3[2], p3[3], k43, (float)T->used_w / (float)s_w3d,
-               sp->bright, sp->used, sp->back[96 * 256 + 128], p_glGetError());
-    }
+    return T;
 }
 
 static void draw_tex_br(GLuint tex, const int r[4], int W, int H, int overlay, float v0, float v1, float up, float down)
@@ -966,6 +978,132 @@ static const u32 *stage(int e, int slot, const u32 *src)
 static void draw_frame(int e, const int r[4], int W, int H, int overlay, float v0, float v1)
 {
     draw_tex(ring_upload(&s_ring_frame[e], s_lc.frame[e]), r, W, H, overlay, v0, v1);
+}
+
+/* DUAL bars: the output around the two 4:3 screens takes the colour of the screen on its side when
+ * that screen's border (top and bottom rows, left and right columns) is one colour (boot logos,
+ * plain-background pictures), else the neutral bezel. All on the GPU, so it also covers screens
+ * whose content only exists there (GPU-owned captures, live 3D): each screen's composite is drawn
+ * once more for its four border lines into a 256 x 8 target (rows 4*scr + top, bottom, left,
+ * right), then a 2 x 1 pass reduces each screen's lines to one colour, which the bars sample. */
+#define EDGE_W 256
+static GLuint s_edge_fbo, s_edge_tex, s_edgec_fbo, s_edgec_tex, s_progedge;
+static GLint ue_bezel;
+static const float k_bezel[3] = { 0.08f, 0.08f, 0.1f };
+static const char *k_fs_edge =
+    "varying HP vec2 v_uv;\n"
+    "uniform sampler2D u_front; uniform vec4 u_bezel;\n"
+    "void main() {\n"
+    "  float s = floor(gl_FragCoord.x);\n"
+    "  vec3 c0 = texture2D(u_front, vec2(0.5 / 256.0, (s * 4.0 + 0.5) / 8.0)).rgb;\n"
+    "  vec3 lo = c0, hi = c0;\n"
+    "  for (int i = 0; i < 4; i++) {\n"
+    "    float v = (s * 4.0 + float(i) + 0.5) / 8.0;\n"
+    "    for (int j = 0; j < 32; j++) {\n"
+    "      vec3 c = texture2D(u_front, vec2((float(j) * 8.0 + 4.0) / 256.0, v)).rgb;\n"
+    "      lo = min(lo, c); hi = max(hi, c);\n"
+    "    }\n"
+    "  }\n"
+    "  vec3 d = hi - lo;\n"
+    "  gl_FragColor = vec4(max(max(d.r, d.g), d.b) < 3.5 / 255.0 ? c0 : u_bezel.rgb, 1.0);\n"
+    "}\n";
+
+static int edges_init(void)
+{
+    static const char *const a2[] = { "a_pos", "a_uv" };
+    s_progedge = link(k_vs_2d, k_fs_edge, a2, 2);
+    if (!s_progedge) return 0;
+    p_glUseProgram(s_progedge);
+    p_glUniform1i(p_glGetUniformLocation(s_progedge, "u_front"), 0);
+    ue_bezel = p_glGetUniformLocation(s_progedge, "u_bezel");
+    p_glUniform4f(ue_bezel, k_bezel[0], k_bezel[1], k_bezel[2], 1.0f);
+    s_edge_tex = new_texture(EDGE_W, 8, GL_NEAREST, NULL);
+    s_edgec_tex = new_texture(2, 1, GL_NEAREST, NULL);
+    GLuint fb[2];
+    p_glGenFramebuffers(2, fb);
+    s_edge_fbo = fb[0]; s_edgec_fbo = fb[1];
+    for (int i = 0; i < 2; i++) {
+        p_glBindFramebuffer(GL_FRAMEBUFFER, fb[i]);
+        p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, i ? s_edgec_tex : s_edge_tex, 0);
+        if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { SLOG_E("GL: edge framebuffer incomplete"); return 0; }
+    }
+    return 1;
+}
+
+/* Quad with a texture coordinate per corner (TL, BL, TR, BR). */
+static void draw_quad_uv(float x0, float y0, float x1, float y1, const float uv[8])
+{
+    float q[16] = { x0, y1, uv[0], uv[1], x0, y0, uv[2], uv[3], x1, y1, uv[4], uv[5], x1, y0, uv[6], uv[7] };
+    p_glBindBuffer(GL_ARRAY_BUFFER, 0);
+    p_glEnableVertexAttribArray(0); p_glEnableVertexAttribArray(1);
+    p_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, q);
+    p_glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, q + 2);
+    p_glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    p_glDisableVertexAttribArray(0); p_glDisableVertexAttribArray(1);
+}
+
+static int s_edges_ok;
+static void dual_edges(const SasrSplitFrame *sp, const int *split, int top, int W, int H)
+{
+    if (!s_edge_fbo) return;
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_edge_fbo);
+    p_glViewport(0, 0, EDGE_W, 8);
+    /* Sample centres of the screen's outer texels: u across 256, v across 192. */
+    const float a = 0.5f / 256.0f, b = 0.5f / 192.0f;
+    const float lines[4][8] = {
+        { 0, b, 0, b, 1, b, 1, b },                     /* top row */
+        { 0, 1 - b, 0, 1 - b, 1, 1 - b, 1, 1 - b },     /* bottom row */
+        { a, 0, a, 0, a, 1, a, 1 },                     /* left column (top..bottom along x) */
+        { 1 - a, 0, 1 - a, 0, 1 - a, 1, 1 - a, 1 },     /* right column */
+    };
+    for (int scr = 0; scr < 2; scr++) {
+        int e = scr == 0 ? top : !top;
+        if (split[e]) bind_split(e, &sp[e], s_rect[scr][2], s_rect[scr][3]);
+        else {
+            p_glUseProgram(s_prog2d);
+            p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, ring_upload(&s_ring_frame[e], s_lc.frame[e]));
+            p_glUniform4f(u2_cfg, 0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        for (int l = 0; l < 4; l++) {
+            float y0 = (float)(scr * 4 + l) / 4.0f - 1.0f;
+            draw_quad_uv(-1.0f, y0, 1.0f, y0 + 0.25f, lines[l]);
+        }
+    }
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_edgec_fbo);
+    p_glViewport(0, 0, 2, 1);
+    p_glUseProgram(s_progedge);
+    p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, s_edge_tex);
+    draw_quad(-1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);
+    p_glViewport(0, 0, W, H);
+    s_edges_ok = 1;
+}
+
+/* The bars: each output half minus its screen's rectangle, in the colour dual_edges found. */
+static void dual_bars(int W, int H)
+{
+    if (!s_edges_ok) return;
+    s_edges_ok = 0;
+    p_glUseProgram(s_prog2d);
+    p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, s_edgec_tex);
+    p_glUniform4f(u2_cfg, 0.0f, 0.0f, 0.0f, 0.0f);
+    for (int scr = 0; scr < 2; scr++) {
+        const int *r = s_rect[scr];
+        int hx0 = scr == 1 ? 0 : W / 2, hx1 = scr == 1 ? W / 2 : W;
+        int bars[4][4] = {
+            { hx0, 0, hx1 - hx0, r[1] },                                 /* above */
+            { hx0, r[1] + r[3], hx1 - hx0, H - r[1] - r[3] },            /* below */
+            { hx0, r[1], r[0] - hx0, r[3] },                             /* left of it */
+            { r[0] + r[2], r[1], hx1 - r[0] - r[2], r[3] },              /* right of it */
+        };
+        float u = scr == 0 ? 0.25f : 0.75f;     /* result texel: x = 0 for screen 0, 1 for screen 1 */
+        for (int i = 0; i < 4; i++) {
+            if (bars[i][2] <= 0 || bars[i][3] <= 0) continue;
+            float x0, y0, x1, y1;
+            rect_ndc(bars[i], W, H, &x0, &y0, &x1, &y1);
+            draw_quad(x0, y0, x1, y1, u, 0.5f, u, 0.5f);
+        }
+    }
 }
 
 /* Native race minimap (race_minimap.c): the game's minimap state, read with the game stopped. It
@@ -1426,7 +1564,7 @@ static void begin_present(int W, int H)
     s_pres_cur = (s_pres_cur + 1) % N_PRES;
     p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);
     p_glViewport(0, 0, W, H);
-    p_glClearColor(0.08f, 0.08f, 0.1f, 1.0f);
+    p_glClearColor(k_bezel[0], k_bezel[1], k_bezel[2], 1.0f);
     p_glClear(GL_COLOR_BUFFER_BIT);
     s_pres_begun = 1; s_begun_w = W; s_begun_h = H;
 }
@@ -1492,6 +1630,7 @@ static void compose_issue(int W, int H)
     if (!s_pres_begun || s_begun_w != W || s_begun_h != H) { s_pres_begun = 0; begin_present(W, H); }
     s_pres_begun = 0;
     s_pres_last = s_pres_cur;
+    s_issue_stamp++;
     const SasrSplitFrame *sp = s_lc.sp;
     const int *split = s_lc.split;
     int top = s_lc.top;
@@ -1507,6 +1646,8 @@ static void compose_issue(int W, int H)
         return;
     }
     if (s_layout == SASR_LAYOUT_UI) { draw_ui(sp, top, W, H); return; }
+    int edges = s_layout == SASR_LAYOUT_DUAL && !(g_sasr_glr_exp & 4096);
+    if (edges) dual_edges(sp, split, top, W, H);
     for (int scr = 0; scr < 2; scr++) {
         int e = scr == 0 ? top : !top;
         if (s_layout == SASR_LAYOUT_MOVIE && scr == 1) continue;          /* touch only */
@@ -1516,6 +1657,7 @@ static void compose_issue(int W, int H)
         else if (overlay) draw_race_overlay(e, s_rect[scr], W, H);
         else draw_frame(e, s_rect[scr], W, H, 0, 0.0f, 1.0f);
     }
+    if (edges) dual_bars(W, H);
 }
 
 int sasr_glr_layout(void) { return s_layout; }
@@ -1662,6 +1804,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     ui_layout_init();
     ui_panels_init(s_p3[P3_TOON].p, s_p3[P3_TOON].cfg, s_p3[P3_TOON].br);
     race_minimap_init(s_p3[P3_TOON].p, s_p3[P3_TOON].cfg, s_p3[P3_TOON].br);
+    if (!edges_init()) SLOG_W("GL: DUAL edge colour unavailable (neutral bezel)");
 
     /* 3D target: wide enough for 16:9 from the start (reallocated if a wider frame comes). */
     if (!alloc_3d_targets(width_3d(wide_factor(16, 9)))) return 0;
