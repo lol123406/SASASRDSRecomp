@@ -17,7 +17,7 @@
 #include "sasr/cpu.h"
 
 #define SASR_GX_MAX_POLYS 2048          /* hardware polygon RAM */
-#define SASR_GX_MAX_VERTS 6144          /* hardware vertex RAM (counted as submitted) */
+#define SASR_GX_MAX_VERTS 6144          /* hardware vertex RAM (stored polygons; strips share) */
 #define SASR_GX_MAX_CLIPPED_VERTS 10    /* a quad clipped by 6 planes */
 #define SASR_GX_VTX_POOL (SASR_GX_MAX_POLYS * 6)
 

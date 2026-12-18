@@ -158,9 +158,9 @@ static void on_vblank(void *user)
         SLOG_I("frame %ld (%.1f fps host), gx cmds %llu, swaps %llu", s_frames, s_frames / (sec > 0 ? sec : 1),
                (unsigned long long)sasr_gx_stat_commands(), (unsigned long long)sasr_gx_stat_swaps());
         sasr_prof_report(5, 1);
-        extern u32 g_sasr_gx_stat[4];
-        SLOG_I("  3D: last list %u polys; since last report submitted %u, far-drop %u, clipped %u, culled %u",
-               sasr_gx_render_frame()->npoly, g_sasr_gx_stat[0], g_sasr_gx_stat[1], g_sasr_gx_stat[2], g_sasr_gx_stat[3]);
+        extern u32 g_sasr_gx_stat[5];
+        SLOG_I("  3D: last list %u polys; since last report submitted %u, far-drop %u, clipped %u, culled %u, vtx-cap drops %u",
+               sasr_gx_render_frame()->npoly, g_sasr_gx_stat[0], g_sasr_gx_stat[1], g_sasr_gx_stat[2], g_sasr_gx_stat[3], g_sasr_gx_stat[4]);
         memset(g_sasr_gx_stat, 0, sizeof g_sasr_gx_stat);
     }
     if ((s_dump_regs && s_frames % 300 == 0) || (s_frames >= s_regs_lo && s_frames <= s_regs_hi)) {

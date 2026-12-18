@@ -36,7 +36,7 @@ SasrGxSwapHook g_sasr_gx_on_swap;
 static u32 s_frame_no;
 static u64 s_cmd_count, s_swap_count;
 /* Debug counters for the frame being built: polygons submitted / rejected per reason. */
-u32 g_sasr_gx_stat[4];   /* 0 submitted, 1 far-plane drop, 2 clipped away, 3 culled */
+u32 g_sasr_gx_stat[5];   /* 0 submitted, 1 far-plane drop, 2 clipped away, 3 culled, 4 vertices over the vertex RAM cap */
 
 /* FIFO unpacking */
 static u32 s_pending_cmds;
@@ -72,7 +72,11 @@ static u32 s_attr, s_attr_latched, s_teximage, s_pltt;
 static u8 s_viewport[4] = { 0, 0, 255, 191 };
 static int s_prim_type = -1, s_prim_n, s_strip_odd;
 static SasrGxVertex s_prim[4];
-static u32 s_vtx_count;             /* vertex RAM usage (as submitted) */
+static u32 s_vtx_count;             /* vertex RAM usage, counted like the hardware (stored polygons only) */
+/* Strip vertex sharing: the hardware stores a strip polygon's shared vertices once, as long as the
+ * previous polygon of the strip was stored unclipped. s_strip_new = vertices a strip polygon adds
+ * when it can share (0 = not a continuing strip polygon); s_strip_prev_ok = the previous one was. */
+static int s_strip_new, s_strip_prev_ok;
 
 /* lighting */
 static float s_light_vec[4][3], s_half_vec[4][3];
@@ -198,6 +202,8 @@ static void emit_polygon(const SasrGxVertex *in, int n)
 {
     SasrGxFrame *F = s_build;
     g_sasr_gx_stat[0]++;
+    int share_new = s_strip_new, prev_ok = s_strip_prev_ok;
+    s_strip_prev_ok = 0;
     if (F->npoly >= SASR_GX_MAX_POLYS) return;
     u32 attr = s_attr_latched;
     /* Far plane: polygons crossing it are dropped unless attr bit 12 asks for clipping. */
@@ -207,7 +213,7 @@ static void emit_polygon(const SasrGxVertex *in, int n)
     SasrGxVertex buf[2][SASR_GX_MAX_CLIPPED_VERTS + 2];
     int cnt = n;
     memcpy(buf[0], in, sizeof(SasrGxVertex) * (size_t)n);
-    int cur = 0;
+    int cur = 0, clipped = 0;
     for (int plane = 0; plane < 6 && cnt >= 3; plane++) {
         if (plane == 5 && !far_clip) break;
         int all_in = 1;
@@ -222,6 +228,7 @@ static void emit_polygon(const SasrGxVertex *in, int n)
         }
         cur ^= 1;
         cnt = on;
+        clipped = 1;
     }
     if (cnt < 3) { g_sasr_gx_stat[2]++; return; }
     const SasrGxVertex *v = buf[cur];
@@ -241,7 +248,13 @@ static void emit_polygon(const SasrGxVertex *in, int n)
     int front = area >= 0;
     if ((front && !(attr & 0x80u)) || (!front && !(attr & 0x40u))) { g_sasr_gx_stat[3]++; return; }
 
+    /* Vertex RAM: a polygon that does not fit is dropped, like on the hardware. Only stored
+     * polygons count (culled / clipped-away ones never reach vertex RAM). */
+    u32 need = (share_new && !clipped && prev_ok) ? (u32)share_new : (u32)cnt;
+    if (s_vtx_count + need > SASR_GX_MAX_VERTS) { g_sasr_gx_stat[4]++; return; }
     if (F->nvtx + (u32)cnt > SASR_GX_VTX_POOL) return;
+    s_vtx_count += need;
+    s_strip_prev_ok = !clipped;
     SasrGxPoly *P = &F->poly[F->npoly++];
     if (s_proj_x != 4096) s_frame_x = s_proj_x;
     P->first = F->nvtx;
@@ -278,8 +291,6 @@ static void add_vertex(void)
     if (((s_teximage >> 30) & 3u) == 3u) texcoord_from_source(s_vx, s_vy, s_vz, 24);
     V.s = s_cur_s; V.t = s_cur_t;
     V.r = s_cr; V.g = s_cg; V.b = s_cb; V.pad = 0;
-    if (s_vtx_count >= SASR_GX_MAX_VERTS) return;
-    s_vtx_count++;
     s_prim[s_prim_n++] = V;
     switch (s_prim_type) {
     case 0:
@@ -293,6 +304,7 @@ static void add_vertex(void)
             if (s_strip_odd) { SasrGxVertex t[3] = { s_prim[1], s_prim[0], s_prim[2] }; emit_polygon(t, 3); }
             else emit_polygon(s_prim, 3);
             s_strip_odd ^= 1;
+            s_strip_new = 1;
             s_prim[0] = s_prim[1]; s_prim[1] = s_prim[2]; s_prim_n = 2;
         }
         break;
@@ -300,6 +312,7 @@ static void add_vertex(void)
         if (s_prim_n == 4) {
             SasrGxVertex t[4] = { s_prim[0], s_prim[1], s_prim[3], s_prim[2] };
             emit_polygon(t, 4);
+            s_strip_new = 2;
             s_prim[0] = s_prim[2]; s_prim[1] = s_prim[3]; s_prim_n = 2;
         }
         break;
@@ -471,7 +484,7 @@ static void exec(u32 cmd, const u32 *p)
     case 0x33: s_light_col[p[0] >> 30] = p[0] & 0x7FFFu; break;
     case 0x34: for (int i = 0; i < 32; i++) for (int b = 0; b < 4; b++) s_shine[i * 4 + b] = (u8)(p[i] >> (8 * b)); break;
     case 0x40:
-        s_prim_type = (int)(p[0] & 3u); s_prim_n = 0; s_strip_odd = 0;
+        s_prim_type = (int)(p[0] & 3u); s_prim_n = 0; s_strip_odd = 0; s_strip_new = 0; s_strip_prev_ok = 0;
         s_attr_latched = s_attr;
         break;
     case 0x41: break;   /* END_VTXS: no effect on hardware */
