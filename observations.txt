@@ -4,7 +4,6 @@
 # -- encountered bugs --
 - racer drop shadow texture will occasionally clip through geometry
 - some pop-in during races, either culling or LOD related
-- some objects disappear past the old aspect ratio boundaries, like item boxes
 - entering the multiplayer menus causes a crash (these buttons can be stubbed or replaced)
 - options: the nintendo wfc button is useless and can be replaced
 - options: the controls screen renders wrong; it shows a DS silhouette and hardcoded controls, so it can be replaced

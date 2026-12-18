@@ -27,6 +27,8 @@ def main():
     ap.add_argument('--files', action='store_true')
     ap.add_argument('--leaf', action='store_true', help='attribute to the innermost inlined function')
     ap.add_argument('--lines', metavar='FUNC', help='also list the hottest source lines inside FUNC')
+    ap.add_argument('--callers', metavar='FUNC', help='for samples whose innermost function starts with FUNC, '
+                    'list the inline chain above it (where an inlined helper such as memcpy is used)')
     ap.add_argument('--lib', help='unstripped libsasr.so (default: newest build/android/symbols/<abi>/libsasr-*.so)')
     a = ap.parse_args()
 
@@ -43,6 +45,7 @@ def main():
     print(f'symbols: {lib}')
     ours = [off for mod, off, _ in rows if mod == 'libsasr.so']
     names = {}
+    chains = {}
     if ours:
         # LLVM style with inlining: per address a block of (function, file:line:col) pairs, innermost
         # first. Default = the outermost frame (the real symbol: inlined guest memory accessors count
@@ -55,6 +58,7 @@ def main():
             pairs = [(ls[i], ls[i + 1] if i + 1 < len(ls) else '??') for i in range(0, len(ls), 2)] or [('??', '??')]
             fn, loc = pairs[0] if a.leaf else pairs[-1]
             names[off] = (fn, loc.rsplit(':', 2)[0], pairs[0][1])
+            chains[off] = pairs
 
     by_fn = collections.Counter()
     by_file = collections.Counter()
@@ -80,6 +84,15 @@ def main():
                 by_line[pathlib.PurePath(names[off][2].replace('\\', '/')).name] += n
         print(f'\nhot lines in {a.lines} (innermost source line):')
         for k, n in by_line.most_common(30):
+            print(f'{100.0 * n / total:6.2f}%  {k}')
+    if a.callers:
+        by_chain = collections.Counter()
+        for mod, off, n in rows:
+            ch = chains.get(off) if mod == 'libsasr.so' else None
+            if ch and ch[0][0].startswith(a.callers):
+                by_chain[' <- '.join(f'{f} {pathlib.PurePath(l.replace(chr(92), "/")).name}' for f, l in ch[1:4]) or '(top)'] += n
+        print(f'\ncallers of {a.callers} (inline chain, innermost first):')
+        for k, n in by_chain.most_common(20):
             print(f'{100.0 * n / total:6.2f}%  {k}')
     if a.files:
         print('\nby file:')

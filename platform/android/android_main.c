@@ -222,7 +222,7 @@ static void game_vblank(void *user)
     s_wait_ms += t_last - t0;
     if (sasr_inscript_count()) apply_script();
     if (frame % 600 == 0) {
-        SLOG_I("frame %ld: emulation %.2f ms, handoff+pacing %.2f ms (GL issue while stopped %.2f ms, present+swap %.2f ms) per frame; keys btn %03X axis %03X",
+        SLOG_I("frame %ld: emulation %.2f ms, handoff+pacing %.2f ms (latch while stopped %.2f ms, GL issue+present+swap %.2f ms) per frame; keys btn %03X axis %03X",
                s_frames, s_emu_ms / 600.0, s_wait_ms / 600.0, s_gl_ms / 600.0, s_swap_ms / 600.0, s_btn_keys, s_axis_keys);
         SLOG_I("audio: %d frames queued, %u underrun, %u dropped (frames, since start)", sasr_audio_queued(),
                g_sasr_audio_underrun, g_sasr_audio_dropped);
@@ -416,14 +416,16 @@ static void render_if_pending(void)
             gl_prof_armed = 1;
             SLOG_I("sprof: GL thread %s", sasr_sprof_start(s_sprof_hz) ? "started" : "FAILED");
         }
-        sasr_glr_frame(s_win_w, s_win_h);   /* reads guest state: the game thread is blocked */
+        sasr_glr_latch(s_win_w, s_win_h);   /* reads guest state: the game thread is blocked */
         s_frame_pending = 0;
         pthread_cond_signal(&s_cv);
     }
     pthread_mutex_unlock(&s_mx);
     if (pending) {
-        /* The game runs again: the window blit and swap (which wait for display buffers) overlap it. */
+        /* The game runs again: the GL work for the latched frame, the window blit and the swap
+         * (which waits for display buffers) all overlap it. */
         double t1 = now_ms();
+        sasr_glr_issue(s_win_w, s_win_h);
         sasr_glr_present(s_win_w, s_win_h);
         eglSwapBuffers(s_dpy, s_surf);
         sasr_glr_begin(s_win_w, s_win_h);   /* next present target: any driver throttle waits here */

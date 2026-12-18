@@ -146,10 +146,17 @@ typedef struct {
 } RuleSet;
 
 static RuleSet s_rs;
-static volatile int s_scene = -1;           /* set from the game thread (ROM reads) */
-static const char *volatile s_scene_file;   /* last file that selected a scene (romfs path, stable) */
-static volatile int s_pick[UI_PICK_COUNT] = { -1, -1 };   /* index into s_rs.pick, per category */
-static volatile u32 s_pick_gen[UI_PICK_COUNT];
+/* Scene state: written from the game thread (ROM reads) into the live copies; ui_layout_latch()
+ * copies them to the frame view the renderer reads while the game is stopped, so a frame drawn
+ * while the game runs on sees one consistent scene. */
+static volatile int s_scene_live = -1;
+static const char *volatile s_scene_file_live;   /* last file that selected a scene (romfs path, stable) */
+static volatile int s_pick_live[UI_PICK_COUNT] = { -1, -1 };   /* index into s_rs.pick, per category */
+static volatile u32 s_pick_gen_live[UI_PICK_COUNT];
+static int s_scene = -1;
+static const char *s_scene_file;
+static int s_pick[UI_PICK_COUNT] = { -1, -1 };
+static u32 s_pick_gen[UI_PICK_COUNT];
 static u8 s_unless_hit[MAX_PANELS];         /* this frame: the panel's 'unless' matched */
 static u8 s_if_hit[MAX_PANELS];             /* this frame: the panel's 'if' matched */
 static int s_W, s_H;
@@ -316,20 +323,20 @@ static void on_read(const char *path)
     for (int i = 0; i < s_rs.npick; i++) {
         if (!sasr_romfs_match(s_rs.pick[i].pat, path)) continue;
         int c = s_rs.pick[i].cat;
-        if (s_pick[c] != i) { s_pick[c] = i; s_pick_gen[c]++; }
+        if (s_pick_live[c] != i) { s_pick_live[c] = i; s_pick_gen_live[c]++; }
         return;
     }
     for (int i = 0; i < s_rs.npat; i++) {
         if (!sasr_romfs_match(s_rs.pat[i].pat, path)) continue;
         if (s_rs.pat[i].scene < 0) return;
-        if (s_scene_file != path) {
+        if (s_scene_file_live != path) {
             /* A new screen: earlier selections belong to the old one. */
-            s_scene_file = path;
-            for (int c = 0; c < UI_PICK_COUNT; c++) if (s_pick[c] >= 0) { s_pick[c] = -1; s_pick_gen[c]++; }
+            s_scene_file_live = path;
+            for (int c = 0; c < UI_PICK_COUNT; c++) if (s_pick_live[c] >= 0) { s_pick_live[c] = -1; s_pick_gen_live[c]++; }
         }
-        if (s_rs.pat[i].scene != s_scene) {
-            s_scene = s_rs.pat[i].scene;
-            SLOG_I("ui_layout: scene '%s' (%s)", s_rs.scene[s_scene].name, path);
+        if (s_rs.pat[i].scene != s_scene_live) {
+            s_scene_live = s_rs.pat[i].scene;
+            SLOG_I("ui_layout: scene '%s' (%s)", s_rs.scene[s_rs.pat[i].scene].name, path);
         }
         return;
     }
@@ -346,11 +353,20 @@ int ui_layout_load(const char *text)
     static RuleSet tmp;
     if (!parse(&tmp, text)) return 0;
     char cur[24] = "";
-    if (s_scene >= 0) snprintf(cur, sizeof cur, "%s", s_rs.scene[s_scene].name);
+    int sc = s_scene_live;
+    if (sc >= 0) snprintf(cur, sizeof cur, "%s", s_rs.scene[sc].name);
     s_rs = tmp;
-    s_scene = cur[0] ? find_scene(&s_rs, cur, 0) : -1;
-    for (int c = 0; c < UI_PICK_COUNT; c++) { s_pick[c] = -1; s_pick_gen[c]++; }   /* indices changed */
+    s_scene_live = cur[0] ? find_scene(&s_rs, cur, 0) : -1;
+    for (int c = 0; c < UI_PICK_COUNT; c++) { s_pick_live[c] = -1; s_pick_gen_live[c]++; }   /* indices changed */
+    ui_layout_latch();
     return 1;
+}
+
+void ui_layout_latch(void)
+{
+    s_scene = s_scene_live;
+    s_scene_file = s_scene_file_live;
+    for (int c = 0; c < UI_PICK_COUNT; c++) { s_pick[c] = s_pick_live[c]; s_pick_gen[c] = s_pick_gen_live[c]; }
 }
 
 static const Scene *cur_scene(void) { int s = s_scene; return s >= 0 && s < s_rs.nscene ? &s_rs.scene[s] : NULL; }

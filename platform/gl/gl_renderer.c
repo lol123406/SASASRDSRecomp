@@ -24,7 +24,7 @@
  *         aspect (the DS movie is letterboxed 16:9 inside 4:3); the bottom screen only shows a
  *         logo then. Touches anywhere still reach the touch screen (skip).
  *   dual  everything else: the DS screens side by side, bottom (touch) screen on the left.
- * Depth: z/w, or w for w-buffered frames (see render_3d).
+ * Depth: z/w, or w for w-buffered frames (see build_3d).
  * Not yet: fog, edge marking, shadow polygons, wireframe, polygon-ID translucency rules. */
 #include <math.h>
 #include <stdlib.h>
@@ -287,8 +287,8 @@ SasrLayoutParams g_sasr_layout = { 0.42f, 0.015f, 0x2u, 1, 1, 1, 29, 0x1u };
 static u32 s_frame_counter, s_last_frame_no = ~0u;
 /* Work counters, logged every 600 frames: texture decodes / texels, 3D frames / polygons / draw
  * calls, 2D layer uploads. */
-static struct { u32 dec, texels, hashed, frames3d, polys, batches, up2d, uipolys, uidraws; double ms[6]; } s_st;
-enum { T_UP2D, T_COMPOSE, T_PRESENT, T_BUILD3D, T_DRAW3D, T_TOTAL };   /* s_st.ms sections */
+static struct { u32 dec, texels, hashed, frames3d, polys, batches, up2d, uipolys, uidraws; double ms[7]; } s_st;
+enum { T_UP2D, T_COMPOSE, T_PRESENT, T_BUILD3D, T_DRAW3D, T_TOTAL, T_ISSUE };   /* s_st.ms sections */
 /* draw_ui sections (ms, logged with the rest; with debug exp bit 6 each ends with glFinish, so the
  * numbers are GPU time): vertex build, upload, backdrop layers, background, lists, panels. */
 enum { U_BUILD, U_UPLOAD, U_BDLAYER, U_BACKGROUND, U_LISTS, U_PANELS, U_PRE, U_CLEAR, U_N };
@@ -533,16 +533,17 @@ static int cmp_translucent(const void *a, const void *b)
     return *(const u16 *)a < *(const u16 *)b ? -1 : 1;
 }
 
+static u16 s_toon_lat[32];          /* TOON_TABLE as latched with the game stopped */
 static void upload_toon(void)
 {
     static u16 last[32];
     static int valid;
-    if (valid && !memcmp(last, &g_io[0x380], sizeof last)) return;     /* unchanged: no texture write */
-    memcpy(last, &g_io[0x380], sizeof last);
+    if (valid && !memcmp(last, s_toon_lat, sizeof last)) return;     /* unchanged: no texture write */
+    memcpy(last, s_toon_lat, sizeof last);
     valid = 1;
     u32 px[32];
     for (int i = 0; i < 32; i++) {
-        u32 c = IO16(0x380 + i * 2), r = c & 31u, g = (c >> 5) & 31u, b = (c >> 10) & 31u;
+        u32 c = s_toon_lat[i], r = c & 31u, g = (c >> 5) & 31u, b = (c >> 10) & 31u;
         px[i] = ((r << 3) | (r >> 2)) | (((g << 3) | (g >> 2)) << 8) | (((b << 3) | (b >> 2)) << 16) | 0xFF000000u;
     }
     p_glBindTexture(GL_TEXTURE_2D, s_tex_toon);
@@ -622,7 +623,11 @@ static void snapshot(Snapshot *S, u32 nv, int npr, u32 disp3d, float aref)
     S->valid = 1;
 }
 
-static void render_3d(const SasrGxFrame *F)
+/* The 3D list split in two: build_3d reads the list, the 3D registers and texture VRAM while the
+ * game is stopped (vertices, batches, UI records into s_vtx / s_batch / s_rec); draw_3d issues the
+ * GL work from that while the game runs on. */
+static struct { int pending; u32 nv, npoly; int nb, npr, want_w; u32 disp3d, clear; float aref; } s_l3;
+static void build_3d(const SasrGxFrame *F)
 {
     double t_start = now_ms();
     u32 disp3d = IO16(0x060);
@@ -710,29 +715,41 @@ static void render_3d(const SasrGxFrame *F)
             s_batch[nb++] = cur;
     }
 
+    s_l3.pending = 1;
+    s_l3.nv = nv; s_l3.npoly = F->npoly; s_l3.nb = nb; s_l3.npr = npr; s_l3.disp3d = disp3d;
+    s_l3.want_w = width_3d(F->xscale);
+    s_l3.aref = (disp3d & 4u) ? ((float)(IO16(0x340) & 31u) + 0.5f) / 31.0f : 0.5f / 31.0f;
+    s_l3.clear = IO32(0x350);
+    s_st.ms[T_BUILD3D] += now_ms() - t_start;
+}
+
+static void draw_3d(void)
+{
+    if (!s_l3.pending) return;
+    s_l3.pending = 0;
     double t_built = now_ms();
-    s_st.ms[T_BUILD3D] += t_built - t_start;
-    int want_w = width_3d(F->xscale);
+    u32 nv = s_l3.nv, disp3d = s_l3.disp3d;
+    int nb = s_l3.nb, want_w = s_l3.want_w;
     if (want_w > s_w3d) alloc_3d_targets(want_w);
     s_cur3d = free_target();
     Target3D *T = &s_t3d[s_cur3d];
     T->used_w = want_w;
-    float aref = (disp3d & 4u) ? ((float)(IO16(0x340) & 31u) + 0.5f) / 31.0f : 0.5f / 31.0f;
-    snapshot(&T->snap, nv, npr, disp3d, aref);
+    float aref = s_l3.aref;
+    snapshot(&T->snap, nv, s_l3.npr, disp3d, aref);
     /* The UI layout draws kept lists straight into the output: the target image is not shown, so
      * it is neither cleared nor drawn. (A frame that falls back to another layout shows the next
      * list drawn normally.) */
     if (s_layout == SASR_LAYOUT_UI && T->snap.valid) { s_st.ms[T_DRAW3D] += now_ms() - t_built; return; }
     p_glBindFramebuffer(GL_FRAMEBUFFER, T->fbo);
     p_glViewport(0, 0, T->used_w, s_h3d);
-    u32 cc = IO32(0x350);
+    u32 cc = s_l3.clear;
     p_glClearColor((float)(cc & 31u) / 31.0f, (float)((cc >> 5) & 31u) / 31.0f, (float)((cc >> 10) & 31u) / 31.0f,
                    (float)((cc >> 16) & 31u) / 31.0f);
     p_glDepthMask(GL_TRUE);
     p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     if (!nb) { s_st.ms[T_DRAW3D] += now_ms() - t_built; return; }
 
-    s_st.frames3d++; s_st.polys += F->npoly; s_st.batches += (u32)nb;
+    s_st.frames3d++; s_st.polys += s_l3.npoly; s_st.batches += (u32)nb;
     upload_toon();
     p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo[s_vbo_next]);
     s_vbo_next = (s_vbo_next + 1) % N_VBO;
@@ -923,9 +940,24 @@ static void draw_tex(GLuint tex, const int r[4], int W, int H, int overlay, floa
     if (overlay) p_glDisable(GL_BLEND);
 }
 
+/* 2D state as latched with the game stopped (compose_latch): the split frames, with the layers this
+ * frame draws copied out of ds2d (which renders the next frame into its own buffers meanwhile). */
+static struct {
+    SasrSplitFrame sp[2];
+    int split[2], top;
+    u32 dispcnt[2];
+    const u32 *frame[2];
+} s_lc;
+static u32 s_stage[2][SASR_ANCHORS + 3][SASR_SCREEN_W * SASR_SCREEN_H];   /* front[a], fx, back, frame */
+static const u32 *stage(int e, int slot, const u32 *src)
+{
+    memcpy(s_stage[e][slot], src, sizeof s_stage[e][slot]);
+    return s_stage[e][slot];
+}
+
 static void draw_frame(int e, const int r[4], int W, int H, int overlay, float v0, float v1)
 {
-    draw_tex(ring_upload(&s_ring_frame[e], sasr_video_frame(e)), r, W, H, overlay, v0, v1);
+    draw_tex(ring_upload(&s_ring_frame[e], s_lc.frame[e]), r, W, H, overlay, v0, v1);
 }
 
 /* Race: the bottom screen as a transparent overlay. r = where the whole screen would be (touch
@@ -933,11 +965,11 @@ static void draw_frame(int e, const int r[4], int W, int H, int overlay, float v
  * the same scale, and only the rows below it (the minimap) are drawn inside r. */
 static void draw_race_overlay(int e, const int r[4], int W, int H)
 {
-    GLuint tex = ring_upload(&s_ring_frame[e], sasr_video_frame(e));
+    GLuint tex = ring_upload(&s_ring_frame[e], s_lc.frame[e]);
     int rows = g_sasr_layout.timer_rows;
     /* Only while the bottom screen shows the race HUD (the minimap track, BG2, is on). The
      * results list after the finish turns BG2 off and keeps its rows together. */
-    int hud = (IO32(e ? 0x1000u : 0u) & 0x400u) != 0;
+    int hud = (s_lc.dispcnt[e] & 0x400u) != 0;
     if (!hud || rows <= 0 || rows >= SASR_SCREEN_H) { draw_tex(tex, r, W, H, 1, 0.0f, 1.0f); return; }
     int cut = r[3] * rows / SASR_SCREEN_H;
     int map[4] = { r[0], r[1] + cut, r[2], r[3] - cut };
@@ -1367,19 +1399,18 @@ void sasr_glr_begin(int out_w, int out_h)
 }
 
 static double s_compose_t0;
-static void compose(int W, int H)
+/* With the game stopped: the frame's split layers, layout decision (whose runtime controls take
+ * effect from the next scanline) and copies of the 2D layers the drawing will upload. */
+static void compose_latch(int W, int H)
 {
-    s_compose_t0 = now_ms();
-    if (!s_pres_begun || s_begun_w != W || s_begun_h != H) { s_pres_begun = 0; begin_present(W, H); }
-    s_pres_begun = 0;
-    s_pres_last = s_pres_cur;
     /* A 3D capture taken on the GPU during the frame: the bank now holds this frame's 3D target. */
     int cap = sasr_video_gpu_capture();
     if (cap >= 0 && cap < 4) s_bank_t3d[cap] = s_cur3d;
-    SasrSplitFrame sp[2];
-    int split[2];
+    SasrSplitFrame *sp = s_lc.sp;
+    int *split = s_lc.split;
     for (int e = 0; e < 2; e++) split[e] = sasr_video_split(e, &sp[e]);
     int top = sasr_video_top_engine();
+    s_lc.top = top;
     /* UI layout: a UI scene whose two screens are both GPU layers with a kept list, and no 2D
      * content of their own (which the per-polygon layout could not place) apart from a fade. */
     for (int e = 0; e < 2; e++) fx_fade(e, split[e], &sp[e]);
@@ -1399,6 +1430,32 @@ static void compose(int W, int H)
                names[prev_layout], names[s_layout], s_frame_counter, ui_layout_scene(), split[0], split[1], sp[0].used,
                sp[1].used, sp[0].vsrc, sp[1].vsrc, top, screen_snap(&sp[0]) != NULL, screen_snap(&sp[1]) != NULL);
     }
+    for (int e = 0; e < 2; e++) { s_lc.dispcnt[e] = IO32(e ? 0x1000u : 0u); s_lc.frame[e] = NULL; }
+    if (s_layout == SASR_LAYOUT_BLANK || s_layout == SASR_LAYOUT_UI) return;   /* no 2D layer is drawn */
+    /* The same choice as compose_issue's loop: copy exactly the layers it uploads. */
+    for (int scr = 0; scr < 2; scr++) {
+        int e = scr == 0 ? top : !top;
+        if (s_layout == SASR_LAYOUT_MOVIE && scr == 1) continue;
+        int overlay = s_layout == SASR_LAYOUT_RACE && scr == 1;
+        if (split[e] && !overlay) {
+            SasrSplitFrame *f = &sp[e];
+            if (f->used & 16u) f->back = stage(e, SASR_ANCHORS + 1, f->back);
+            if (f->used & 8u) f->fx = stage(e, SASR_ANCHORS, f->fx);
+            for (int a = 0; a < SASR_ANCHORS; a++) if (f->used & (1u << a)) f->front[a] = stage(e, a, f->front[a]);
+        } else s_lc.frame[e] = stage(e, SASR_ANCHORS + 2, sasr_video_frame(e));
+    }
+}
+
+/* With the game running: draw the latched frame into the present target. */
+static void compose_issue(int W, int H)
+{
+    s_compose_t0 = now_ms();
+    if (!s_pres_begun || s_begun_w != W || s_begun_h != H) { s_pres_begun = 0; begin_present(W, H); }
+    s_pres_begun = 0;
+    s_pres_last = s_pres_cur;
+    const SasrSplitFrame *sp = s_lc.sp;
+    const int *split = s_lc.split;
+    int top = s_lc.top;
     ui_mark(-1);
     s_ui_ms[U_PRE] += s_ui_t - s_compose_t0;
     p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);     /* (already bound by begin_present) */
@@ -1424,16 +1481,16 @@ static void compose(int W, int H)
 
 int sasr_glr_layout(void) { return s_layout; }
 
-void sasr_glr_frame(int out_w, int out_h)
+void sasr_glr_latch(int out_w, int out_h)
 {
     s_frame_counter++;
     if (s_frame_counter % 600 == 0) {
         SLOG_I("GL work per frame: %.1f texture decodes (%.0f texels), %.1f unchanged, %.2f 3D frames, %.0f polys, %.1f draws, %.1f 2D uploads; UI layout %.0f polys, %.1f draws",
                s_st.dec / 600.0, s_st.texels / 600.0, s_st.hashed / 600.0, s_st.frames3d / 600.0, s_st.polys / 600.0, s_st.batches / 600.0, s_st.up2d / 600.0,
                s_st.uipolys / 600.0, s_st.uidraws / 600.0);
-        SLOG_I("GL ms per frame: guest-facing %.2f = compose %.2f (2D uploads %.2f) + 3D build %.2f + 3D draw %.2f; present %.2f",
-               s_st.ms[T_TOTAL] / 600.0, s_st.ms[T_COMPOSE] / 600.0, s_st.ms[T_UP2D] / 600.0, s_st.ms[T_BUILD3D] / 600.0,
-               s_st.ms[T_DRAW3D] / 600.0, s_st.ms[T_PRESENT] / 600.0);
+        SLOG_I("GL ms per frame: latch (game stopped) %.2f incl. 3D build %.2f; issue %.2f = compose %.2f (2D uploads %.2f) + 3D draw %.2f; present %.2f",
+               s_st.ms[T_TOTAL] / 600.0, s_st.ms[T_BUILD3D] / 600.0, s_st.ms[T_ISSUE] / 600.0, s_st.ms[T_COMPOSE] / 600.0,
+               s_st.ms[T_UP2D] / 600.0, s_st.ms[T_DRAW3D] / 600.0, s_st.ms[T_PRESENT] / 600.0);
         if (s_st.uipolys)
             SLOG_I("UI ms per frame%s: build %.2f, upload %.2f, backdrop layers %.2f (%u redrawn, %u unchanged), background %.2f, lists %.2f, panels %.2f",
                    (g_sasr_glr_exp & 64) ? " (GPU, glFinish per section)" : "", s_ui_ms[U_BUILD] / 600.0, s_ui_ms[U_UPLOAD] / 600.0,
@@ -1445,19 +1502,36 @@ void sasr_glr_frame(int out_w, int out_h)
         memset(s_ui_ms, 0, sizeof s_ui_ms);
     }
     double t0 = now_ms();
-    if (g_sasr_glr_exp & 1) { p_glFinish(); t0 = now_ms(); }
-    compose(out_w, out_h);
-    if (g_sasr_glr_exp & 1) p_glFinish();
-    double t1 = now_ms();
-    s_st.ms[T_COMPOSE] += t1 - t0;
-    /* Then the 3D for the next frame, from the list swapped in at this VBlank. */
+    ui_layout_latch();
+    memcpy(s_toon_lat, &g_io[0x380], sizeof s_toon_lat);
+    /* The 3D list swapped in at this VBlank (drawn after the composite, which still shows the
+     * previous list's target, like the DS). Built before the 2D decisions: a texture cache flush
+     * here invalidates kept lists, and the decisions must see that. */
     const SasrGxFrame *F = sasr_gx_render_frame();
     if (F != s_last_frame || F->frame_no != s_last_frame_no) {
         s_last_frame = F;
         s_last_frame_no = F->frame_no;
-        render_3d(F);
+        build_3d(F);
     }
+    compose_latch(out_w, out_h);
     s_st.ms[T_TOTAL] += now_ms() - t0;
+}
+
+void sasr_glr_issue(int out_w, int out_h)
+{
+    double t0 = now_ms();
+    if (g_sasr_glr_exp & 1) { p_glFinish(); t0 = now_ms(); }
+    compose_issue(out_w, out_h);
+    if (g_sasr_glr_exp & 1) p_glFinish();
+    s_st.ms[T_COMPOSE] += now_ms() - t0;
+    draw_3d();
+    s_st.ms[T_ISSUE] += now_ms() - t0;
+}
+
+void sasr_glr_frame(int out_w, int out_h)
+{
+    sasr_glr_latch(out_w, out_h);
+    sasr_glr_issue(out_w, out_h);
 }
 
 void sasr_glr_present(int out_w, int out_h)

@@ -15,9 +15,15 @@ typedef struct {
 } SasrGlConfig;
 
 int sasr_glr_init(const SasrGlConfig *cfg);
-/* Once per emulated frame, at VBlank, while the game is stopped (reads guest state): composite the
- * frame just scanned out (2D + the 3D rendered from the previous list) into the present target of
- * out_w x out_h, then render the newly swapped 3D list for the next frame. */
+/* Once per emulated frame, at VBlank: composite the frame just scanned out (2D + the 3D rendered
+ * from the previous list) into the present target of out_w x out_h, then render the newly swapped
+ * 3D list for the next frame. In two halves: sasr_glr_latch reads all guest state it needs (3D
+ * list, registers, texture VRAM, copies of the 2D layers it will upload) and sets the runtime
+ * layout controls for the next frame: call it while the game thread is stopped. sasr_glr_issue
+ * does the GL work from the latched state and may run while the game emulates the next frame.
+ * sasr_glr_frame = both. */
+void sasr_glr_latch(int out_w, int out_h);
+void sasr_glr_issue(int out_w, int out_h);
 void sasr_glr_frame(int out_w, int out_h);
 /* Then, with the game running again: draw the present target to framebuffer 0 (the platform swaps
  * afterwards). Touches no guest state. */

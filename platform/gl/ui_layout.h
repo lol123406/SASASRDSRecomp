@@ -59,6 +59,7 @@ typedef struct { float x0, y0, x1, y1; s32 w; int tex; } UiPoly; /* DS screen-pi
 
 void ui_layout_init(void);                  /* default rules; installs the ROM read hook */
 int ui_layout_load(const char *text);       /* replace the rules; 0 on a parse error (old rules kept) */
+void ui_layout_latch(void);                 /* take the game thread's scene state as this frame's (game stopped) */
 int ui_layout_kind(void);                   /* layout of the current scene (UI_LAYOUT_*) */
 int ui_layout_scene_index(void);            /* current scene's index (-1 = none), for staleness checks */
 const char *ui_layout_scene(void);          /* current scene name ("" = none) */
