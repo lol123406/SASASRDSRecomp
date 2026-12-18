@@ -164,9 +164,15 @@ static void card_request(u32 data)
  * Raw values use the calibration boot.c writes (ADC 0x200 -> pixel 32, 16 ADC units per pixel). */
 static int s_tp_auto;
 
+/* SPI touch word: x bits 0-11, y 12-23, touch bit 24, validity bits 25-26 (TP_VALIDITY_*).
+ * Pen up must report validity INVALID_XY: the game's pad manager (0x020371B4) takes the calibrated
+ * x/y whenever validity says valid, without looking at the touch bit, and the racer's item fire
+ * input (0x0201B026) is "touch x >= 0 && y >= 0". A pen-up sample with validity 0 read as a touch at
+ * (0,0) every frame, so the fire button looked held for the whole race: press-to-fire items never
+ * saw a press, and only fired after a hit reset the racer's controls. */
 static void tp_store_sample(void)
 {
-    u32 v = 0;
+    u32 v = 3u << 25;
     if (g_sasr_touch_down) {
         u32 x = (u32)(0x200 + (g_sasr_touch_x - 32) * 16), y = (u32)(0x200 + (g_sasr_touch_y - 32) * 16);
         v = (x & 0xFFFu) | ((y & 0xFFFu) << 12) | (1u << 24);

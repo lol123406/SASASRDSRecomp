@@ -1,8 +1,14 @@
 # -- port observations and notes --
-
+- the boot splash screen letterbox bezel should match the colours of the splash screen
 
 # -- encountered bugs --
-
+- lap time and best time still shows up above the minimap, this should be moved to the top of the screen
+- race end screen leaves a 1px wide gap between the top and left side of the fake letterbox where you can see graphics behind it
+- after pressing A on the title screen, the old DS layout briefly flashes into view before loading the title screen
+- items cannot be used during a race, and only seem to activate after taking damage
+- racer drop shadow texture will occasionally clip through geometry
+- old ds dual screen layout will occasionally appear between menu and game transitions and show big black bars before readjusting
+- some ui layers might render on the wrong layer, like the timer text on a new lap shows up behind the waterfall near the beginning of whale lagoon
 
 # -- wishlist --
 - Full single screen integration with no weird stretching or cropping for both menus and race UI
@@ -18,3 +24,4 @@
 - frame interpolation for 120fps support
 - implement basic, low-res fitting eyecandy, like stencil shadows, tire tracks and ambient particles
 - natively port android models, textures and maps, toggleable
+- an achievement style popup for challenge unlocks
