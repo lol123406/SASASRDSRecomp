@@ -281,7 +281,8 @@ int g_sasr_glr_exp;     /* debug experiments: bit 0 = glFinish after each sectio
                            bit 3 = no UI layout (title/menus use the dual layout), bit 4 = no native panels,
                            bit 6 = glFinish between draw_ui sections (GPU time per UI section),
                            bit 7 = UI layout: skip the lists, bit 8 = UI layout: skip the background,
-                           bit 9 = every 3D batch through the toon program (no k_fs_3d_std) */
+                           bit 9 = every 3D batch through the toon program (no k_fs_3d_std),
+                           bit 10 = log 3D batch areas (overdraw) + texture wrap changes every 60 lists */
 SasrLayoutParams g_sasr_layout = { 0.42f, 0.015f, 0x2u, 1, 1, 1, 29, 0x1u };
 static u32 s_frame_counter, s_last_frame_no = ~0u;
 /* Work counters, logged every 600 frames: texture decodes / texels, 3D frames / polygons / draw
@@ -369,7 +370,12 @@ static u32 tex_gen(u32 tex, u32 pltt)
 static TexEnt *tc_get(u32 tex, u32 pltt)
 {
     u32 fmt = (tex >> 26) & 7u;
-    u32 k1 = tex & 0x3FF0FFFFu, k2 = fmt == 7 ? 0u : pltt;
+    /* The key keeps the repeat/flip bits (16-19): a texture drawn with two wrap modes gets one GL
+     * texture per mode, so its wrap parameters are set once and never changed while draws that use
+     * it are queued (Tegra 4 waits on the GPU for that: Turbine Loop ran at ~17 ms of 3D draw per
+     * frame on the Shield with one texture flipping between two modes every list). */
+    u32 k1 = tex & 0x3FFFFFFFu, k2 = fmt == 7 ? 0u : pltt;
+    u32 addr = tex & 0x3FF0FFFFu;   /* the image itself (decode / hash) */
     u32 h = (k1 * 2654435761u) ^ (k2 * 40503u);
     TexEnt *e = NULL;
     for (u32 i = 0; i < TEXCACHE_SIZE; i++) {
@@ -393,11 +399,11 @@ static TexEnt *tc_get(u32 tex, u32 pltt)
             /* A write generation change is only a hint (16 KB pages; the game also rewrites
              * unchanged textures): decode and upload only when the bytes really differ. */
             e->gen = g;
-            u64 h = sasr_tex_hash(k1, pltt);
+            u64 h = sasr_tex_hash(addr, pltt);
             if (!fresh && h == e->hash) { s_st.hashed++; return e; }
             e->hash = h;
             s_st.dec++; s_st.texels += (u32)e->w * e->h;
-            sasr_tex_decode_rgba(k1, pltt, s_decode);
+            sasr_tex_decode_rgba(addr, pltt, s_decode);
             p_glBindTexture(GL_TEXTURE_2D, e->id);
             p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, e->w, e->h, GL_RGBA, GL_UNSIGNED_BYTE, s_decode);
         }
@@ -416,6 +422,7 @@ typedef struct { u32 first, count; TexEnt *tex; u32 wrap, mode, trans, zwrite, z
 enum { ZW_OPAQUE_PIXELS = 2 };
 
 static void draw_batch(const Batch *B, float textured, float mode, float aref);
+static u32 s_dbg_wrapchg;   /* debug: texture wrap parameter changes in the current list */
 static void p3_use(int k)
 {
     Prog3 *P = &s_p3[k];
@@ -443,6 +450,7 @@ static void p3_batch(const Batch *B, u32 mode, float aref)
     if (B->tex) {
         p_glBindTexture(GL_TEXTURE_2D, B->tex->id);
         if (B->tex->wrap != (B->wrap | 0x100u)) {
+            s_dbg_wrapchg++;
             B->tex->wrap = B->wrap | 0x100u;
             p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (B->wrap & 1u) ? ((B->wrap & 4u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
             p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (B->wrap & 2u) ? ((B->wrap & 8u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
@@ -478,6 +486,40 @@ static void draw_batch(const Batch *B, float textured, float mode, float aref)
 #define MAX_GL_VTX (SASR_GX_MAX_POLYS * (SASR_GX_MAX_CLIPPED_VERTS - 2) * 3)
 static GlVtx s_vtx[MAX_GL_VTX];
 static Batch s_batch[SASR_GX_MAX_POLYS];
+
+/* Debug (exp bit 1024): every 60 lists, log the covered area of the 3D batches in target pixels
+ * (sum of triangle areas = overdraw), opaque vs translucent, and the largest batches. */
+static void log_batch_area(int nb, float tw, float th)
+{
+    static u32 n;
+    u32 wc = s_dbg_wrapchg;
+    s_dbg_wrapchg = 0;
+    if (n++ % 60u) return;
+    float tot[2] = { 0, 0 }, area[SASR_GX_MAX_POLYS];
+    for (int b = 0; b < nb; b++) {
+        const Batch *B = &s_batch[b];
+        float a = 0;
+        for (u32 i = B->first; i + 2 < B->first + B->count + 0u; i += 3) {
+            const GlVtx *v = &s_vtx[i];
+            if (v[0].w <= 0 || v[1].w <= 0 || v[2].w <= 0) continue;
+            float x0 = v[0].x / v[0].w, y0 = v[0].y / v[0].w, x1 = v[1].x / v[1].w, y1 = v[1].y / v[1].w;
+            float x2 = v[2].x / v[2].w, y2 = v[2].y / v[2].w;
+            a += fabsf((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)) * 0.125f * tw * th;
+        }
+        area[b] = a; tot[B->trans ? 1 : 0] += a;
+    }
+    SLOG_I("3D area @%u: %u wrap changes, %d batches, opaque %.2f screens, translucent %.2f screens (target %dx%d)", s_frame_counter, wc, nb,
+           tot[0] / (tw * th), tot[1] / (tw * th), (int)tw, (int)th);
+    for (int k = 0; k < 6; k++) {
+        int best = -1;
+        for (int b = 0; b < nb; b++) if (area[b] > 0 && (best < 0 || area[b] > area[best])) best = b;
+        if (best < 0) break;
+        const Batch *B = &s_batch[best];
+        SLOG_I("  batch %d: %.2f screens, %u tris, tex %08X, mode %u, trans %u, zwrite %u", best, area[best] / (tw * th),
+               B->count / 3u, B->tex ? B->tex->k1 : 0u, B->mode, B->trans, B->zwrite);
+        area[best] = 0;
+    }
+}
 static PolyRec s_rec[SASR_GX_MAX_POLYS];        /* per drawn polygon, in draw order */
 static UiPoly s_uipoly[SASR_GX_MAX_POLYS];
 static u16 s_order[SASR_GX_MAX_POLYS];
@@ -712,6 +754,7 @@ static void render_3d(const SasrGxFrame *F)
     p_glDisable(GL_DEPTH_TEST);
     p_glDepthMask(GL_TRUE);
     p_glDisableVertexAttribArray(0); p_glDisableVertexAttribArray(1); p_glDisableVertexAttribArray(2);
+    if (g_sasr_glr_exp & 1024) log_batch_area(nb, (float)T->used_w, (float)s_h3d);
     if (g_sasr_glr_exp & 1) p_glFinish();
     s_st.ms[T_DRAW3D] += now_ms() - t_built;
 }
