@@ -142,7 +142,7 @@ static void dump_frame(long n)
 static clock_t s_t0;
 static volatile long s_wd_frames;     /* hang watchdog (Windows) */
 static long s_snd_dump_at = -1;       /* -snddump N: sound channel state at frame N */
-static long s_hash_every, s_state_dump_at = -1;
+static long s_hash_every, s_state_dump_at = -1, s_oam_log_at = -1;
 
 static void on_vblank(void *user)
 {
@@ -153,6 +153,7 @@ static void on_vblank(void *user)
 #endif
     if (s_hash_every > 0 && s_frames % s_hash_every == 0) sasr_state_hash_log(s_frames);
     if (s_state_dump_at == s_frames) sasr_state_dump("build/state_host.bin");
+    if (s_oam_log_at == s_frames) g_sasr_video_oam_log = 1;
     if (s_frames % 60 == 0) {
         double sec = (double)(clock() - s_t0) / CLOCKS_PER_SEC;
         SLOG_I("frame %ld (%.1f fps host), gx cmds %llu, swaps %llu", s_frames, s_frames / (sec > 0 ? sec : 1),
@@ -292,6 +293,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-nothrottle")) s_throttle = 0;
         else if (!strcmp(argv[i], "-hash") && i + 1 < argc) s_hash_every = atol(argv[++i]);   /* state hash every N frames */
         else if (!strcmp(argv[i], "-statedump") && i + 1 < argc) s_state_dump_at = atol(argv[++i]);
+        else if (!strcmp(argv[i], "-oamlog") && i + 1 < argc) s_oam_log_at = atol(argv[++i]);
         else if (!strcmp(argv[i], "-divlog") && i + 1 < argc) g_sasr_div_log = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-fixedrtc")) g_sasr_rtc_fixed = 1767268800u;                /* 2026-01-01 12:00 UTC */
         else if (!strcmp(argv[i], "-hide") && i + 1 < argc) {      /* debug: -hide E:MASK (E 0=A 1=B) */

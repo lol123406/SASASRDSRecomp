@@ -41,6 +41,7 @@ typedef struct {
 
 int g_sasr_video_gpu3d;
 SasrEngineLayout g_sasr_video_layout[2];
+int g_sasr_video_oam_log;
 
 static Engine s_eng[2];
 static int s_capture_active;
@@ -380,18 +381,23 @@ static int render_objs(Engine *E, int y, int allow_v)
 
 /* OBJ groups for widescreen anchoring: OBJs whose boxes touch (within a few pixels) form one HUD
  * element; the element is anchored by where its centre lies (left/right third of the screen),
- * unless it is wide (dialogs, banners), which stays centred. Once per frame, from line 0's OAM. */
+ * unless it is wide (dialogs, banners), which stays centred. Once per frame, from line 0's OAM.
+ * Rotation/scaling OBJs only group with each other, never with plain OBJs: the boost speed
+ * streaks are double-size affine OBJs sweeping across the screen, and one touching POS/LAP or the
+ * item slot made that element wider than 128 px or moved its centre, so it jumped to another
+ * anchor for a frame (the race HUD "flickering side to side" while boosting). */
 static void group_objs(Engine *E)
 {
     enum { GAP = 3 };
     s16 bx0[128], by0[128], bx1[128], by1[128];
-    u8 vis[128], parent[128];
+    u8 vis[128], parent[128], aff[128];
     for (int i = 0; i < 128; i++) {
         const u8 *o = E->oam + i * 8;
         u32 a0 = rd16le(o), a1 = rd16le(o + 2), a2 = rd16le(o + 4);
         int rs = (a0 & 0x100u) != 0;
         u32 shape = (a0 >> 14) & 3u, sz = (a1 >> 14) & 3u;
         parent[i] = (u8)i;
+        aff[i] = (u8)rs;
         E->obj_anchor[i] = SASR_ANCHOR_CENTER;
         vis[i] = !(!rs && (a0 & 0x200u)) && shape != 3 && ((a0 >> 10) & 3u) != 2u;
         if (!vis[i]) continue;
@@ -407,7 +413,7 @@ static void group_objs(Engine *E)
     for (int i = 0; i < 128; i++) {
         if (!vis[i]) continue;
         for (int j = i + 1; j < 128; j++) {
-            if (!vis[j] || bx0[j] > bx1[i] + GAP || bx0[i] > bx1[j] + GAP || by0[j] > by1[i] + GAP || by0[i] > by1[j] + GAP) continue;
+            if (!vis[j] || aff[j] != aff[i] || bx0[j] > bx1[i] + GAP || bx0[i] > bx1[j] + GAP || by0[j] > by1[i] + GAP || by0[i] > by1[j] + GAP) continue;
             int a = i, b = j;
             while (parent[a] != a) a = parent[a];
             while (parent[b] != b) b = parent[b];
@@ -429,7 +435,13 @@ static void group_objs(Engine *E)
         int r = parent[i], w = gx1[r] - gx0[r], cx = (gx0[r] + gx1[r]) / 2;
         E->obj_anchor[i] = (u8)(w > 128 ? SASR_ANCHOR_CENTER : cx < 256 / 3 ? SASR_ANCHOR_LEFT
                                 : cx > 512 / 3 ? SASR_ANCHOR_RIGHT : SASR_ANCHOR_CENTER);
+        if (g_sasr_video_oam_log) {
+            const u8 *o = E->oam + i * 8;
+            SLOG_I("oam e%d #%3d attr %04X %04X %04X  box %4d,%4d-%4d,%4d  group %3d (x %d..%d) anchor %d", E->e, i,
+                   rd16le(o), rd16le(o + 2), rd16le(o + 4), bx0[i], by0[i], bx1[i], by1[i], r, gx0[r], gx1[r], E->obj_anchor[i]);
+        }
     }
+    if (g_sasr_video_oam_log) g_sasr_video_oam_log = 0;
 }
 
 /* ------------------------------------------------------------------ composition */

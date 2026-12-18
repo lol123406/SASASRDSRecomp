@@ -77,6 +77,8 @@ typedef struct {
                                layer by their position (groups = OBJs touching each other) */
 } SasrEngineLayout;
 extern SasrEngineLayout g_sasr_video_layout[2];
+/* Debug: set to 1 and the next OBJ grouping logs every visible OBJ of each engine (then clears). */
+extern int g_sasr_video_oam_log;
 
 /* Split frames generalised to a "GPU layer" (V): the layer the GPU supplies at native resolution.
  *   - engine A, BG0 = 3D in normal display mode: V = the live 3D of this frame;
