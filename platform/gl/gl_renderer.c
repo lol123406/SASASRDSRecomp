@@ -92,6 +92,21 @@ static const char *k_fs_3d =
     "  gl_FragColor = c;\n"
     "}\n";
 
+/* Modulate / decal polygons (nearly all of them): the same results as k_fs_3d for modes 0 and 1,
+ * without its per-pixel branches and toon-table read, which cost Tegra 4 the most in UI scenes
+ * (hundreds of polygons over the whole 720p output). Untextured polygons sample a 1x1 white
+ * texture (1.0 * colour is exact); u_cfg.y = 1 only for textured decal. */
+static const char *k_fs_3d_std =
+    "varying lowp vec4 v_col; varying HP vec2 v_uv;\n"
+    "uniform sampler2D u_tex; uniform vec4 u_cfg; uniform vec4 u_br;\n"
+    "void main() {\n"
+    "  vec4 t = texture2D(u_tex, v_uv);\n"
+    "  vec4 c = mix(t * v_col, vec4(mix(v_col.rgb, t.rgb, t.a), v_col.a), u_cfg.y);\n"
+    "  if (c.a < max(u_cfg.z, u_cfg.w)) discard;\n"
+    "  c.rgb = mix(mix(c.rgb, vec3(1.0), u_br.x), vec3(0.0), u_br.y);\n"
+    "  gl_FragColor = c;\n"
+    "}\n";
+
 static const char *k_vs_2d =
     "attribute vec2 a_pos; attribute vec2 a_uv; varying HP vec2 v_uv;\n"
     "void main() { gl_Position = vec4(a_pos, 0.0, 1.0); v_uv = a_uv; }\n";
@@ -191,8 +206,17 @@ static GLuint link(const char *vs, const char *fs, const char *const *attribs, i
 }
 
 /* ------------------------------------------------------------------ state */
-static GLuint s_prog3d, s_prog2d, s_progsplit, s_progbg;
-static GLint u3_tex, u3_toon, u3_cfg, u3_br, u2_front, u2_cfg, us_k, us_m, us_geo, ub_cfg, ub_ramp;
+static GLuint s_prog2d, s_progsplit, s_progbg;
+/* The two 3D programs: P3_STD (k_fs_3d_std, modes 0/1), P3_TOON (k_fs_3d, toon / highlight; also
+ * the native panels). p3_use switches only when the class changes and keeps each program's u_br. */
+enum { P3_STD, P3_TOON };
+typedef struct { GLuint p; GLint cfg, br; float br_up, br_down; } Prog3;
+static Prog3 s_p3[2];
+static int s_p3_cur = -1;
+static float s_br_up, s_br_down;
+static GLint u3_cfg;      /* the current 3D program's u_cfg (draw_batch) */
+static GLint u3_br;       /* the toon program's u_br (panels) */
+static GLint u2_front, u2_cfg, us_k, us_m, us_geo, ub_cfg, ub_ramp;
 /* 3D vertices: a ring of buffers, so a frame never re-specifies a buffer the GPU may still read
  * (drivers that do not rename, Tegra, stall on that). Quads use client-side arrays (64 bytes). */
 #define N_VBO 3
@@ -222,7 +246,7 @@ typedef struct { GLuint fbo, tex, depth; int used_w; Snapshot snap; } Target3D;
 static Target3D s_t3d[N_T3D];
 static int s_cur3d;                                 /* target with this frame's 3D */
 static int s_bank_t3d[4] = { -1, -1, -1, -1 };      /* VRAM bank A-D -> target holding its capture */
-static GLuint s_tex_toon, s_tex_clear, s_tex_black;
+static GLuint s_tex_toon, s_tex_clear, s_tex_black, s_tex_white;
 /* Textures streamed from the 2D engines every frame, in rings: an upload never targets a texture
  * that an in-flight frame may still sample (drivers stall or copy on that). */
 #define N_RING 3
@@ -239,6 +263,7 @@ static int s_pres_cur;
 static int s_present_w, s_present_h;
 #define s_fbo_present (s_pres_fbo[s_pres_cur])
 #define s_tex_present (s_pres_tex[s_pres_cur])
+static int s_pres_last;     /* the last composited slot (s_pres_cur moves on early: sasr_glr_begin) */
 static int s_w3d, s_h3d;          /* allocation of every 3D target */
 static int s_layout = SASR_LAYOUT_DUAL;
 static u32 s_movie_seen;           /* g_sasr_movie_calls at the last frame */
@@ -253,13 +278,28 @@ static s32 wide_factor(int W, int H) { return (s32)(4096.0 * ((double)W / (doubl
 int g_sasr_glr_probe;
 int g_sasr_glr_exp;     /* debug experiments: bit 0 = glFinish after each section (GPU time per section),
                            bit 1 = skip the 3D draw calls, bit 2 = skip the split composite draws,
-                           bit 3 = no UI layout (title/menus use the dual layout), bit 4 = no native panels */
+                           bit 3 = no UI layout (title/menus use the dual layout), bit 4 = no native panels,
+                           bit 6 = glFinish between draw_ui sections (GPU time per UI section),
+                           bit 7 = UI layout: skip the lists, bit 8 = UI layout: skip the background,
+                           bit 9 = every 3D batch through the toon program (no k_fs_3d_std) */
 SasrLayoutParams g_sasr_layout = { 0.42f, 0.015f, 0x2u, 1, 1, 1, 29, 0x1u };
 static u32 s_frame_counter, s_last_frame_no = ~0u;
 /* Work counters, logged every 600 frames: texture decodes / texels, 3D frames / polygons / draw
  * calls, 2D layer uploads. */
 static struct { u32 dec, texels, hashed, frames3d, polys, batches, up2d, uipolys, uidraws; double ms[6]; } s_st;
 enum { T_UP2D, T_COMPOSE, T_PRESENT, T_BUILD3D, T_DRAW3D, T_TOTAL };   /* s_st.ms sections */
+/* draw_ui sections (ms, logged with the rest; with debug exp bit 6 each ends with glFinish, so the
+ * numbers are GPU time): vertex build, upload, backdrop layers, background, lists, panels. */
+enum { U_BUILD, U_UPLOAD, U_BDLAYER, U_BACKGROUND, U_LISTS, U_PANELS, U_PRE, U_CLEAR, U_N };
+static double s_ui_ms[U_N], s_ui_t;
+static double now_ms(void);
+static void ui_mark(int sec)
+{
+    if (g_sasr_glr_exp & 64) p_glFinish();
+    double t = now_ms();
+    if (sec >= 0) s_ui_ms[sec] += t - s_ui_t;
+    s_ui_t = t;
+}
 
 static double now_ms(void)
 {
@@ -374,6 +414,49 @@ typedef struct { u32 first, count; TexEnt *tex; u32 wrap, mode, trans, zwrite, z
  * pixel, depth always written). Without it the lap-time digits and the item boxes' "?" are
  * painted over by later translucent map polygons (waterfalls, glass) behind them. */
 enum { ZW_OPAQUE_PIXELS = 2 };
+
+static void draw_batch(const Batch *B, float textured, float mode, float aref);
+static void p3_use(int k)
+{
+    Prog3 *P = &s_p3[k];
+    if (s_p3_cur != k) { p_glUseProgram(P->p); s_p3_cur = k; u3_cfg = P->cfg; }
+    if (P->br_up != s_br_up || P->br_down != s_br_down) {
+        P->br_up = s_br_up; P->br_down = s_br_down;
+        p_glUniform4f(P->br, s_br_up, s_br_down, 0.0f, 0.0f);
+    }
+}
+
+/* Start a pass of 3D batches (another program may have been in use since). */
+static void p3_begin(float up, float down)
+{
+    s_p3_cur = -1;
+    s_br_up = up; s_br_down = down;
+    s_p3[P3_TOON].br_up = -1.0f;     /* the native panels set the toon program's u_br themselves */
+    p_glActiveTexture(GL_TEXTURE1);
+    p_glBindTexture(GL_TEXTURE_2D, s_tex_toon);
+    p_glActiveTexture(GL_TEXTURE0);
+}
+
+/* Bind a batch's texture (white for untextured polygons) and pick its program. */
+static void p3_batch(const Batch *B, u32 mode, float aref)
+{
+    if (B->tex) {
+        p_glBindTexture(GL_TEXTURE_2D, B->tex->id);
+        if (B->tex->wrap != (B->wrap | 0x100u)) {
+            B->tex->wrap = B->wrap | 0x100u;
+            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (B->wrap & 1u) ? ((B->wrap & 4u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
+            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (B->wrap & 2u) ? ((B->wrap & 8u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
+        }
+    }
+    if (mode >= 2 || (g_sasr_glr_exp & 512)) {
+        p3_use(P3_TOON);
+        draw_batch(B, B->tex ? 1.0f : 0.0f, (float)mode, aref);
+    } else {
+        if (!B->tex) p_glBindTexture(GL_TEXTURE_2D, s_tex_white);
+        p3_use(P3_STD);
+        draw_batch(B, 1.0f, B->tex && mode == 1 ? 1.0f : 0.0f, aref);
+    }
+}
 
 static void draw_batch(const Batch *B, float textured, float mode, float aref)
 {
@@ -609,7 +692,6 @@ static void render_3d(const SasrGxFrame *F)
 
     s_st.frames3d++; s_st.polys += F->npoly; s_st.batches += (u32)nb;
     upload_toon();
-    p_glUseProgram(s_prog3d);
     p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo[s_vbo_next]);
     s_vbo_next = (s_vbo_next + 1) % N_VBO;
     p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * sizeof(GlVtx)), s_vtx, GL_STREAM_DRAW);
@@ -617,27 +699,14 @@ static void render_3d(const SasrGxFrame *F)
     p_glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GlVtx), (const void *)offsetof(GlVtx, x));
     p_glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GlVtx), (const void *)offsetof(GlVtx, r));
     p_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GlVtx), (const void *)offsetof(GlVtx, s));
-    p_glActiveTexture(GL_TEXTURE1);
-    p_glBindTexture(GL_TEXTURE_2D, s_tex_toon);
-    p_glActiveTexture(GL_TEXTURE0);
-    p_glUniform1i(u3_tex, 0);
-    p_glUniform1i(u3_toon, 1);
-    p_glUniform4f(u3_br, 0.0f, 0.0f, 0.0f, 0.0f);
+    p3_begin(0.0f, 0.0f);
     p_glEnable(GL_DEPTH_TEST);
     int blending = (disp3d & 8u) != 0;
     for (int b = 0; b < nb; b++) {
         const Batch *B = &s_batch[b];
-        if (B->tex) {
-            p_glBindTexture(GL_TEXTURE_2D, B->tex->id);
-            if (B->tex->wrap != (B->wrap | 0x100u)) {
-                B->tex->wrap = B->wrap | 0x100u;
-                p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (B->wrap & 1u) ? ((B->wrap & 4u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
-                p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (B->wrap & 2u) ? ((B->wrap & 8u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
-            }
-        }
         u32 mode = B->mode == 2 ? ((disp3d & 2u) ? 3u : 2u) : B->mode;
         if (B->trans && blending) p_glEnable(GL_BLEND); else p_glDisable(GL_BLEND);
-        if (!(g_sasr_glr_exp & 2)) draw_batch(B, B->tex ? 1.0f : 0.0f, (float)mode, aref);
+        if (!(g_sasr_glr_exp & 2)) p3_batch(B, mode, aref);
     }
     p_glDisable(GL_BLEND);
     p_glDisable(GL_DEPTH_TEST);
@@ -945,10 +1014,24 @@ static UiXform s_uixf[SASR_GX_MAX_POLYS];
 static u8 s_uivis[SASR_GX_MAX_POLYS];
 
 /* Backdrop layers (one per screen): the polygons the rules send to the backdrop, drawn at the 3D
- * scale, re-drawn only when the screen shows a new list. */
-static GLuint s_bd_fbo[2], s_bd_tex[2];
-static int s_bd_w, s_bd_h;
+ * scale. Re-drawn only when what they would draw changes (s_bd_key: vertices, texture contents,
+ * state), not at every new list: the menus re-submit the same background every other frame per
+ * screen. A change renders into the next slot of a 3-deep ring, never into the texture the GPU may
+ * still be sampling for the previous frame (Tegra 4 stalls the CPU until the GPU is done
+ * otherwise: that was the menus' 5-7 ms "GL issue" on the Shield). s_bd_tex = the current slot. */
+#define N_BD 3
+static GLuint s_bd_fbo[2][N_BD], s_bd_ring[2][N_BD], s_bd_tex[2];
+static int s_bd_slot_w[2][N_BD], s_bd_slot_h[2][N_BD], s_bd_cur[2];
 static u32 s_bd_gen[2], s_bd_ok[2];
+static u64 s_bd_key[2];
+static u32 s_bd_redraws, s_bd_skips;      /* counters, logged with the UI times */
+
+static u64 fnv64(u64 h, const void *p, size_t n)
+{
+    const u8 *b = (const u8 *)p;
+    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001B3ull;
+    return h;
+}
 
 static void bind_ui_vbo(void)
 {
@@ -968,25 +1051,29 @@ static void unbind_ui_vbo(void)
 /* Draw one pass's batches (3D program, UI vertex buffer bound). */
 static void draw_ui_batches(const Batch *bt, int n, const Snapshot *P, float up, float down)
 {
-    p_glUseProgram(s_prog3d);
-    p_glActiveTexture(GL_TEXTURE1);
-    p_glBindTexture(GL_TEXTURE_2D, s_tex_toon);
-    p_glActiveTexture(GL_TEXTURE0);
-    p_glUniform4f(u3_br, up, down, 0.0f, 0.0f);
+    p3_begin(up, down);
     int blending = (P->disp3d & 8u) != 0;
     for (int b = 0; b < n; b++) {
         const Batch *B = &bt[b];
-        if (B->tex) {
-            p_glBindTexture(GL_TEXTURE_2D, B->tex->id);
-            if (B->tex->wrap != (B->wrap | 0x100u)) {
-                B->tex->wrap = B->wrap | 0x100u;
-                p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (B->wrap & 1u) ? ((B->wrap & 4u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
-                p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (B->wrap & 2u) ? ((B->wrap & 8u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
-            }
-        }
         u32 mode = B->mode == 2 ? ((P->disp3d & 2u) ? 3u : 2u) : B->mode;
         if (B->trans && blending) p_glEnable(GL_BLEND); else p_glDisable(GL_BLEND);
-        draw_batch(B, B->tex ? 1.0f : 0.0f, (float)mode, P->aref);
+        int probe = (g_sasr_glr_exp & 64) && s_frame_counter % 600 == 300;
+        double t0 = 0;
+        if (probe) { p_glFinish(); t0 = now_ms(); }
+        p3_batch(B, mode, P->aref);
+        if (probe) {
+            /* Debug: per-batch GPU time and output-pixel bounding box (one frame per 600). */
+            p_glFinish();
+            float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+            for (u32 k = B->first; k < B->first + B->count; k++) {
+                const GlVtx *v = &s_uivtx[k];
+                float x = v->w != 0.0f ? v->x / v->w : 0.0f, y = v->w != 0.0f ? v->y / v->w : 0.0f;
+                if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+            }
+            SLOG_I("ui batch %2d: %3u vtx tex %dx%d mode %u trans %u zw %u blend %d  ndc %.2f,%.2f..%.2f,%.2f  %.3f ms", b, B->count,
+                   B->tex ? B->tex->w : 0, B->tex ? B->tex->h : 0, mode, B->trans, B->zwrite, B->trans && blending, x0, y0, x1, y1,
+                   now_ms() - t0);
+        }
     }
     p_glDisable(GL_BLEND);
     p_glDepthMask(GL_TRUE);
@@ -1050,6 +1137,7 @@ static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
     float up[2], down[2];
     const Snapshot *S[2];
     int stale[2];
+    ui_mark(-1);
     for (int scr = 0; scr < 2; scr++) {
         int e = scr == 0 ? top : !top;
         screen_fade(e, &sp[e], &up[scr], &down[scr]);
@@ -1104,38 +1192,61 @@ static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
     }
     s_st.uipolys += (u32)((S[0] ? S[0]->nrec : 0) + (S[1] ? S[1]->nrec : 0));
     s_st.uidraws += (u32)(nb[0] + nb[1] + nbd[0] + nbd[1]);
+    ui_mark(U_BUILD);
     if (nv) {
         p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_ui[s_vbo_ui_next]);
         s_vbo_ui_next = (s_vbo_ui_next + 1) % N_VBO;
         p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * sizeof(GlVtx)), s_uivtx, GL_STREAM_DRAW);
         upload_toon();
     }
+    ui_mark(U_UPLOAD);
     /* Backdrop layers. */
     int want_w = s_base_w, want_h = s_base_h;
     for (int scr = 0; scr < 2; scr++) {
         if (!S[scr] || !redraw_bd[scr]) continue;
-        if (!s_bd_fbo[scr] || s_bd_w != want_w) {
-            if (!s_bd_fbo[scr]) p_glGenFramebuffers(1, &s_bd_fbo[scr]);
-            p_glBindFramebuffer(GL_FRAMEBUFFER, s_bd_fbo[scr]);
-            if (s_bd_tex[scr]) {
-                p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-                p_glDeleteTextures(1, &s_bd_tex[scr]);
-            }
-            s_bd_tex[scr] = new_texture(want_w, want_h, GL_LINEAR, NULL);
-            p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_bd_tex[scr], 0);
-            if (scr == 1) { s_bd_w = want_w; s_bd_h = want_h; }
+        s_bd_gen[scr] = S[scr]->gen;
+        /* What this layer would draw: unchanged = keep the current slot. */
+        u64 key = 0xCBF29CE484222325ull ^ (u64)nbd[scr];
+        key = fnv64(key, &want_w, sizeof want_w);
+        key = fnv64(key, &want_h, sizeof want_h);
+        key = fnv64(key, &S[scr]->disp3d, sizeof S[scr]->disp3d);
+        key = fnv64(key, &S[scr]->aref, sizeof S[scr]->aref);
+        key = fnv64(key, &g_io[0x380], 64);           /* toon table (toon / highlight polygons) */
+        for (int b = 0; b < nbd[scr]; b++) {
+            const Batch *B = &s_uibatch_bd[scr][b];
+            u32 st[6] = { B->count, B->wrap, B->mode, B->trans, B->zwrite, B->zequal };
+            key = fnv64(key, st, sizeof st);
+            if (B->tex) { key = fnv64(key, &B->tex->id, sizeof B->tex->id); key = fnv64(key, &B->tex->hash, sizeof B->tex->hash); }
+            key = fnv64(key, &s_uivtx[B->first], sizeof(GlVtx) * B->count);
         }
-        p_glBindFramebuffer(GL_FRAMEBUFFER, s_bd_fbo[scr]);
+        if (s_bd_ok[scr] && key == s_bd_key[scr]) { s_bd_skips++; continue; }
+        if (!nbd[scr]) { s_bd_ok[scr] = 0; s_bd_key[scr] = key; continue; }
+        s_bd_redraws++;
+        int k = (s_bd_cur[scr] + 1) % N_BD;
+        if (!s_bd_fbo[scr][k] || s_bd_slot_w[scr][k] != want_w || s_bd_slot_h[scr][k] != want_h) {
+            if (!s_bd_fbo[scr][k]) p_glGenFramebuffers(1, &s_bd_fbo[scr][k]);
+            p_glBindFramebuffer(GL_FRAMEBUFFER, s_bd_fbo[scr][k]);
+            if (s_bd_ring[scr][k]) {
+                p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+                p_glDeleteTextures(1, &s_bd_ring[scr][k]);
+            }
+            s_bd_ring[scr][k] = new_texture(want_w, want_h, GL_LINEAR, NULL);
+            p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_bd_ring[scr][k], 0);
+            s_bd_slot_w[scr][k] = want_w; s_bd_slot_h[scr][k] = want_h;
+        }
+        s_bd_cur[scr] = k;
+        s_bd_tex[scr] = s_bd_ring[scr][k];
+        s_bd_key[scr] = key;
+        s_bd_ok[scr] = 1;
+        p_glBindFramebuffer(GL_FRAMEBUFFER, s_bd_fbo[scr][k]);
         p_glViewport(0, 0, want_w, want_h);
         p_glClearColor(0, 0, 0, 0);
         p_glClear(GL_COLOR_BUFFER_BIT);
-        s_bd_gen[scr] = S[scr]->gen;
-        s_bd_ok[scr] = nbd[scr] > 0;
-        if (!nbd[scr]) continue;
         bind_ui_vbo();
         draw_ui_batches(s_uibatch_bd[scr], nbd[scr], S[scr], 0.0f, 0.0f);
         unbind_ui_vbo();
     }
+    ui_mark(U_BDLAYER);
     p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);
     p_glViewport(0, 0, W, H);
     /* Background: the screens' backdrops, over the gradient while one is not ready yet. */
@@ -1153,8 +1264,9 @@ static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
             draw_quad(-1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f);
         }
     }
-    draw_backdrop(W, H, up, down);
-    if (nb[0] || nb[1]) {
+    if (!(g_sasr_glr_exp & 256)) draw_backdrop(W, H, up, down);
+    ui_mark(U_BACKGROUND);
+    if ((nb[0] || nb[1]) && !(g_sasr_glr_exp & 128)) {
         bind_ui_vbo();
         p_glEnable(GL_DEPTH_TEST);
         for (int scr = 0; scr < 2; scr++) {
@@ -1167,10 +1279,17 @@ static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
         unbind_ui_vbo();
     }
     /* Native panels (stats, map) in front, faded with the top screen. */
+    ui_mark(U_LISTS);
     if (!(g_sasr_glr_exp & 16)) ui_panels_draw(W, H, now_ms(), up[0], down[0]);
+    ui_mark(U_PANELS);
 }
 
-static void compose(int W, int H)
+/* Start the next present target: size the ring, advance it, bind and clear. Touches no guest
+ * state, so a platform calls it ahead of the frame (sasr_glr_begin, right after the swap): Tegra 4
+ * blocks a frame's first GL command until an earlier frame has gone through the display chain, and
+ * that wait then overlaps emulation instead of stopping the game. */
+static int s_pres_begun, s_begun_w, s_begun_h;
+static void begin_present(int W, int H)
 {
     if (W != s_present_w || H != s_present_h) {
         for (int i = 0; i < N_PRES; i++) {
@@ -1192,6 +1311,25 @@ static void compose(int W, int H)
         s_present_w = W; s_present_h = H;
     }
     s_pres_cur = (s_pres_cur + 1) % N_PRES;
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);
+    p_glViewport(0, 0, W, H);
+    p_glClearColor(0.08f, 0.08f, 0.1f, 1.0f);
+    p_glClear(GL_COLOR_BUFFER_BIT);
+    s_pres_begun = 1; s_begun_w = W; s_begun_h = H;
+}
+
+void sasr_glr_begin(int out_w, int out_h)
+{
+    if (!s_pres_begun) begin_present(out_w, out_h);
+}
+
+static double s_compose_t0;
+static void compose(int W, int H)
+{
+    s_compose_t0 = now_ms();
+    if (!s_pres_begun || s_begun_w != W || s_begun_h != H) { s_pres_begun = 0; begin_present(W, H); }
+    s_pres_begun = 0;
+    s_pres_last = s_pres_cur;
     /* A 3D capture taken on the GPU during the frame: the bank now holds this frame's 3D target. */
     int cap = sasr_video_gpu_capture();
     if (cap >= 0 && cap < 4) s_bank_t3d[cap] = s_cur3d;
@@ -1218,16 +1356,17 @@ static void compose(int W, int H)
                names[prev_layout], names[s_layout], s_frame_counter, ui_layout_scene(), split[0], split[1], sp[0].used,
                sp[1].used, sp[0].vsrc, sp[1].vsrc, top, screen_snap(&sp[0]) != NULL, screen_snap(&sp[1]) != NULL);
     }
-    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);
+    ui_mark(-1);
+    s_ui_ms[U_PRE] += s_ui_t - s_compose_t0;
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);     /* (already bound by begin_present) */
     p_glViewport(0, 0, W, H);
+    ui_mark(U_CLEAR);
     if (s_layout == SASR_LAYOUT_BLANK) {
         p_glClearColor((float)(s_blank_rgb & 255u) / 255.0f, (float)((s_blank_rgb >> 8) & 255u) / 255.0f,
                        (float)((s_blank_rgb >> 16) & 255u) / 255.0f, 1.0f);
         p_glClear(GL_COLOR_BUFFER_BIT);
         return;
     }
-    p_glClearColor(0.08f, 0.08f, 0.1f, 1.0f);
-    p_glClear(GL_COLOR_BUFFER_BIT);
     if (s_layout == SASR_LAYOUT_UI) { draw_ui(sp, top, W, H); return; }
     for (int scr = 0; scr < 2; scr++) {
         int e = scr == 0 ? top : !top;
@@ -1252,7 +1391,15 @@ void sasr_glr_frame(int out_w, int out_h)
         SLOG_I("GL ms per frame: guest-facing %.2f = compose %.2f (2D uploads %.2f) + 3D build %.2f + 3D draw %.2f; present %.2f",
                s_st.ms[T_TOTAL] / 600.0, s_st.ms[T_COMPOSE] / 600.0, s_st.ms[T_UP2D] / 600.0, s_st.ms[T_BUILD3D] / 600.0,
                s_st.ms[T_DRAW3D] / 600.0, s_st.ms[T_PRESENT] / 600.0);
+        if (s_st.uipolys)
+            SLOG_I("UI ms per frame%s: build %.2f, upload %.2f, backdrop layers %.2f (%u redrawn, %u unchanged), background %.2f, lists %.2f, panels %.2f",
+                   (g_sasr_glr_exp & 64) ? " (GPU, glFinish per section)" : "", s_ui_ms[U_BUILD] / 600.0, s_ui_ms[U_UPLOAD] / 600.0,
+                   s_ui_ms[U_BDLAYER] / 600.0, s_bd_redraws, s_bd_skips, s_ui_ms[U_BACKGROUND] / 600.0, s_ui_ms[U_LISTS] / 600.0,
+                   s_ui_ms[U_PANELS] / 600.0);
+        SLOG_I("compose ms per frame: before the present target %.2f, bind %.2f", s_ui_ms[U_PRE] / 600.0, s_ui_ms[U_CLEAR] / 600.0);
+        s_bd_redraws = s_bd_skips = 0;
         memset(&s_st, 0, sizeof s_st);
+        memset(s_ui_ms, 0, sizeof s_ui_ms);
     }
     double t0 = now_ms();
     if (g_sasr_glr_exp & 1) { p_glFinish(); t0 = now_ms(); }
@@ -1279,7 +1426,7 @@ void sasr_glr_present(int out_w, int out_h)
     p_glViewport(0, 0, out_w, out_h);
     p_glUseProgram(s_prog2d);
     p_glActiveTexture(GL_TEXTURE0);
-    p_glBindTexture(GL_TEXTURE_2D, s_tex_present);
+    p_glBindTexture(GL_TEXTURE_2D, s_pres_tex[s_pres_last]);
     p_glUniform4f(u2_cfg, 0.0f, 0.0f, 0.0f, 0.0f);
     draw_quad(-1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f);
     s_st.ms[T_PRESENT] += now_ms() - t0;
@@ -1287,7 +1434,7 @@ void sasr_glr_present(int out_w, int out_h)
 
 void sasr_glr_read(u32 *rgba, int w, int h)
 {
-    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_pres_fbo[s_pres_last]);
     p_glPixelStorei(GL_PACK_ALIGNMENT, 4);
     p_glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     for (int y = 0; y < h / 2; y++)
@@ -1324,7 +1471,19 @@ int sasr_glr_init(const SasrGlConfig *cfg)
            (const char *)p_glGetString(GL_RENDERER), s_base_w, s_base_h);
     static const char *const a3[] = { "a_pos", "a_col", "a_uv" };
     static const char *const a2[] = { "a_pos", "a_uv" };
-    s_prog3d = link(k_vs_3d, k_fs_3d, a3, 3);
+    s_p3[P3_STD].p = link(k_vs_3d, k_fs_3d_std, a3, 3);
+    s_p3[P3_TOON].p = link(k_vs_3d, k_fs_3d, a3, 3);
+    for (int k = 0; k < 2; k++) {
+        Prog3 *P = &s_p3[k];
+        P->cfg = p_glGetUniformLocation(P->p, "u_cfg");
+        P->br = p_glGetUniformLocation(P->p, "u_br");
+        P->br_up = P->br_down = 0.0f;
+        p_glUseProgram(P->p);
+        p_glUniform1i(p_glGetUniformLocation(P->p, "u_tex"), 0);
+        p_glUniform1i(p_glGetUniformLocation(P->p, "u_toon"), 1);   /* (-1 in P3_STD: ignored) */
+        p_glUniform4f(P->br, 0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    u3_br = s_p3[P3_TOON].br;
     s_prog2d = link(k_vs_2d, k_fs_2d, a2, 2);
     s_progsplit = link(k_vs_split, k_fs_split, a2, 2);
     s_progbg = link(k_vs_2d, k_fs_bg, a2, 2);
@@ -1332,10 +1491,6 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     ub_ramp = p_glGetUniformLocation(s_progbg, "u_ramp");
     p_glUseProgram(s_progbg);
     p_glUniform1i(p_glGetUniformLocation(s_progbg, "u_front"), 0);
-    u3_tex = p_glGetUniformLocation(s_prog3d, "u_tex");
-    u3_toon = p_glGetUniformLocation(s_prog3d, "u_toon");
-    u3_cfg = p_glGetUniformLocation(s_prog3d, "u_cfg");
-    u3_br = p_glGetUniformLocation(s_prog3d, "u_br");
     u2_front = p_glGetUniformLocation(s_prog2d, "u_front");
     u2_cfg = p_glGetUniformLocation(s_prog2d, "u_cfg");
     us_k = p_glGetUniformLocation(s_progsplit, "u_k");
@@ -1349,7 +1504,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     p_glGenBuffers(N_VBO, s_vbo);
     p_glGenBuffers(N_VBO, s_vbo_ui);
     ui_layout_init();
-    ui_panels_init(s_prog3d, u3_cfg, u3_br);
+    ui_panels_init(s_p3[P3_TOON].p, s_p3[P3_TOON].cfg, s_p3[P3_TOON].br);
 
     /* 3D target: wide enough for 16:9 from the start (reallocated if a wider frame comes). */
     if (!alloc_3d_targets(width_3d(wide_factor(16, 9)))) return 0;
@@ -1363,7 +1518,8 @@ int sasr_glr_init(const SasrGlConfig *cfg)
         ring_init(&s_ring_back[e]);
         ring_init(&s_ring_fx[e]);
     }
-    static const u32 clear_px = 0, black_px = 0xFF000000u;
+    static const u32 clear_px = 0, black_px = 0xFF000000u, white_px = 0xFFFFFFFFu;
+    s_tex_white = new_texture(1, 1, GL_NEAREST, &white_px);
     s_tex_clear = new_texture(1, 1, GL_NEAREST, &clear_px);
     s_tex_black = new_texture(1, 1, GL_NEAREST, &black_px);
     p_glPixelStorei(GL_UNPACK_ALIGNMENT, 4);

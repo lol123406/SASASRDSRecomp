@@ -426,6 +426,7 @@ static void render_if_pending(void)
         double t1 = now_ms();
         sasr_glr_present(s_win_w, s_win_h);
         eglSwapBuffers(s_dpy, s_surf);
+        sasr_glr_begin(s_win_w, s_win_h);   /* next present target: any driver throttle waits here */
         s_gl_ms += t1 - t0;
         s_swap_ms += now_ms() - t1;
     }

@@ -22,6 +22,10 @@ void sasr_glr_frame(int out_w, int out_h);
 /* Then, with the game running again: draw the present target to framebuffer 0 (the platform swaps
  * afterwards). Touches no guest state. */
 void sasr_glr_present(int out_w, int out_h);
+/* Optional, after the swap: start the next frame's present target (no guest state), so the
+ * driver's frame throttle (Tegra) is waited out while the game runs. sasr_glr_frame does it
+ * itself when it was not called. */
+void sasr_glr_begin(int out_w, int out_h);
 /* Read the last composited frame (bottom-up rows flipped to top-down), RGBA8. */
 void sasr_glr_read(u32 *rgba, int w, int h);
 /* Screen rectangles of the last layout, in window pixels, top-left origin: [0] top, [1] bottom

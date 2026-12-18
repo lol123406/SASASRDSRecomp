@@ -122,6 +122,7 @@ int sasr_win_frame(int throttle)
     sasr_glr_frame(s_w > 0 ? s_w : 1, s_h > 0 ? s_h : 1);
     sasr_glr_present(s_w > 0 ? s_w : 1, s_h > 0 ? s_h : 1);
     SwapBuffers(s_hdc);
+    sasr_glr_begin(s_w > 0 ? s_w : 1, s_h > 0 ? s_h : 1);
     if (throttle && !s_fast) {
         /* DS frame rate: 33513982 Hz / (2130 * 263) = 59.8261 Hz. */
         LONGLONG period = (LONGLONG)((double)s_freq.QuadPart * (2130.0 * 263.0) / 33513982.0);
