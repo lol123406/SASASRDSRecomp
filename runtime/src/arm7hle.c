@@ -4,6 +4,7 @@
 #include <string.h>
 #include <time.h>
 #include "sasr/runtime.h"
+#include "sasr/sound.h"
 
 void sasr_trace_dump(int n);
 static void fw_build(void);
@@ -32,6 +33,7 @@ void sasr_arm7_reset(void)
      * Claim every service tag on the ARM7 side: unimplemented requests then show up in the log. */
     wr32(0x027FFF8Cu, 0xFFFFFFFEu);
     fw_build();
+    sasr_snd_reset();
 }
 
 void sasr_arm7_ipcsync(u32 arm9_out, int irq)
@@ -152,71 +154,7 @@ static void card_request(u32 data)
 }
 
 /* ------------------------------------------------------------------ SOUND (NitroSDK snd, tag 7)
- * The ARM9 sends the address of a linked list of SNDCommand {next, id, arg[4]} (24 bytes). The
- * ARM7 driver executes them and advances SNDSharedWork.finishCommandTag (+0), which the ARM9 polls.
- * Stage 1 (bring-up): no audio yet. Commands are walked, the shared work area is learned and the
- * finish tag advanced; each command id is logged once. The native sequencer/mixer replaces this. */
-static u32 s_snd_shared;
-
-/* Alarms (SND_COMMAND_SETUP_ALARM 18: alarmNo, tick, period, id; START_TIMER 12 / STOP_TIMER 13:
- * chMask, capMask, alarmMask, flags). Ticks are OSTicks (64 bus cycles). When an alarm fires the
- * ARM7 driver sends `alarmNo | id << 8` on the SOUND tag; SNDi_CallAlarmHandler (0x020D97B8)
- * checks the id and calls the handler (the movie player uses one as its audio clock). */
-#define SND_ALARMS 8
-#define OSTICK_CYCLES 64u
-static struct { u32 tick, period, id; int active; u64 when; } s_alarm[SND_ALARMS];
-
-static void alarm_resched(void)
-{
-    u64 m = ~(u64)0;
-    for (int i = 0; i < SND_ALARMS; i++) if (s_alarm[i].active && s_alarm[i].when < m) m = s_alarm[i].when;
-    if (m == ~(u64)0) sasr_unsched(EV_SND_ALARM); else sasr_sched(EV_SND_ALARM, m);
-}
-
-void sasr_arm7_snd_alarm_event(void)
-{
-    u64 now = sasr_now();
-    for (int i = 0; i < SND_ALARMS; i++) {
-        if (!s_alarm[i].active || s_alarm[i].when > now) continue;
-        reply(7, (u32)i | ((s_alarm[i].id & 0xFFu) << 8));
-        if (s_alarm[i].period) s_alarm[i].when += (u64)s_alarm[i].period * OSTICK_CYCLES;
-        else s_alarm[i].active = 0;
-    }
-    alarm_resched();
-}
-
-static void snd_timer(u32 alarm_mask, int start)
-{
-    u64 now = sasr_now();
-    for (int i = 0; i < SND_ALARMS; i++) {
-        if (!(alarm_mask & (1u << i))) continue;
-        s_alarm[i].active = start;
-        if (start) s_alarm[i].when = now + (u64)(s_alarm[i].tick ? s_alarm[i].tick : 1u) * OSTICK_CYCLES;
-    }
-    alarm_resched();
-}
-
-static void snd_commands(u32 list)
-{
-    for (int guard = 0; list && guard < 4096; guard++) {
-        u32 next = rd32(list), id = rd32(list + 4u);
-        u32 a0 = rd32(list + 8u), a1 = rd32(list + 12u), a2 = rd32(list + 16u), a3 = rd32(list + 20u);
-        sasr_log_once(0x5D000000u | id, "SND command %u args %08X %08X %08X %08X", id, a0, a1, a2, a3);
-        switch (id) {
-        case 29:                                    /* SHARED_WORK */
-            if ((a0 >> 24) == 0x02) { s_snd_shared = a0; SLOG_I("ARM7 HLE: sound shared work at %08X", a0); }
-            break;
-        case 18:                                    /* SETUP_ALARM */
-            if (a0 < SND_ALARMS) { s_alarm[a0].tick = a1; s_alarm[a0].period = a2; s_alarm[a0].id = a3; s_alarm[a0].active = 0; }
-            break;
-        case 12: snd_timer(a2, 1); break;           /* START_TIMER */
-        case 13: snd_timer(a2, 0); break;           /* STOP_TIMER */
-        default: break;
-        }
-        list = next;
-    }
-    if (s_snd_shared) wr32(s_snd_shared, rd32(s_snd_shared) + 1u);
-}
+ * The native sound driver (runtime/src/sound/) takes the command lists and wake-ups. */
 
 /* ------------------------------------------------------------------ TOUCHPANEL (NitroSDK tp, tag 6)
  * ARM9 side: init 0x020D9C8C, FIFO callback 0x020D9B20. Request: bit 25 start / bit 24 end of a
@@ -359,7 +297,7 @@ void sasr_arm7_fifo_recv(u32 word)
     case 4: nvram_request(data); return;
     case TAG_RTC: rtc_request(data); return;
     case 6: tp_request(data); return;
-    case 7: if (data) snd_commands(data); return;
+    case 7: sasr_snd_fifo(data); return;
     case 11: card_request(data); return;
     default: break;
     }

@@ -64,6 +64,9 @@ add_library(sasr_runtime STATIC
   runtime/src/video/raster3d.c
   runtime/src/video/texture.c
   runtime/src/arm7hle.c
+  runtime/src/sound/snd_driver.c
+  runtime/src/sound/snd_hw.c
+  runtime/src/sound/snd_tables.c
   runtime/src/log.c
   runtime/src/coro.c
   runtime/src/threads.c
@@ -73,9 +76,9 @@ target_include_directories(sasr_runtime PUBLIC runtime/include)
 target_compile_options(sasr_runtime PRIVATE ${SASR_WARN} -fwrapv)
 
 if(SASR_BUILD_HOST)
-  add_executable(sasr_host platform/host/main.c platform/host/win_gl.c platform/gl/gl_renderer.c platform/gl/ui_layout.c platform/gl/ui_panels.c)
+  add_executable(sasr_host platform/host/main.c platform/host/win_gl.c platform/host/audio_win.c platform/gl/gl_renderer.c platform/gl/ui_layout.c platform/gl/ui_panels.c)
   if(WIN32)
-    target_link_libraries(sasr_host PRIVATE opengl32 gdi32 user32)
+    target_link_libraries(sasr_host PRIVATE opengl32 gdi32 user32 winmm)
   endif()
   # Generated code and runtime reference each other.
   target_link_libraries(sasr_host PRIVATE sasr_runtime sasr_gen sasr_runtime)
@@ -88,9 +91,9 @@ if(ANDROID)
   target_include_directories(native_app_glue PUBLIC ${ANDROID_NDK}/sources/android/native_app_glue)
   # The glue's entry point is renamed so android_main.c can wrap it (UI-thread JNI setup).
   target_compile_definitions(native_app_glue PRIVATE ANativeActivity_onCreate=sasr_glue_onCreate)
-  add_library(sasr SHARED platform/android/android_main.c platform/gl/gl_renderer.c platform/gl/ui_layout.c platform/gl/ui_panels.c)
+  add_library(sasr SHARED platform/android/android_main.c platform/android/audio_sles.c platform/gl/gl_renderer.c platform/gl/ui_layout.c platform/gl/ui_panels.c)
   target_compile_options(sasr PRIVATE ${SASR_WARN})
-  target_link_libraries(sasr PRIVATE native_app_glue sasr_runtime sasr_gen sasr_runtime android log EGL GLESv2 dl m)
+  target_link_libraries(sasr PRIVATE native_app_glue sasr_runtime sasr_gen sasr_runtime android log EGL GLESv2 OpenSLES dl m)
   # Keep the activity entry point; drop unused sections.
   target_link_options(sasr PRIVATE -u ANativeActivity_onCreate -Wl,--gc-sections -Wl,--build-id=sha1)
 endif()

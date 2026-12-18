@@ -17,7 +17,9 @@
  *   (/sdcard/Android/data/com.sasr.recomp/files, no permission needed), then /sdcard/games/sasr/.
  * Test automation: an input.txt next to the ROM is a frame-timed input script (sasr/inscript.h),
  *   applied on top of the controls; frame 0 = first VBlank.
- * Overrides: system properties debug.sasr.scale (3D resolution multiplier), debug.sasr.log (0-3). */
+ * Overrides: system properties debug.sasr.scale (3D resolution multiplier), debug.sasr.log (0-3),
+ *   debug.sasr.audio (0 = no sound), debug.sasr.audiolat (queued sound target in ms, default 40).
+ * Sound: OpenSL ES (audio_sles.c) drains the runtime ring; paused with the activity. */
 #include <android/log.h>
 #include <android/window.h>
 #include <android_native_app_glue.h>
@@ -37,6 +39,8 @@
 #include "sasr/video.h"
 #include "sasr/inscript.h"
 #include "sasr/romfs.h"
+#include "sasr/sound.h"
+#include "audio_sles.h"
 #include "../gl/sasr_gl.h"
 #include "../gl/gl_renderer.h"
 
@@ -193,6 +197,8 @@ static void game_vblank(void *user)
     if (frame % 600 == 0) {
         SLOG_I("frame %ld: emulation %.2f ms, handoff+pacing %.2f ms (GL issue while stopped %.2f ms, present+swap %.2f ms) per frame; keys btn %03X axis %03X",
                s_frames, s_emu_ms / 600.0, s_wait_ms / 600.0, s_gl_ms / 600.0, s_swap_ms / 600.0, s_btn_keys, s_axis_keys);
+        SLOG_I("audio: %d frames queued, %u underrun, %u dropped (frames, since start)", sasr_audio_queued(),
+               g_sasr_audio_underrun, g_sasr_audio_dropped);
         s_emu_ms = s_wait_ms = s_gl_ms = s_swap_ms = 0;
     }
 }
@@ -257,6 +263,13 @@ static void start_game(void)
         return;
     }
     s_game_started = 1;
+    if (prop_int("debug.sasr.audio", 1)) {
+        int lat_ms = prop_int("debug.sasr.audiolat", 40);
+        if (lat_ms < 10) lat_ms = 10;
+        sasr_audio_config(48000, 48 * lat_ms);
+        sasr_android_audio_start(48000, 480);
+        sasr_android_audio_pause(!s_resumed);
+    }
     pthread_attr_t a;
     pthread_attr_init(&a);
     pthread_attr_setstacksize(&a, 8u << 20);
@@ -350,8 +363,8 @@ static void on_cmd(struct android_app *app, int32_t cmd)
             eglQuerySurface(s_dpy, s_surf, EGL_HEIGHT, &s_win_h);
         }
         break;
-    case APP_CMD_RESUME: s_resumed = 1; break;
-    case APP_CMD_PAUSE: s_resumed = 0; break;
+    case APP_CMD_RESUME: s_resumed = 1; sasr_android_audio_pause(0); break;
+    case APP_CMD_PAUSE: s_resumed = 0; sasr_android_audio_pause(1); break;
     case APP_CMD_GAINED_FOCUS: s_focused = 1; break;
     case APP_CMD_LOST_FOCUS: s_focused = 0; s_btn_keys = s_axis_keys = 0; update_keys(); g_sasr_touch_down = 0; break;
     default: break;

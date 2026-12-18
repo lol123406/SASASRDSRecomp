@@ -1,6 +1,7 @@
 /* Hardware time and the event scheduler (video timing, timers). */
 #include "sasr/runtime.h"
 #include "sasr/video.h"
+#include "sasr/sound.h"
 
 #define NEVER (~(u64)0)
 
@@ -85,7 +86,8 @@ static void run_until(u64 target)
         switch (ev) {
         case EV_LINE: on_line(); break;
         case EV_HBLANK: on_hblank(); break;
-        case EV_SND_ALARM: s_when[ev] = NEVER; sasr_arm7_snd_alarm_event(); break;
+        case EV_SND_ALARM: s_when[ev] = NEVER; sasr_snd_alarm_event(); break;
+        case EV_SND_FRAME: s_when[ev] = NEVER; sasr_snd_frame_event(); break;
         default: s_when[ev] = NEVER; sasr_timer_overflow(ev - EV_TIMER0); break;
         }
         recompute_next();

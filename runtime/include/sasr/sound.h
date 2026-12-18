@@ -1,0 +1,37 @@
+/* Sound: a native NitroSDK ARM7 sound driver (SND command lists, alarms, the SSEQ sequencer and its
+ * channel allocator) on top of a model of the 16 DS sound channels, mixed to interleaved stereo
+ * s16 at the output rate.
+ *
+ * Everything that the game can observe (channel/player status, tick counters, alarms) runs in
+ * emulated time on the game thread, so it is deterministic and identical on every device. Only the
+ * spacing of output samples depends on the platform (rate and dynamic rate control). The mixed
+ * PCM goes into a single-producer / single-consumer ring that the platform's audio thread drains
+ * with sasr_audio_read (OpenSL ES on Android, waveOut or a WAV file on the host). */
+#ifndef SASR_SOUND_H
+#define SASR_SOUND_H
+
+#include "sasr/cpu.h"
+
+/* ---- runtime side (game thread) ---- */
+void sasr_snd_reset(void);                  /* from sasr_arm7_reset (after the scheduler init) */
+void sasr_snd_fifo(u32 data);               /* PXI tag 7 word (data bits) from the ARM9 */
+void sasr_snd_frame_event(void);            /* EV_SND_FRAME: one driver interval (2728 OS ticks) */
+void sasr_snd_alarm_event(void);            /* EV_SND_ALARM: SND_SetupAlarm alarms */
+
+/* ---- output configuration (before boot) ----
+ * rate: output sample rate in Hz. live_target_frames: > 0 when a real-time consumer drains the
+ * ring; the producer then adjusts its rate by up to +-0.5% to keep this many frames queued.
+ * 0 = offline (no rate control; frames beyond the ring's capacity are dropped). */
+void sasr_audio_config(int rate, int live_target_frames);
+extern int g_sasr_audio_interp;             /* 1 (default): linear interpolation of PCM/ADPCM; 0: hold (DS) */
+
+/* ---- consumer side (any one thread) ----
+ * Copies up to `frames` stereo frames (interleaved L/R) and zero-fills the rest. Returns the
+ * number of real frames delivered. */
+int sasr_audio_read(s16 *dst, int frames);
+int sasr_audio_queued(void);                /* frames waiting in the ring */
+/* Counters for logging (consumer underruns in frames, producer drops in frames). */
+extern volatile u32 g_sasr_audio_underrun, g_sasr_audio_dropped;
+void sasr_snd_debug_dump(void);             /* debug: log the mixer clock and active channels */
+
+#endif

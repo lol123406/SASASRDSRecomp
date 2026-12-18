@@ -1,6 +1,8 @@
 /* Host (desktop) bring-up driver: boots the recompiled ARM9 code headless and reports progress.
  * Usage: sasr_host <rom.nds> [-v] [-regs] [-frames N] [-dump F1,F2,... | -dumpevery N] [-dumpdir DIR]
  *        [-input F:KEY[:DUR],...] [-window | -glhidden] [-scale N] [-nothrottle] [-hide E:MASK] [-clearbd E]
+ *        [-wav FILE] [-noaudio] [-nointerp] [-snddump N]
+ * -wav writes the mixed sound to a 16-bit stereo WAV (48 kHz); -window plays it live (waveOut) unless -noaudio.
  * -window opens the GL preview (keys in win_gl.c); -glhidden renders GL offscreen so dumps also
  * write frame_N_gl.bmp (the GPU composite).
  * Dumps are BMPs of both screens stacked (top screen first), named frame_NNNNNN.bmp. */
@@ -8,12 +10,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <stdint.h>
 #include "sasr/runtime.h"
 #include "sasr/video.h"
 #include "sasr/gx.h"
 #include "sasr/inscript.h"
 #include "sasr/romfs.h"
 #include "win_gl.h"
+#include "audio_win.h"
+#include "sasr/sound.h"
 #include "../gl/gl_renderer.h"
 
 u64 sasr_gx_stat_commands(void);
@@ -135,12 +140,17 @@ static void dump_frame(long n)
     fclose(f);
 }
 static clock_t s_t0;
+static volatile long s_wd_frames;     /* hang watchdog (Windows) */
+static long s_snd_dump_at = -1;       /* -snddump N: sound channel state at frame N */
 static long s_hash_every, s_state_dump_at = -1;
 
 static void on_vblank(void *user)
 {
     (void)user;
     s_frames++;
+#ifdef _WIN32
+    s_wd_frames = s_frames;
+#endif
     if (s_hash_every > 0 && s_frames % s_hash_every == 0) sasr_state_hash_log(s_frames);
     if (s_state_dump_at == s_frames) sasr_state_dump("build/state_host.bin");
     if (s_frames % 60 == 0) {
@@ -162,6 +172,8 @@ static void on_vblank(void *user)
                IO16(12), IO16(14), IO16(0x1008), IO16(0x100A), IO16(0x100C), IO16(0x100E), IO16(0x50), IO16(0x52),
                IO16(0x1050), IO16(0x1052));
     }
+    sasr_host_wav_pump();
+    if (s_snd_dump_at == s_frames) sasr_snd_debug_dump();
     {
         u32 keys = 0;
         int touch = 0, tx = 0, ty = 0;
@@ -217,15 +229,52 @@ static LONG CALLBACK on_seh(EXCEPTION_POINTERS *ep)
 }
 #endif
 
+#ifdef _WIN32
+/* Hang watchdog: if no VBlank arrives for 5 s, sample the game thread's instruction pointer
+ * (exe-relative; symbolize with llvm-symbolizer --obj=sasr_host.exe) a few times, then exit. */
+static HANDLE s_main_thread;
+
+static DWORD WINAPI watchdog(LPVOID arg)
+{
+    (void)arg;
+    long last = -1;
+    int still = 0;
+    for (;;) {
+        Sleep(1000);
+        long f = s_wd_frames;
+        if (f != last) { last = f; still = 0; continue; }
+        if (++still < 5) continue;
+        HMODULE mod = GetModuleHandleA(NULL);
+        SLOG_E("watchdog: no frame for %d s at frame %ld; game thread samples:", still, f);
+        for (int i = 0; i < 8; i++) {
+            CONTEXT ctx;
+            memset(&ctx, 0, sizeof ctx);
+            ctx.ContextFlags = CONTEXT_CONTROL;
+            SuspendThread(s_main_thread);
+            if (GetThreadContext(s_main_thread, &ctx))
+                SLOG_E("  rip exe+0x%llx", (unsigned long long)((char *)(uintptr_t)ctx.Rip - (char *)mod));
+            ResumeThread(s_main_thread);
+            Sleep(37);
+        }
+        sasr_snd_debug_dump();
+        _Exit(3);
+    }
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
 #ifdef _WIN32
     AddVectoredExceptionHandler(1, on_seh);
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_main_thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
 #endif
     signal(SIGSEGV, on_crash);
     signal(SIGILL, on_crash);
     signal(SIGFPE, on_crash);
-    const char *path = NULL, *mods = NULL;
+    const char *path = NULL, *wav = NULL, *mods = NULL;
+    int audio = 1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-v")) g_sasr_log_level = SASR_LOG_DEBUG;
         else if (!strcmp(argv[i], "-regs")) s_dump_regs = 1;
@@ -260,6 +309,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-frames") && i + 1 < argc) s_max_frames = atol(argv[++i]);
         else if (!strcmp(argv[i], "-mods") && i + 1 < argc) mods = argv[++i];
         else if (!strcmp(argv[i], "-nomods")) mods = "";
+        else if (!strcmp(argv[i], "-wav") && i + 1 < argc) wav = argv[++i];
+        else if (!strcmp(argv[i], "-noaudio")) audio = 0;
+        else if (!strcmp(argv[i], "-nointerp")) g_sasr_audio_interp = 0;
+        else if (!strcmp(argv[i], "-snddump") && i + 1 < argc) s_snd_dump_at = atol(argv[++i]);
         else path = argv[i];
     }
     if (!path) { fprintf(stderr, "usage: %s <rom.nds> [-v] [-frames N]\n", argv[0]); return 2; }
@@ -290,6 +343,9 @@ int main(int argc, char **argv)
         if (!sasr_win_open(1280, 720, s_gl_visible, s_gl_scale)) { fprintf(stderr, "GL window failed\n"); return 1; }
         g_sasr_video_gpu3d = 1;
     }
+    /* Sound: a WAV file (offline, every sample kept) or live playback in the visible window. */
+    if (wav) { sasr_audio_config(48000, 0); if (sasr_host_wav_open(wav, 48000)) atexit(sasr_host_wav_close); }
+    else if (s_gl && s_gl_visible && audio && s_throttle) { sasr_audio_config(48000, 2400); sasr_host_audio_open(48000); }
     g_sasr_platform.vblank = on_vblank;
     s_t0 = clock();
     Cpu *c = sasr_boot(rom, (size_t)size);
