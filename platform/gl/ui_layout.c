@@ -354,6 +354,7 @@ int ui_layout_load(const char *text)
 }
 
 static const Scene *cur_scene(void) { int s = s_scene; return s >= 0 && s < s_rs.nscene ? &s_rs.scene[s] : NULL; }
+int ui_layout_scene_index(void) { return s_scene; }
 int ui_layout_kind(void) { const Scene *S = cur_scene(); return S ? S->layout : UI_LAYOUT_NONE; }
 const char *ui_layout_scene(void) { const Scene *S = cur_scene(); return S ? S->name : ""; }
 

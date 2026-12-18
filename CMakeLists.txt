@@ -64,6 +64,7 @@ add_library(sasr_runtime STATIC
   runtime/src/video/raster3d.c
   runtime/src/video/texture.c
   runtime/src/arm7hle.c
+  runtime/src/save.c
   runtime/src/sound/snd_driver.c
   runtime/src/sound/snd_hw.c
   runtime/src/sound/snd_tables.c

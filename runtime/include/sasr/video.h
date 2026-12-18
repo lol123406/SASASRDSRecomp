@@ -56,6 +56,8 @@ void sasr_video_frame_done(void);               /* end of the visible frame: cap
 const u32 *sasr_video_frame(int engine);
 /* 0 if engine A is on the top screen (POWCNT bit 15 set), 1 if engine B is. */
 int sasr_video_top_engine(void);
+/* MASTER_BRIGHT of an engine's last visible line (split or not). */
+u32 sasr_video_bright(int engine);
 
 /* GPU 3D: set by a platform whose GPU renderer draws the 3D layer at native resolution. Engine A
  * then renders frames with 3D on BG0 in "split" form, all RGBA8 at 256x192:

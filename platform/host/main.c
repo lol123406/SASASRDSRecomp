@@ -16,6 +16,7 @@
 #include "sasr/gx.h"
 #include "sasr/inscript.h"
 #include "sasr/romfs.h"
+#include "sasr/save.h"
 #include "win_gl.h"
 #include "audio_win.h"
 #include "sasr/sound.h"
@@ -282,7 +283,7 @@ int main(int argc, char **argv)
     signal(SIGSEGV, on_crash);
     signal(SIGILL, on_crash);
     signal(SIGFPE, on_crash);
-    const char *path = NULL, *wav = NULL, *mods = NULL;
+    const char *path = NULL, *wav = NULL, *mods = NULL, *save = NULL;
     int audio = 1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-v")) g_sasr_log_level = SASR_LOG_DEBUG;
@@ -319,6 +320,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-frames") && i + 1 < argc) s_max_frames = atol(argv[++i]);
         else if (!strcmp(argv[i], "-mods") && i + 1 < argc) mods = argv[++i];
         else if (!strcmp(argv[i], "-nomods")) mods = "";
+        else if (!strcmp(argv[i], "-save") && i + 1 < argc) save = argv[++i];
+        else if (!strcmp(argv[i], "-nosave")) save = "";
         else if (!strcmp(argv[i], "-wav") && i + 1 < argc) wav = argv[++i];
         else if (!strcmp(argv[i], "-noaudio")) audio = 0;
         else if (!strcmp(argv[i], "-nointerp")) g_sasr_audio_interp = 0;
@@ -348,6 +351,22 @@ int main(int argc, char **argv)
         sasr_romfs_apply_overrides(&rom, &rsize, mods);
         size = (long)rsize;
     }
+
+    /* Save file (raw .sav, emulator-compatible): -save FILE, -nosave; default <ROM name>.sav next to
+     * the ROM in a visible window, blank and not persisted in headless runs (input scripts assume a
+     * fresh save). */
+    char save_default[1024];
+    if (!save) {
+        save = "";
+        if (s_gl && s_gl_visible) {
+            const char *dot = strrchr(path, '.'), *slash = strrchr(path, '/'), *bs = strrchr(path, '\\');
+            if (bs > slash) slash = bs;
+            int n = dot && dot > slash ? (int)(dot - path) : (int)strlen(path);
+            snprintf(save_default, sizeof save_default, "%.*s.sav", n, path);
+            save = save_default;
+        }
+    }
+    if (sasr_save_open(save)) atexit(sasr_save_flush);
 
     if (s_gl) {
         if (!sasr_win_open(1280, 720, s_gl_visible, s_gl_scale)) { fprintf(stderr, "GL window failed\n"); return 1; }

@@ -33,9 +33,10 @@ int sasr_glr_touch(float px, float py, int *tx, int *ty);
  * the output, widened to its aspect, with the HUD anchored to the edges and the bottom screen as a
  * transparent overlay. MOVIE: the intro movie alone, cropped to the output aspect. UI: title and
  * menus (both screens are captured 3D): each screen's polygon list re-drawn into the output with
- * per-element rules (ui_layout.h). DUAL: anything else; both DS screens side by side, bottom
- * screen left. */
-enum { SASR_LAYOUT_DUAL, SASR_LAYOUT_RACE, SASR_LAYOUT_MOVIE, SASR_LAYOUT_UI };
+ * per-element rules (ui_layout.h). BLANK: instead of DUAL while both screens are one colour each
+ * (scene transitions fade through white/black): the output is the top screen's colour. DUAL:
+ * anything else; both DS screens side by side, bottom screen left. */
+enum { SASR_LAYOUT_DUAL, SASR_LAYOUT_RACE, SASR_LAYOUT_MOVIE, SASR_LAYOUT_UI, SASR_LAYOUT_BLANK };
 typedef struct {
     float map_h;        /* race: bottom-screen overlay height, fraction of the output height */
     float map_margin;   /* race: overlay distance from the left/bottom edges, fraction of height */

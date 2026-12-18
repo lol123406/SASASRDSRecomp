@@ -2,6 +2,7 @@
 #include "sasr/runtime.h"
 #include "sasr/video.h"
 #include "sasr/sound.h"
+#include "sasr/save.h"
 
 #define NEVER (~(u64)0)
 
@@ -33,6 +34,7 @@ static void on_vblank(void)
     sasr_gx_swap();
     sasr_dma_event(1);
     sasr_arm7_vblank();
+    sasr_save_vblank();
     if (g_sasr_platform.vblank) g_sasr_platform.vblank(g_sasr_platform.user);
 }
 

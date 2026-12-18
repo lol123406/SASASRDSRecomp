@@ -34,6 +34,7 @@ typedef struct {
     int split_lines;            /* lines of the current frame rendered in split mode */
     int prev_split;             /* the previous frame was split */
     u32 bright_reg;             /* MASTER_BRIGHT at the last split line */
+    u32 bright_line;            /* MASTER_BRIGHT at the last visible line, split or not */
     int vsrc, valpha;           /* GPU layer of the current frame (SasrSplitFrame) */
 } Engine;
 
@@ -732,6 +733,7 @@ void sasr_video_line(int y)
             if (g_sasr_video_layout[e].anchor_objs) group_objs(E);
             else memset(E->obj_anchor, SASR_ANCHOR_CENTER, sizeof E->obj_anchor);
         }
+        E->bright_line = IO16(E->io + 0x6C);
         latch_affine(E, y);
         /* Engine A in VRAM display mode showing a GPU-owned bank: the whole screen is the GPU layer. */
         if (g_sasr_video_gpu3d && e == 0 && dmode == 2u && !cap_uses_a && gpu_bank_ok((int)((dispcnt >> 18) & 3u), 0)) {
@@ -819,4 +821,5 @@ int sasr_video_split(int engine, SasrSplitFrame *out)
 }
 
 int sasr_video_gpu_capture(void) { return s_gpu_cap_event; }
+u32 sasr_video_bright(int engine) { return s_eng[engine & 1].bright_line; }
 int sasr_video_top_engine(void) { return (IO16(0x304) & 0x8000u) ? 0 : 1; }

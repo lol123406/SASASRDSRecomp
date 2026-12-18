@@ -19,7 +19,10 @@
  *   applied on top of the controls; frame 0 = first VBlank.
  * Overrides: system properties debug.sasr.scale (3D resolution multiplier), debug.sasr.log (0-3),
  *   debug.sasr.audio (0 = no sound), debug.sasr.audiolat (queued sound target in ms, default 40).
- * Sound: OpenSL ES (audio_sles.c) drains the runtime ring; paused with the activity. */
+ * Sound: OpenSL ES (audio_sles.c) drains the runtime ring; paused with the activity.
+ * Save: sasr.sav next to the ROM (raw backup image, emulator-compatible; runtime/src/save.c writes
+ *   it in the background after each in-game save and is flushed on pause). debug.sasr.nosave=1:
+ *   blank, not persisted. */
 #include <android/log.h>
 #include <android/window.h>
 #include <android_native_app_glue.h>
@@ -39,6 +42,7 @@
 #include "sasr/video.h"
 #include "sasr/inscript.h"
 #include "sasr/romfs.h"
+#include "sasr/save.h"
 #include "sasr/sound.h"
 #include "audio_sles.h"
 #include "../gl/sasr_gl.h"
@@ -241,6 +245,10 @@ static int load_rom_from_dir(const char *dir)
         snprintf(path, sizeof path, "%s/mods", dir);
         sasr_romfs_apply_overrides(&s_rom, &s_rom_size, path);
     }
+    if (!prop_int("debug.sasr.nosave", 0)) {
+        snprintf(path, sizeof path, "%s/sasr.sav", dir);
+        sasr_save_open(path);
+    } else sasr_save_open(NULL);
     snprintf(path, sizeof path, "%s/input.txt", dir);
     if ((f = fopen(path, "rb"))) {
         static char script[16384];
@@ -364,7 +372,8 @@ static void on_cmd(struct android_app *app, int32_t cmd)
         }
         break;
     case APP_CMD_RESUME: s_resumed = 1; sasr_android_audio_pause(0); break;
-    case APP_CMD_PAUSE: s_resumed = 0; sasr_android_audio_pause(1); break;
+    case APP_CMD_PAUSE: s_resumed = 0; sasr_android_audio_pause(1); sasr_save_flush(); break;
+    case APP_CMD_STOP: case APP_CMD_DESTROY: sasr_save_flush(); break;
     case APP_CMD_GAINED_FOCUS: s_focused = 1; break;
     case APP_CMD_LOST_FOCUS: s_focused = 0; s_btn_keys = s_axis_keys = 0; update_keys(); g_sasr_touch_down = 0; break;
     default: break;

@@ -212,6 +212,7 @@ typedef struct {
     int valid;                      /* the target's current contents came from this snapshot */
     u32 gen;                        /* changes with every new list */
     u32 disp3d, tex_epoch;
+    int scene;                      /* ui_layout scene the list was built in */
     float aref;
     GlVtx *vtx; u32 nv, cap_v;
     PolyRec *rec; UiPoly *ui; int nrec, cap_r;
@@ -488,6 +489,7 @@ static void snapshot(Snapshot *S, u32 nv, int npr, u32 disp3d, float aref)
     memcpy(S->ui, s_uipoly, (size_t)npr * sizeof *s_uipoly);
     S->nv = nv; S->nrec = npr;
     S->disp3d = disp3d; S->aref = aref; S->tex_epoch = s_tc_epoch;
+    S->scene = ui_layout_scene_index();
     static u32 gen;
     S->gen = ++gen;
     S->valid = 1;
@@ -695,7 +697,9 @@ static void set_rect(int which, int x, int y, int w, int h)
 
 /* Choose the layout for this frame and set the runtime controls for the next one (2D layer
  * selection and 3D widening take effect from the next scanline / projection load). */
-static void choose_layout(int race_frame, int ui_ok, int W, int H)
+static u32 s_blank_rgb;            /* BLANK layout colour */
+static int s_blank_hold;           /* frames BLANK still stands in for DUAL after the fade */
+static void choose_layout(int race_frame, int ui_ok, u32 top_blank, int W, int H)
 {
     const SasrLayoutParams *L = &g_sasr_layout;
     u32 mc = g_sasr_movie_calls;
@@ -703,6 +707,18 @@ static void choose_layout(int race_frame, int ui_ok, int W, int H)
     else if (s_movie_hold > 0) s_movie_hold--;
     s_layout = race_frame ? SASR_LAYOUT_RACE : (s_movie_hold > 0 && L->movie_single) ? SASR_LAYOUT_MOVIE
              : ui_ok ? SASR_LAYOUT_UI : SASR_LAYOUT_DUAL;
+    /* Scene transitions fade through white or black; while both screens are one colour, the top
+     * screen's colour is the frame (instead of the two screens side by side). The
+     * colour also holds a few frames into DUAL: when dual-screen 3D starts, the engines swap
+     * screens a frame before the new scene's first capture is shown. */
+    if (s_layout == SASR_LAYOUT_DUAL && top_blank) {
+        s_layout = SASR_LAYOUT_BLANK;
+        s_blank_rgb = top_blank & 0xFFFFFFu;
+        s_blank_hold = 3;
+    } else if (s_layout == SASR_LAYOUT_DUAL && s_blank_hold > 0) {
+        s_layout = SASR_LAYOUT_BLANK;
+        s_blank_hold--;
+    } else if (s_layout != SASR_LAYOUT_BLANK) s_blank_hold = 0;
     int race = s_layout == SASR_LAYOUT_RACE;
     g_sasr_video_layout[0].anchor_objs = race && L->anchor_hud;
     g_sasr_video_layout[1].hide = race ? L->map_hide : 0u;
@@ -831,6 +847,60 @@ static void bright_of(const SasrSplitFrame *sp, float *up, float *down)
     *down = bm == 2 ? (float)f / 16.0f : 0.0f;
 }
 
+/* A screen's fx layer as one fade of its GPU layer. Screens fade either with master brightness or
+ * with BLDY on the GPU layer (logos, title and menu transitions use both, one per engine, in step);
+ * ds2d writes the latter as white (up) or black (down) with alpha BLDY/16 wherever the GPU layer is
+ * on top and 0 elsewhere. s_fx_ok[e] = 0 if the layer holds anything else (which the UI layout
+ * cannot place); s_fx_full[e] = 1 white / 2 black when it covers the whole screen at full strength. */
+static float s_fx_up[2], s_fx_down[2];
+static int s_fx_ok[2], s_fx_full[2];
+static void fx_fade(int e, int split, const SasrSplitFrame *sp)
+{
+    s_fx_up[e] = s_fx_down[e] = 0.0f;
+    s_fx_ok[e] = 1;
+    s_fx_full[e] = 0;
+    if (!split || !(sp->used & 8u)) return;
+    u32 v = 0;
+    int n = 0;
+    for (int i = 0; i < SASR_SCREEN_W * SASR_SCREEN_H; i++) {
+        u32 p = sp->fx[i];
+        if (!p) continue;
+        n++;
+        if (p == v) continue;
+        if (v) { s_fx_ok[e] = 0; return; }
+        v = p;
+    }
+    float a = (float)(v >> 24) / 255.0f;
+    if ((v & 0xFFFFFFu) == 0xFFFFFFu) s_fx_up[e] = a;
+    else if ((v & 0xFFFFFFu) == 0) s_fx_down[e] = a;
+    else { s_fx_ok[e] = 0; return; }
+    if (n == SASR_SCREEN_W * SASR_SCREEN_H && (v >> 24) == 0xFFu) s_fx_full[e] = (v & 0xFFFFFFu) ? 1 : 2;
+}
+
+/* The one colour an engine's screen shows (0x01000000 | RGB), or 0: fully faded by master
+ * brightness or an fx fade, or a finished 2D frame of a single colour (the race -> results
+ * transition shows a captured white frame through bitmap OBJs). */
+static u32 screen_blank(int e, int split)
+{
+    u32 b = sasr_video_bright(e), m = b >> 14;
+    if ((b & 31u) >= 16u && (m == 1u || m == 2u)) return m == 1u ? 0x01FFFFFFu : 0x01000000u;
+    if (s_fx_full[e]) return s_fx_full[e] == 1 ? 0x01FFFFFFu : 0x01000000u;
+    if (split) return 0;
+    const u32 *f = sasr_video_frame(e);
+    u32 c = f[0] & 0xFFFFFFu;
+    for (int i = 1; i < SASR_SCREEN_W * SASR_SCREEN_H; i++)
+        if ((f[i] & 0xFFFFFFu) != c) return 0;
+    return 0x01000000u | c;
+}
+
+/* Master brightness after the GPU layer's own fade (both brighten: 1 - (1 - a)(1 - b)). */
+static void screen_fade(int e, const SasrSplitFrame *sp, float *up, float *down)
+{
+    bright_of(sp, up, down);
+    *up = 1.0f - (1.0f - *up) * (1.0f - s_fx_up[e]);
+    *down = 1.0f - (1.0f - *down) * (1.0f - s_fx_down[e]);
+}
+
 static void update_gradient(const float *pos, const u32 *rgb, int n)
 {
     u32 key = 2166136261u;
@@ -925,17 +995,20 @@ static void bg_quad(float x0, float y0, float x1, float y1, int W, int H)
 
 /* The screens' backdrops over the whole output: the right layer first, then the left one fading
  * out between x0 and x1. Returns 0 when a layer is missing (the caller draws the gradient). */
+/* Draws the backdrop layers that are ready (each screen's comes with its first list of the scene);
+ * returns 1 if both were. */
 static int draw_backdrop(int W, int H, const float up[2], const float down[2])
 {
     int scr[2], mode[2];
     float fx0, fx1;
-    if (!ui_layout_backdrop(scr, mode, &fx0, &fx1) || !s_bd_ok[scr[0]] || !s_bd_ok[scr[1]]) return 0;
+    if (!ui_layout_backdrop(scr, mode, &fx0, &fx1) || (!s_bd_ok[scr[0]] && !s_bd_ok[scr[1]])) return 0;
     p_glUseProgram(s_progbg);
     p_glActiveTexture(GL_TEXTURE0);
     p_glEnable(GL_BLEND);
     for (int pass = 1; pass >= 0; pass--) {
         int sc = scr[pass];
         int r[4];
+        if (!s_bd_ok[sc]) continue;
         ui_layout_screen_rect(sc, r);
         p_glBindTexture(GL_TEXTURE_2D, s_bd_tex[sc]);
         p_glUniform4f(ub_cfg, up[sc], down[sc], 0.0f, 0.0f);
@@ -959,7 +1032,7 @@ static int draw_backdrop(int W, int H, const float up[2], const float down[2])
         }
     }
     p_glDisable(GL_BLEND);
-    return 1;
+    return s_bd_ok[scr[0]] && s_bd_ok[scr[1]];
 }
 
 static Batch s_uibatch_bd[2][SASR_GX_MAX_POLYS];
@@ -970,10 +1043,15 @@ static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
 {
     float up[2], down[2];
     const Snapshot *S[2];
+    int stale[2];
     for (int scr = 0; scr < 2; scr++) {
         int e = scr == 0 ? top : !top;
-        bright_of(&sp[e], &up[scr], &down[scr]);
+        screen_fade(e, &sp[e], &up[scr], &down[scr]);
         S[scr] = screen_snap(&sp[e]);
+        /* A screen still showing the previous scene's last list (the title's car art for a few
+         * frames into the license menu) was meant for that scene's rules: only its backdrop (the
+         * title sky behind the menu's clouds) is used until the screen shows a list of its own. */
+        stale[scr] = S[scr] && S[scr]->scene != ui_layout_scene_index();
     }
     /* Build all passes' vertices into one upload: output passes per screen, then the backdrop
      * passes of screens that show a new list. */
@@ -986,7 +1064,7 @@ static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
         ui_layout_screen(scr, P->ui, P->nrec, s_uixf, s_uivis);
         for (int i = 0; i < P->nrec; i++) {
             int bd = s_uivis[i] == 2;
-            if (!s_uivis[i] || (bd && !redraw_bd[scr])) continue;
+            if (!s_uivis[i] || (bd && !redraw_bd[scr]) || (!bd && stale[scr])) continue;
             const PolyRec *R = &P->rec[i];
             const UiXform *X = &s_uixf[i];
             if (nv + R->count > MAX_GL_VTX) break;
@@ -1054,8 +1132,10 @@ static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
     }
     p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);
     p_glViewport(0, 0, W, H);
-    /* Background: the screens' backdrops, else the gradient. */
-    if (!draw_backdrop(W, H, up, down)) {
+    /* Background: the screens' backdrops, over the gradient while one is not ready yet. */
+    int scr_bd[2], mode_bd[2];
+    float bx0, bx1;
+    if (!ui_layout_backdrop(scr_bd, mode_bd, &bx0, &bx1) || !s_bd_ok[scr_bd[0]] || !s_bd_ok[scr_bd[1]]) {
         const float *pos;
         const u32 *rgb;
         int ns = ui_layout_background(&pos, &rgb);
@@ -1067,6 +1147,7 @@ static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
             draw_quad(-1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f);
         }
     }
+    draw_backdrop(W, H, up, down);
     if (nb[0] || nb[1]) {
         bind_ui_vbo();
         p_glEnable(GL_DEPTH_TEST);
@@ -1113,17 +1194,32 @@ static void compose(int W, int H)
     for (int e = 0; e < 2; e++) split[e] = sasr_video_split(e, &sp[e]);
     int top = sasr_video_top_engine();
     /* UI layout: a UI scene whose two screens are both GPU layers with a kept list, and no 2D
-     * content of their own (which the per-polygon layout could not place). */
+     * content of their own (which the per-polygon layout could not place) apart from a fade. */
+    for (int e = 0; e < 2; e++) fx_fade(e, split[e], &sp[e]);
     int ui_ok = ui_layout_kind() != UI_LAYOUT_NONE && !(g_sasr_glr_exp & 8) && split[0] && split[1] &&
-                !((sp[0].used | sp[1].used) & 15u) && screen_snap(&sp[0]) && screen_snap(&sp[1]);
+                !((sp[0].used | sp[1].used) & 7u) && s_fx_ok[0] && s_fx_ok[1] && screen_snap(&sp[0]) && screen_snap(&sp[1]);
     if (ui_layout_kind() != UI_LAYOUT_NONE && !ui_ok && !(g_sasr_glr_exp & 8) && s_frame_counter % 120 == 0)
         SLOG_I("ui_layout: scene '%s' shown dual: split %d/%d used %X/%X vsrc %d/%d kept lists %d/%d", ui_layout_scene(), split[0], split[1],
                sp[0].used, sp[1].used, sp[0].vsrc, sp[1].vsrc, screen_snap(&sp[0]) != NULL, screen_snap(&sp[1]) != NULL);
     /* Race: engine A shows 3D directly on the top screen, outside UI scenes (UI screens also do
      * that in transitions, e.g. the title's car art after START). */
-    choose_layout(split[0] && sp[0].vsrc == SASR_VSRC_3D && top == 0 && ui_layout_kind() == UI_LAYOUT_NONE, ui_ok, W, H);
+    int prev_layout = s_layout;
+    choose_layout(split[0] && sp[0].vsrc == SASR_VSRC_3D && top == 0 && ui_layout_kind() == UI_LAYOUT_NONE, ui_ok,
+                  screen_blank(!top, split[!top]) ? screen_blank(top, split[top]) : 0u, W, H);
+    if (s_layout != prev_layout) {
+        static const char *const names[] = { "dual", "race", "movie", "ui", "blank" };
+        SLOG_I("layout: %s -> %s at render %u, scene '%s', split %d/%d used %X/%X vsrc %d/%d top %d kept %d/%d",
+               names[prev_layout], names[s_layout], s_frame_counter, ui_layout_scene(), split[0], split[1], sp[0].used,
+               sp[1].used, sp[0].vsrc, sp[1].vsrc, top, screen_snap(&sp[0]) != NULL, screen_snap(&sp[1]) != NULL);
+    }
     p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_present);
     p_glViewport(0, 0, W, H);
+    if (s_layout == SASR_LAYOUT_BLANK) {
+        p_glClearColor((float)(s_blank_rgb & 255u) / 255.0f, (float)((s_blank_rgb >> 8) & 255u) / 255.0f,
+                       (float)((s_blank_rgb >> 16) & 255u) / 255.0f, 1.0f);
+        p_glClear(GL_COLOR_BUFFER_BIT);
+        return;
+    }
     p_glClearColor(0.08f, 0.08f, 0.1f, 1.0f);
     p_glClear(GL_COLOR_BUFFER_BIT);
     if (s_layout == SASR_LAYOUT_UI) { draw_ui(sp, top, W, H); return; }
