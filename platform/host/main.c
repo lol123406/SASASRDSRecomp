@@ -12,6 +12,7 @@
 #include "sasr/video.h"
 #include "sasr/gx.h"
 #include "sasr/inscript.h"
+#include "sasr/romfs.h"
 #include "win_gl.h"
 #include "../gl/gl_renderer.h"
 
@@ -224,7 +225,7 @@ int main(int argc, char **argv)
     signal(SIGSEGV, on_crash);
     signal(SIGILL, on_crash);
     signal(SIGFPE, on_crash);
-    const char *path = NULL;
+    const char *path = NULL, *mods = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-v")) g_sasr_log_level = SASR_LOG_DEBUG;
         else if (!strcmp(argv[i], "-regs")) s_dump_regs = 1;
@@ -257,6 +258,8 @@ int main(int argc, char **argv)
             for (char *t = strtok(argv[++i], ","); t && s_ndump < 64; t = strtok(NULL, ",")) s_dump_list[s_ndump++] = atol(t);
         }
         else if (!strcmp(argv[i], "-frames") && i + 1 < argc) s_max_frames = atol(argv[++i]);
+        else if (!strcmp(argv[i], "-mods") && i + 1 < argc) mods = argv[++i];
+        else if (!strcmp(argv[i], "-nomods")) mods = "";
         else path = argv[i];
     }
     if (!path) { fprintf(stderr, "usage: %s <rom.nds> [-v] [-frames N]\n", argv[0]); return 2; }
@@ -269,6 +272,19 @@ int main(int argc, char **argv)
     if (!rom || fread(rom, 1, (size_t)size, f) != (size_t)size) { fprintf(stderr, "read failed\n"); return 1; }
     fclose(f);
     setvbuf(stderr, NULL, _IONBF, 0);
+    /* Mod folder (files replacing ROM files by NitroFS path): -mods DIR, default <ROM folder>/mods. */
+    char mods_default[1024];
+    if (!mods) {
+        const char *slash = strrchr(path, '/'), *bs = strrchr(path, '\\');
+        if (bs > slash) slash = bs;
+        snprintf(mods_default, sizeof mods_default, "%.*smods", slash ? (int)(slash - path + 1) : 0, path);
+        mods = mods_default;
+    }
+    {
+        size_t rsize = (size_t)size;
+        sasr_romfs_apply_overrides(&rom, &rsize, mods);
+        size = (long)rsize;
+    }
 
     if (s_gl) {
         if (!sasr_win_open(1280, 720, s_gl_visible, s_gl_scale)) { fprintf(stderr, "GL window failed\n"); return 1; }

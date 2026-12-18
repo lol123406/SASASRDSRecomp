@@ -5,7 +5,9 @@ Usage (repo root):
       every file under a mod dir replaces the ROM file with the same relative path
       (e.g. build\\ui_mod\\Resource\\SumoToolResources\\Assets\\title_US.dat)
 
-A file that fits its old slot (up to the next file's start) is written in place;
+The runtime's mod folder (<ROM folder>/mods on the host, <files dir>/mods on Android) does the
+same at startup without writing a ROM; use this to test on other emulators or hardware.
+A file that fits its old slot (up to the next used region) is written in place;
 a larger one is appended at the end of the ROM (0x200-aligned) and its FAT entry
 moved. The input ROM is never modified.
 """
@@ -46,7 +48,10 @@ def main():
     rom = bytearray(open(src, 'rb').read())
     paths, fat_off, nfiles = nitro_files(rom)
     fat = [list(struct.unpack_from('<II', rom, fat_off + 8 * i)) for i in range(nfiles)]
-    starts = sorted(s for s, e in fat if e > s)
+    # a file may grow in place up to the next used region: any file, or what the header points at
+    # (ARM9, ARM7, FNT, FAT, overlay tables, banner)
+    hdr = [struct.unpack_from('<I', rom, o)[0] for o in (0x20, 0x30, 0x40, 0x48, 0x50, 0x58, 0x68)]
+    starts = sorted(set([s for s, e in fat if e > s] + [h for h in hdr if h]))
     for mod in mods:
         for dp, _, fns in os.walk(mod):
             for fn in fns:

@@ -7,7 +7,7 @@
 #include <string.h>
 #include <ctype.h>
 
-typedef struct { u32 start, end; char *path; } RomFile;
+typedef struct { u32 start, end, id; char *path; } RomFile;
 static RomFile *s_files;
 static int s_nfiles, s_built;
 void (*g_sasr_romfs_on_read)(const char *path);
@@ -47,7 +47,7 @@ static void walk(u32 fnt, u32 fnt_size, u32 fat, u32 nfat, u32 dir, const char *
                 u32 s = rom32(fat + id * 8u), e = rom32(fat + id * 8u + 4u);
                 if (e > s) {
                     RomFile *f = &s_files[s_nfiles++];
-                    f->start = s; f->end = e;
+                    f->start = s; f->end = e; f->id = id;
                     f->path = strdup(path);
                 }
             }
@@ -109,6 +109,88 @@ void sasr_romfs_note_read(u32 off)
     if (!p || p == s_last_path) return;
     s_last_path = p;
     g_sasr_romfs_on_read(p);
+}
+
+/* ---- override folder ---- */
+
+static void put32(u8 *p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); p[2] = (u8)(v >> 16); p[3] = (u8)(v >> 24); }
+
+static void drop_table(void)
+{
+    for (int i = 0; i < s_nfiles; i++) free(s_files[i].path);
+    free(s_files);
+    s_files = NULL;
+    s_nfiles = s_built = 0;
+    s_last_path = NULL;
+}
+
+/* First occupied ROM offset after off: any NitroFS file, or a region the header points at (ARM9/ARM7
+ * binaries, FNT, FAT, overlay tables, banner). A replacement may grow up to there in place. */
+static u32 next_used(u32 off, u32 limit)
+{
+    static const u8 hdr_ptrs[] = { 0x20, 0x30, 0x40, 0x48, 0x50, 0x58, 0x68 };  /* ARM9 ARM7 FNT FAT OVT9 OVT7 banner */
+    u32 best = limit;
+    for (size_t i = 0; i < sizeof hdr_ptrs; i++) {
+        u32 o = rom32(hdr_ptrs[i]);
+        if (o > off && o < best) best = o;
+    }
+    for (int i = 0; i < s_nfiles; i++)
+        if (s_files[i].start > off && s_files[i].start < best) best = s_files[i].start;
+    return best;
+}
+
+int sasr_romfs_apply_overrides(u8 **rom, size_t *size, const char *dir)
+{
+    if (!dir || !*dir || !rom || !*rom) return 0;
+    const u8 *saved_rom = g_rom;
+    size_t saved_size = g_rom_size;
+    g_rom = *rom;
+    g_rom_size = *size;
+    drop_table();
+    build();
+    u32 fat = rom32(0x48);
+    int n = 0;
+    char path[1024];
+    for (int i = 0; i < s_nfiles; i++) {
+        snprintf(path, sizeof path, "%s%s", dir, s_files[i].path);
+        FILE *f = fopen(path, "rb");
+        if (!f) continue;
+        fseek(f, 0, SEEK_END);
+        long len = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        u8 *data = len > 0 ? malloc((size_t)len) : NULL;
+        if (!data || fread(data, 1, (size_t)len, f) != (size_t)len) {
+            SLOG_W("mods: cannot read %s", path);
+            free(data); fclose(f);
+            continue;
+        }
+        fclose(f);
+        u32 start = s_files[i].start, cap = next_used(start, (u32)g_rom_size) - start;
+        const char *how = "in place";
+        if ((u32)len > cap) {                                   /* append at the end, 512-aligned */
+            size_t at = (g_rom_size + 0x1FFu) & ~(size_t)0x1FF;
+            u8 *grown = realloc(*rom, at + (size_t)len);
+            if (!grown) { SLOG_W("mods: out of memory for %s", path); free(data); continue; }
+            memset(grown + g_rom_size, 0xFF, at - g_rom_size);
+            *rom = grown; *size = at + (size_t)len;
+            g_rom = grown; g_rom_size = *size;
+            start = (u32)at;
+            how = "appended";
+        }
+        memcpy(*rom + start, data, (size_t)len);
+        put32(*rom + fat + s_files[i].id * 8u, start);
+        put32(*rom + fat + s_files[i].id * 8u + 4u, start + (u32)len);
+        s_files[i].start = start;
+        s_files[i].end = start + (u32)len;
+        SLOG_I("mods: %s (%ld bytes, %s)", s_files[i].path, len, how);
+        free(data);
+        n++;
+    }
+    drop_table();                                               /* rebuilt from the patched FAT on demand */
+    g_rom = saved_rom;
+    g_rom_size = saved_size;
+    if (n) SLOG_I("mods: %d file(s) replaced from %s", n, dir);
+    return n;
 }
 
 int sasr_romfs_match(const char *pat, const char *s)

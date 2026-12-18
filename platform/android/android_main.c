@@ -36,6 +36,7 @@
 #include "sasr/runtime.h"
 #include "sasr/video.h"
 #include "sasr/inscript.h"
+#include "sasr/romfs.h"
 #include "../gl/sasr_gl.h"
 #include "../gl/gl_renderer.h"
 
@@ -229,6 +230,11 @@ static int load_rom_from_dir(const char *dir)
     fclose(f);
     s_rom_size = (size_t)size;
     SLOG_I("ROM %s (%ld bytes)", path, size);
+    /* Mod folder: <files dir>/mods/<NitroFS path> replaces ROM files (debug.sasr.nomods=1: off). */
+    if (!prop_int("debug.sasr.nomods", 0)) {
+        snprintf(path, sizeof path, "%s/mods", dir);
+        sasr_romfs_apply_overrides(&s_rom, &s_rom_size, path);
+    }
     snprintf(path, sizeof path, "%s/input.txt", dir);
     if ((f = fopen(path, "rb"))) {
         static char script[16384];

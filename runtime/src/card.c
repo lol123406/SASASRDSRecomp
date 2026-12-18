@@ -18,7 +18,9 @@ static void finish(void)
 
 static u32 chip_id(void)
 {
-    u32 mb = (u32)(g_rom_size >> 20);
+    /* Capacity from the header (0x14: 128 KB << n), not the image size: files appended by the mod
+     * folder (romfs.c) grow the image past the chip size, and the game compares chip IDs. */
+    u32 mb = g_rom_size > 0x14 && g_rom[0x14] < 16 ? (0x20000u << g_rom[0x14]) >> 20 : (u32)(g_rom_size >> 20);
     return 0xC2u | ((mb ? mb - 1u : 0u) << 8);
 }
 

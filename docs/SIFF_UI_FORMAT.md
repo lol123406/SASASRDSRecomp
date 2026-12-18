@@ -15,9 +15,21 @@ checked in game (title screen: moved logo, recoloured text, new string).
 | `siff.py verify [--lz] [--reencode]` | In-memory decode → encode of every file; must stay 0 failures. |
 | `siff.py hash NAME` | Sumo hash of a name. |
 | `siff_crack.py` | Dictionary attack for unnamed hashes; plausible results go into `siff_names.txt`. |
-| `rom_patch.py in.nds out.nds <mod dir>` | Copy of the ROM with files replaced by NitroFS path (in place if it fits, else appended). For testing mods on host/devices until the runtime has a file-override folder. |
+| `rom_patch.py in.nds out.nds <mod dir>` | Copy of the ROM with files replaced by NitroFS path (in place if it fits, else appended). Only needed outside this port: the runtime has a mod folder (below). |
 
 Run all with `.venv\Scripts\python.exe -I scripts\ui\<tool>.py`.
+
+## Mod folder (runtime)
+Files placed at `<mods>/<NitroFS path>` replace the ROM's files at startup
+(`sasr_romfs_apply_overrides`, runtime/src/romfs.c), for any file type, not only UI:
+- host: `<ROM folder>/mods` by default, `-mods DIR` to pick another, `-nomods` to disable;
+- Android: `/sdcard/Android/data/com.sasr.recomp/files/mods`, `setprop debug.sasr.nomods 1` to disable.
+
+`siff.py pack` writes exactly this layout, so `siff.py pack extract\ui\title --out <mods>` is a working mod.
+The ROM image is patched in memory before boot: a file is written in place when it fits before the
+next used region, else appended (its FAT entry moved); the game's own FS layer then loads it. Each
+replaced file is logged (`mods: /path (N bytes, in place|appended)`). Larger files take longer to
+read over the emulated card, so a screen can settle a few frames later than with the original.
 
 Editing notes:
 - Hash fields accept a name (hashed when packing) or `"0x%08x"`. New objects can just be given new names.

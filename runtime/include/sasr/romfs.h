@@ -27,4 +27,12 @@ const u8 *sasr_romfs_file(const char *path, u32 *size);
  * '/'), '?' any one character; case-insensitive. */
 int sasr_romfs_match(const char *pattern, const char *path);
 
+/* Mod/override folder. Every ROM file whose NitroFS path exists under dir (same relative path,
+ * e.g. <dir>/Resource/SumoToolResources/Assets/title.dat, as written by scripts/ui/siff.py pack)
+ * replaces the ROM's copy: written into the image in place when it fits before the next used
+ * region, else appended (the image is realloc'd), and its FAT entry is updated, so the game's own
+ * FS layer loads it. Call before sasr_boot with the malloc'd ROM image. Returns the number of
+ * files replaced (0 when dir is missing). */
+int sasr_romfs_apply_overrides(u8 **rom, size_t *size, const char *dir);
+
 #endif
