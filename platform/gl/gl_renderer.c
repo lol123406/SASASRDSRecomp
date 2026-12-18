@@ -515,6 +515,14 @@ static void render_3d(const SasrGxFrame *F)
             float x = (float)g->x / 4096.0f, y = (float)g->y / 4096.0f, z = (float)g->z / 4096.0f, w = (float)g->w / 4096.0f;
             GlVtx *o = &pv[i];
             o->x = x * sx + w * ox; o->y = y * sy + w * oy; o->z = wbuf ? fmaxf(w - 2.0f * wmin, w * (-1.0f + 1.0f / 1024.0f)) : z; o->w = w;
+            if ((P->flags & GXP_SCREEN) && w > 0.0f) {
+                /* Screen-space 2D: snap to the DS pixel grid like the hardware (integer screen
+                 * coordinates, truncated). The race results' letterbox bars sit at x/y 0.5 and
+                 * otherwise leave a sub-DS-pixel gap at the screen edges. Perspective geometry
+                 * keeps its sub-pixel precision. */
+                float px = floorf((o->x / w + 1.0f) * 128.0f + 0.015625f), py = floorf((1.0f - o->y / w) * 96.0f + 0.015625f);
+                o->x = (px / 128.0f - 1.0f) * w; o->y = (1.0f - py / 96.0f) * w;
+            }
             o->r = (u8)(g->r * 255u / 31u); o->g = (u8)(g->g * 255u / 31u); o->b = (u8)(g->b * 255u / 31u);
             o->a = (u8)(alpha * 255u / 31u);
             o->s = (float)g->s * su; o->t = (float)g->t * tv;
@@ -771,7 +779,10 @@ static void draw_race_overlay(int e, const int r[4], int W, int H)
 {
     GLuint tex = ring_upload(&s_ring_frame[e], sasr_video_frame(e));
     int rows = g_sasr_layout.timer_rows;
-    if (rows <= 0 || rows >= SASR_SCREEN_H) { draw_tex(tex, r, W, H, 1, 0.0f, 1.0f); return; }
+    /* Only while the bottom screen shows the race HUD (the minimap track, BG2, is on). The
+     * results list after the finish turns BG2 off and keeps its rows together. */
+    int hud = (IO32(e ? 0x1000u : 0u) & 0x400u) != 0;
+    if (!hud || rows <= 0 || rows >= SASR_SCREEN_H) { draw_tex(tex, r, W, H, 1, 0.0f, 1.0f); return; }
     int cut = r[3] * rows / SASR_SCREEN_H;
     int map[4] = { r[0], r[1] + cut, r[2], r[3] - cut };
     int strip[4] = { (W - r[2]) / 2, 0, r[2], cut };

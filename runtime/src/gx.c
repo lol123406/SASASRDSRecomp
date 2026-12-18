@@ -267,7 +267,8 @@ static void emit_polygon(const SasrGxVertex *in, int n)
     memcpy(P->vp, s_viewport, 4);
     u32 alpha = (attr >> 16) & 31u, fmt = (s_teximage >> 26) & 7u;
     P->flags = (u8)((front ? GXP_FRONT : 0) |
-                    (((alpha > 0 && alpha < 31) || fmt == 1 || fmt == 6) ? GXP_TRANSLUCENT : 0));
+                    (((alpha > 0 && alpha < 31) || fmt == 1 || fmt == 6) ? GXP_TRANSLUCENT : 0) |
+                    (s_proj[15] != 0 ? GXP_SCREEN : 0));
     /* Screen-space y extent (top = smallest screen y) for the hardware's sort order. */
     float vh = (float)(s_viewport[3] - s_viewport[1] + 1);
     float ymin = 1e9f, ymax = -1e9f;

@@ -30,6 +30,8 @@ typedef struct {
 enum {
     GXP_TRANSLUCENT = 1,    /* poly alpha 1-30, or A3I5 / A5I3 texture */
     GXP_FRONT = 2,          /* front facing */
+    GXP_SCREEN = 4,         /* drawn with a non-perspective projection (w row constant, m[15] != 0):
+                               the game's screen-space 2D (letterbox bars, results text) */
 };
 
 typedef struct {
