@@ -8,7 +8,6 @@
 - items cannot be used during a race, and only seem to activate after taking damage
 - racer drop shadow texture will occasionally clip through geometry
 - old ds dual screen layout will occasionally appear between menu and game transitions and show big black bars before readjusting
-- some ui layers might render on the wrong layer, like the timer text on a new lap shows up behind the waterfall near the beginning of whale lagoon
 
 # -- wishlist --
 - Full single screen integration with no weird stretching or cropping for both menus and race UI
@@ -25,3 +24,4 @@
 - implement basic, low-res fitting eyecandy, like stencil shadows, tire tracks and ambient particles
 - natively port android models, textures and maps, toggleable
 - an achievement style popup for challenge unlocks
+- implement a fully native minimap
