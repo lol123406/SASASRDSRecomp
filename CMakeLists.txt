@@ -72,7 +72,8 @@ add_library(sasr_runtime STATIC
   runtime/src/coro.c
   runtime/src/threads.c
   runtime/src/hle/nitro_os.c
-  runtime/src/hle/movie.c)
+  runtime/src/hle/movie.c
+  runtime/src/hle/camera.c)
 target_include_directories(sasr_runtime PUBLIC runtime/include)
 target_compile_options(sasr_runtime PRIVATE ${SASR_WARN} -fwrapv)
 

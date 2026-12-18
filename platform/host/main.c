@@ -295,6 +295,7 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "-dump3d")) s_dump3d = 1;
         else if (!strcmp(argv[i], "-exp") && i + 1 < argc) g_sasr_glr_exp = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-nowidesrc")) g_sasr_wide_src = 0;
         else if (!strcmp(argv[i], "-cardlog")) { extern int g_sasr_card_log; g_sasr_card_log = 1; }
         else if (!strcmp(argv[i], "-dumppolys") && i + 1 < argc) { s_dump3d = 1; s_dump_polys = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "-window")) s_gl = 1;

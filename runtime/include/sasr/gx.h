@@ -60,6 +60,12 @@ typedef struct {
  * own camera shows the wider view (and hardware BOX/POS tests see the same frustum). Only applied
  * while engine A shows the 3D layer directly (not captured menus); 4096 = off. */
 extern s32 g_sasr_gx_wide;
+/* Widening at the source (runtime/src/hle/camera.c): the game's stored race projection is built
+ * with the wide aspect, so its software culling matches. The matrix built there is recorded and
+ * passes the GX-level widening unchanged (it already is wide). g_sasr_wide_src 0 = off. */
+extern int g_sasr_wide_src;
+extern s32 g_sasr_gx_src_mtx[16];
+extern s32 g_sasr_gx_src_x;
 
 /* The list the renderers draw: the one most recently swapped in (at VBlank after SWAP_BUFFERS). */
 const SasrGxFrame *sasr_gx_render_frame(void);

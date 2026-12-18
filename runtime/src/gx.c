@@ -55,7 +55,14 @@ static s32 s_frame_x = 4096;                          /* widening seen by this f
 static s32 widen_projection(Mtx m)
 {
     u32 dispcnt = IO32(0);
-    if (g_sasr_gx_wide == 4096 || m[15] != 0 || !(dispcnt & 8u) || ((dispcnt >> 16) & 3u) != 1u) return 4096;
+    int src = g_sasr_gx_src_x > 4096 && !memcmp(m, g_sasr_gx_src_mtx, sizeof(Mtx));   /* already wide (hle/camera.c) */
+    if (g_sasr_gx_wide == 4096 || m[15] != 0 || !(dispcnt & 8u) || ((dispcnt >> 16) & 3u) != 1u) {
+        /* A source-widened matrix shown where the view is not wide (e.g. reused after the race):
+         * back to the game's own aspect. */
+        if (src) for (int r = 0; r < 4; r++) m[r * 4] = (s32)(((s64)m[r * 4] * g_sasr_gx_src_x) >> 12);
+        return 4096;
+    }
+    if (src) return g_sasr_gx_src_x;
     for (int r = 0; r < 4; r++) m[r * 4] = (s32)(((s64)m[r * 4] << 12) / g_sasr_gx_wide);
     return g_sasr_gx_wide;
 }

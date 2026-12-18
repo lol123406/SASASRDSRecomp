@@ -12,3 +12,7 @@
 0x020ED378  hle_mobi_entry_a   # decoder entry (bl from glue)
 0x020EDD38  hle_mobi_entry_b   # decoder entry (bl from glue)
 0x020F9880  hle_mobi_entry_c   # decoder entry (bl from glue)
+
+# --- Wide race camera (runtime/src/hle/camera.c): the stored NNS projection gets the wide aspect,
+#     so the game's software culling sees the same view as the widened GX projection.
+0x020CD574  hle_mtx_perspective_w   # MTX_PerspectiveW(sin, cos, aspect, near, far, scaleW, mtx)

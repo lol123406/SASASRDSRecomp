@@ -2,12 +2,13 @@
 - the boot splash screen letterbox bezel should match the colours of the splash screen
 
 # -- encountered bugs --
-- lap time and best time still shows up above the minimap, this should be moved to the top of the screen
-- race end screen leaves a 1px wide gap between the top and left side of the fake letterbox where you can see graphics behind it
-- after pressing A on the title screen, the old DS layout briefly flashes into view before loading the title screen
-- items cannot be used during a race, and only seem to activate after taking damage
 - racer drop shadow texture will occasionally clip through geometry
-- old ds dual screen layout will occasionally appear between menu and game transitions and show big black bars before readjusting
+- some pop-in during races, either culling or LOD related
+- some objects disappear past the old aspect ratio boundaries, like item boxes
+- entering the multiplayer menus causes a crash (these buttons can be stubbed or replaced)
+- options: the nintendo wfc button is useless and can be replaced
+- options: the controls screen renders wrong; it shows a DS silhouette and hardcoded controls, so it can be replaced
+- options: credits renders wrong and text jumps around in a buggy layout
 
 # -- wishlist --
 - Full single screen integration with no weird stretching or cropping for both menus and race UI
@@ -18,7 +19,7 @@
 - maybe see how compatible mario kart DS tracks are and port them
 - try compatibility with other ds kart racer maps
 - improve render distance, implement anisotropic filtering
-- extend the amount of racers to 8 and laps to 9 through settings
+- extend the max amount of racers to 8 and laps to 9 through settings
 - implement a second item box system with the ability to switch, like mario kart double dash
 - frame interpolation for 120fps support
 - implement basic, low-res fitting eyecandy, like stencil shadows, tire tracks and ambient particles
