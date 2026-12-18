@@ -17,8 +17,10 @@
  *   (/sdcard/Android/data/com.sasr.recomp/files, no permission needed), then /sdcard/games/sasr/.
  * Test automation: an input.txt next to the ROM is a frame-timed input script (sasr/inscript.h),
  *   applied on top of the controls; frame 0 = first VBlank.
- * Overrides: system properties debug.sasr.scale (3D resolution multiplier), debug.sasr.log (0-3),
- *   debug.sasr.audio (0 = no sound), debug.sasr.audiolat (queued sound target in ms, default 40).
+ * Overrides: system properties debug.sasr.scale (3D = 192*N lines; default: the window height),
+ *   debug.sasr.log (0-3),
+ *   debug.sasr.audio (0 = no sound), debug.sasr.audiolat (queued sound target in ms, default 40),
+ *   debug.sasr.sprof=HZ + sproffrom/sprofto (frames): game-thread sampling profile -> sprof.txt.
  * Sound: OpenSL ES (audio_sles.c) drains the runtime ring; paused with the activity.
  * Save: sasr.sav next to the ROM (raw backup image, emulator-compatible; runtime/src/save.c writes
  *   it in the background after each in-game save and is flushed on pause). debug.sasr.nosave=1:
@@ -45,6 +47,7 @@
 #include "sasr/save.h"
 #include "sasr/sound.h"
 #include "audio_sles.h"
+#include "sprof.h"
 #include "../gl/sasr_gl.h"
 #include "../gl/gl_renderer.h"
 
@@ -59,6 +62,9 @@ static int s_win_w, s_win_h, s_renderer_ready;
 static void *s_gles_lib;
 static long s_hash_every;           /* debug.sasr.hash: state hash every N frames */
 static long s_state_dump_at = -1;   /* debug.sasr.statedump: raw state dump at frame N */
+static int s_sprof_hz;              /* debug.sasr.sprof: game-thread sampling profiler rate (sprof.c) */
+static long s_sprof_from, s_sprof_to; /* debug.sasr.sproffrom / sprofto: sampled frame window */
+static int s_sprof_thread;          /* debug.sasr.sprofthread: 0 game thread, 1 GL glue thread, 2 both */
 
 static void *gl_getproc(const char *name)
 {
@@ -108,14 +114,23 @@ static void surface_create(ANativeWindow *win)
         const char *missing = NULL;
         if (!sasr_gl_load(gl_getproc, &missing)) { SLOG_E("GL function %s missing", missing); return; }
         const char *ext = (const char *)p_glGetString(GL_EXTENSIONS);
-        int scale = prop_int("debug.sasr.scale", s_win_h / 192);
-        if (scale < 1) scale = 1;
+        /* 3D height: the window height by default (1:1 with the output, the race's widened 3D
+         * fills it exactly); debug.sasr.scale > 0 forces 192*scale lines. <= 0 = default: a
+         * property can't be deleted on Android 4.4, and a leftover "0" once made the Shield draw
+         * 3D at 1x (256x192 stretched to 720p). */
+        int scale = prop_int("debug.sasr.scale", 0), lines = 0;
+        if (scale <= 0) { scale = 1; lines = s_win_h > s_win_w ? s_win_w : s_win_h; }
         if (scale > 8) scale = 8;
-        SasrGlConfig cfg = { 1, scale, ext && strstr(ext, "GL_OES_depth24") != NULL };
+        SasrGlConfig cfg = { .gles = 1, .scale = scale, .lines = lines, .depth24 = ext && strstr(ext, "GL_OES_depth24") != NULL };
         g_sasr_glr_probe = prop_int("debug.sasr.probe", 0);
         g_sasr_glr_exp = prop_int("debug.sasr.exp", 0);
         s_hash_every = prop_int("debug.sasr.hash", 0);
         s_state_dump_at = prop_int("debug.sasr.statedump", -1);
+        if (s_state_dump_at == 0) s_state_dump_at = -1;   /* leftover "0" = off */
+        s_sprof_hz = prop_int("debug.sasr.sprof", 0);
+        s_sprof_from = prop_int("debug.sasr.sproffrom", 0);
+        s_sprof_to = prop_int("debug.sasr.sprofto", 0);
+        s_sprof_thread = prop_int("debug.sasr.sprofthread", 0);
         g_sasr_div_log = prop_int("debug.sasr.divlog", 0);
         if (prop_int("debug.sasr.fixedrtc", 0)) g_sasr_rtc_fixed = 1767268800u;   /* 2026-01-01 12:00 UTC */
         s_renderer_ready = sasr_glr_init(&cfg);
@@ -178,6 +193,14 @@ static void game_vblank(void *user)
         char path[512];
         snprintf(path, sizeof path, "%s/state.bin", s_app->activity->externalDataPath);
         sasr_state_dump(path);
+    }
+    if (s_sprof_hz > 0 && s_sprof_thread != 1 && frame == (s_sprof_from > 0 ? s_sprof_from : 1))
+        SLOG_I("sprof: %s at %d Hz from frame %ld", sasr_sprof_start(s_sprof_hz) ? "started" : "FAILED",
+               s_sprof_hz, frame);
+    if (s_sprof_hz > 0 && frame == s_sprof_to) {
+        char path[512];
+        snprintf(path, sizeof path, "%s/sprof.txt", s_app->activity->externalDataPath);
+        SLOG_I("sprof: %d PCs written to %s", sasr_sprof_dump(path, 1), path);
     }
     if (t_last > 0) s_emu_ms += t0 - t_last;
     pthread_mutex_lock(&s_mx);
@@ -388,6 +411,11 @@ static void render_if_pending(void)
     double t0 = 0;
     if (pending) {
         t0 = now_ms();
+        static int gl_prof_armed;
+        if (s_sprof_hz > 0 && s_sprof_thread >= 1 && !gl_prof_armed && s_frames >= s_sprof_from) {
+            gl_prof_armed = 1;
+            SLOG_I("sprof: GL thread %s", sasr_sprof_start(s_sprof_hz) ? "started" : "FAILED");
+        }
         sasr_glr_frame(s_win_w, s_win_h);   /* reads guest state: the game thread is blocked */
         s_frame_pending = 0;
         pthread_cond_signal(&s_cv);

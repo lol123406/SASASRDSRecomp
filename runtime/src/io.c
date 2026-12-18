@@ -66,8 +66,13 @@ static void tm_write_ctl(int n, u16 v)
 
 /* ------------------------------------------------------------------ divider / square root */
 int g_sasr_div_log;     /* debug: log this many divider operations */
+/* The divider and square root units compute when the game reads a result (or DIVCNT's
+ * divide-by-zero flag), not at every operand write: a division writes 3-5 registers. */
+static int s_div_dirty, s_sqrt_dirty;
+
 static void math_div(void)
 {
+    s_div_dirty = 0;
     u32 mode = IO16(0x280) & 3u;
     s64 num = (s64)((u64)IO32(0x290) | ((u64)IO32(0x294) << 32));
     s64 den = (s64)((u64)IO32(0x298) | ((u64)IO32(0x29C) << 32));
@@ -83,6 +88,10 @@ static void math_div(void)
         q = num; r = 0;
     } else if (mode == 0 && num == INT32_MIN && den == -1) {
         q = (s64)(u64)0x80000000u; r = 0;
+    } else if (num == (s32)num && den == (s32)den && !(num == INT32_MIN && den == -1)) {
+        /* Both fit 32 bits (most fx32 divisions): same result, no 64-bit library divide on armv7. */
+        s32 q32 = (s32)num / (s32)den;
+        q = q32; r = (s32)num - q32 * (s32)den;
     } else {
         q = num / den; r = num % den;
     }
@@ -96,6 +105,7 @@ static void math_div(void)
 
 static void math_sqrt(void)
 {
+    s_sqrt_dirty = 0;
     u64 v = (IO16(0x2B0) & 1u) ? ((u64)IO32(0x2B8) | ((u64)IO32(0x2BC) << 32)) : IO32(0x2B8);
     u64 res = 0, bit = (u64)1 << 62;
     while (bit > v) bit >>= 2;
@@ -124,7 +134,20 @@ static void dma_run(int n)
 
     if (timing == 7) {
         /* GX FIFO DMA: the HLE FIFO has no capacity limit, so stream the whole block now. */
-        for (u32 i = 0; i < count; i++, src += (u32)ss) sasr_gx_fifo_write(sasr_read32(src));
+        u8 *p0 = (ss == 4 && count && !(src & 3u)) ? sasr_fast_ptr(src) : NULL;
+        u8 *p1 = p0 ? sasr_fast_ptr(src + (count - 1u) * 4u) : NULL;
+        u32 last = src + (count - 1u) * 4u;
+        int spans_dtcm = src < SASR_DTCM_BASE + SASR_DTCM_SIZE && last >= SASR_DTCM_BASE &&
+                         !(src >= SASR_DTCM_BASE && last < SASR_DTCM_BASE + SASR_DTCM_SIZE);
+        if (p0 && p1 == p0 + (count - 1u) * 4u && !spans_dtcm && last > src - 1u) {
+            /* One contiguous host block (main RAM or DTCM, no mirror wrap or DTCM edge inside): one
+             * pass over the bytes. Command execution never writes guest memory, so this equals the
+             * word-by-word stream. */
+            sasr_gx_fifo_write_block(p0, count);
+            src += count * 4u;
+        } else {
+            for (u32 i = 0; i < count; i++, src += (u32)ss) sasr_gx_fifo_write(sasr_read32(src));
+        }
         s_dma[n].src = src;
     } else if (word && ss == 4 && ds == 4 && (src >> 24) == 0x02 && (dst >> 24) == 0x02) {
         u8 *sp = sasr_fast_ptr(src), *dp = sasr_fast_ptr(dst);
@@ -213,6 +236,7 @@ void sasr_io_reset(void)
     memset(s_tm, 0, sizeof s_tm);
     memset(s_dma, 0, sizeof s_dma);
     memset(&s_recv, 0, sizeof s_recv);
+    s_div_dirty = s_sqrt_dirty = 0;
     IO16(0x184) = 0x0101u;
     IO16(0x304) = 0x0001u;      /* POWCNT1: LCDs on */
     sasr_vram_remap();
@@ -228,6 +252,8 @@ static u32 io_read32(u32 off)
     }
     case 0x130: return ((~g_sasr_keys) & 0x3FFu) | ((u32)IO16(0x132) << 16);
     case 0x184: return ipc_fifocnt();
+    case 0x280: case 0x2A0: case 0x2A4: case 0x2A8: case 0x2AC: if (s_div_dirty) math_div(); break;
+    case 0x2B4: if (s_sqrt_dirty) math_sqrt(); break;
     default: break;
     }
     return IO32(off);
@@ -295,9 +321,9 @@ static void io_write32(u32 off, u32 v, u32 mask)
     case 0x214: IO32(0x214) &= ~(v & mask); return;            /* IF: write 1 to acknowledge */
     case 0x240: case 0x244: case 0x248:
         IO32(off) = nv; sasr_vram_remap(); return;
-    case 0x280: IO32(off) = nv; math_div(); return;
-    case 0x290: case 0x294: case 0x298: case 0x29C: IO32(off) = nv; math_div(); return;
-    case 0x2B0: case 0x2B8: case 0x2BC: IO32(off) = nv; math_sqrt(); return;
+    case 0x280: IO32(off) = nv; s_div_dirty = 1; return;
+    case 0x290: case 0x294: case 0x298: case 0x29C: IO32(off) = nv; s_div_dirty = 1; return;
+    case 0x2B0: case 0x2B8: case 0x2BC: IO32(off) = nv; s_sqrt_dirty = 1; return;
     case 0x2A0: case 0x2A4: case 0x2A8: case 0x2AC: case 0x2B4: return;   /* results are read-only */
     default: break;
     }

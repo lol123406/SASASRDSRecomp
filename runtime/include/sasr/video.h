@@ -80,8 +80,16 @@ typedef struct {
     int clear_backdrop;     /* sasr_video_frame pixels that show the backdrop get alpha 0 */
     int anchor_objs;        /* engine A split frames: OBJ groups go to the left/centre/right front
                                layer by their position (groups = OBJs touching each other) */
+    int no_split_composite; /* the platform draws this engine's split lines from the split layers
+                               only: sasr_video_frame is not written for them (saves a full RGBA
+                               conversion per line; see g_sasr_video_keep_frames) */
 } SasrEngineLayout;
 extern SasrEngineLayout g_sasr_video_layout[2];
+/* Debug (host dumps): always write sasr_video_frame, whatever no_split_composite says. */
+extern int g_sasr_video_keep_frames;
+/* Debug (host -ds2dref): compose every line with the reference per-pixel loop (no fast paths), to
+ * check fast paths bit-exact against it in one build. */
+extern int g_sasr_video_ref;
 /* Debug: set to 1 and the next OBJ grouping logs every visible OBJ of each engine (then clears). */
 extern int g_sasr_video_oam_log;
 

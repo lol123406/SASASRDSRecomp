@@ -36,6 +36,11 @@ typedef struct {
     u32 bright_reg;             /* MASTER_BRIGHT at the last split line */
     u32 bright_line;            /* MASTER_BRIGHT at the last visible line, split or not */
     int vsrc, valpha;           /* GPU layer of the current frame (SasrSplitFrame) */
+    /* Split rows that hold a plain "GPU layer over the backdrop" fill (front/fx/back constant):
+     * run_ok[y] = the row's front, fx and back still hold run_back[y] / run_fx[y] from an earlier
+     * frame, so an identical fill can skip those stores. Any other writer of a row clears it. */
+    u8 run_ok[SASR_SCREEN_H];
+    u32 run_back[SASR_SCREEN_H], run_fx[SASR_SCREEN_H];
 } Engine;
 
 #define VL_SCREEN 6             /* GPU layer = the whole screen (VRAM display of a GPU-owned bank) */
@@ -43,6 +48,8 @@ typedef struct {
 int g_sasr_video_gpu3d;
 SasrEngineLayout g_sasr_video_layout[2];
 int g_sasr_video_oam_log;
+int g_sasr_video_keep_frames;
+int g_sasr_video_ref;
 
 static Engine s_eng[2];
 static int s_capture_active;
@@ -91,6 +98,8 @@ static inline u32 c18_to_rgba(u32 c)
     r = (r << 2) | (r >> 4); g = (g << 2) | (g >> 4); b = (b << 2) | (b >> 4);
     return r | (g << 8) | (b << 16) | 0xFF000000u;
 }
+
+static inline void fill32(u32 *restrict d, u32 v, int n) { for (int i = 0; i < n; i++) d[i] = v; }
 
 static inline u32 c18_to_c15(u32 c)
 {
@@ -484,6 +493,8 @@ static void compose_line(Engine *E, int y, int vl)
     u32 *fr = E->front[SASR_ANCHOR_RIGHT] + y * 256, *fxl = E->fx + y * 256, *back = E->back + y * 256;
     int anchored = g_sasr_video_layout[E->e].anchor_objs;
     if (split) { E->split_lines++; E->bright_reg = IO16(io + 0x6C); E->used |= 16u; }
+    int was_run = E->run_ok[y];
+    E->run_ok[y] = 0;
     /* Window masks for the whole line (precedence: WIN0 > WIN1 > OBJ window > outside). */
     u8 winmask[256];
     if (wins) {
@@ -503,7 +514,102 @@ static void compose_line(Engine *E, int y, int vl)
     for (int p = 0; p < 4; p++)
         for (int n = 0; n < 4; n++) if (bgprio[n] == p && (enabled & (1u << n))) order[nord++] = n;
     int obj_on = (enabled & 0x10u) != 0;
+    /* Split line whose only BG is the GPU layer on BG0 (the race: 3D + HUD OBJs), no windows: every
+     * pixel without an OBJ is "GPU layer over the backdrop", the same for the whole line. Those runs
+     * are filled with the general path's results; only OBJ pixels take the per-pixel path below. */
+    if (!split && !wins && !g_sasr_video_ref) {
+        /* Complete composite without windows (the race minimap, most 2D screens): the same rules
+         * as the general loop below, with the candidate search in scalars and stopping as soon as
+         * the layers that can matter are found (the second one only takes part in blends, and
+         * only when it is a 2nd target). BLDY 0 brighten/darken leaves colours unchanged. */
+        const u32 *bgp[4];
+        int oprio[4];
+        for (int i = 0; i < nord; i++) { bgp[i] = E->bg[order[i]]; oprio[i] = bgprio[order[i]]; }
+        int want = t2 ? 2 : 1;
+        u32 eff = (effect >= 2 && !bldy) ? 0u : effect;
+        for (int x = 0; x < 256; x++) {
+            int op = (obj_on && (E->obj[x] & OPAQUE)) ? E->objprio[x] : 4;
+            int top = 5, second = 5, found = 0, i = 0;
+            u32 ctop = backdrop, csec = backdrop;
+            while (found < want) {
+                int cand;
+                u32 cc;
+                if (op < 4 && (i >= nord || op <= oprio[i])) { cand = 4; cc = E->obj[x]; op = 4; }
+                else if (i < nord) {
+                    cc = bgp[i][x];
+                    cand = order[i++];
+                    if (!(cc & OPAQUE)) continue;
+                } else break;
+                if (found++ == 0) { top = cand; ctop = cc; }
+                else { second = cand; csec = cc; }
+            }
+            int sec_t2 = (t2 >> second) & 1u;
+            E->line_bd[x] = top == 5 || ((cut >> top) & 1u);
+            u32 out = ctop & C18_MASK;
+            if (top == 4 && (E->objflag[x] & (OF_SEMI | OF_BITMAP)) && sec_t2) {
+                if (E->objflag[x] & OF_BITMAP) {
+                    u32 a = ((ctop >> 18) & 15u) + 1u;
+                    out = blend_alpha(ctop, csec, a, 16u - a);
+                } else {
+                    out = blend_alpha(ctop, csec, eva, evb);
+                }
+            } else if (top == 0 && is3d && ((ctop >> 18) & 31u) < 31u && sec_t2) {
+                u32 a = (ctop >> 18) & 31u;
+                u32 o = 0;
+                for (int sh = 0; sh < 18; sh += 6)
+                    o |= ((((ctop >> sh) & 63u) * (a + 1u) + ((csec >> sh) & 63u) * (31u - a)) >> 5) << sh;
+                out = o;
+            } else if (eff && ((t1 >> top) & 1u)) {
+                if (eff == 1) { if (sec_t2) out = blend_alpha(ctop, csec, eva, evb); }
+                else if (eff == 2) out = brighten(out, bldy);
+                else out = darken(out, bldy);
+            }
+            E->line_c18[x] = out;
+        }
+        return;
+    }
+    int gpu_only = split && vl == 0 && !wins && (enabled & 0xFu) == 1u && !g_sasr_video_ref;
+    u32 run_back = 0, run_fx = 0, run_bd = 0;
+    if (gpu_only) {
+        int fx = (t1 & 1u) != 0;
+        run_back = c18_to_rgb8(backdrop) | 0xFF000000u;
+        if (fx && effect == 2 && bldy) run_fx = 0x00FFFFFFu | (bldy * 255u / 16u) << 24;
+        else if (fx && effect == 3 && bldy) run_fx = (bldy * 255u / 16u) << 24;
+        run_bd = cut & 1u;
+    }
+    if (gpu_only) {
+        int any_obj = 0;
+        if (obj_on) for (int x = 0; x < 256 && !any_obj; x++) any_obj = (E->obj[x] & OPAQUE) != 0;
+        if (!any_obj) {
+            /* The whole row is the plain fill (the race outside the HUD rows). */
+            if (!(was_run && E->run_back[y] == run_back && E->run_fx[y] == run_fx)) {
+                memset(fc, 0, 256 * 4); memset(fl, 0, 256 * 4); memset(fr, 0, 256 * 4);
+                fill32(back, run_back, 256);
+                fill32(fxl, run_fx, 256);
+            }
+            E->run_ok[y] = 1;
+            E->run_back[y] = run_back;
+            E->run_fx[y] = run_fx;
+            fill32(E->line_c18, backdrop, 256);
+            memset(E->line_bd, (int)run_bd, 256);
+            if (run_fx) E->used |= 8u;
+            return;
+        }
+    }
     for (int x = 0; x < 256; x++) {
+        if (gpu_only && !(obj_on && (E->obj[x] & OPAQUE))) {
+            int x1 = x + 1;
+            while (x1 < 256 && !(obj_on && (E->obj[x1] & OPAQUE))) x1++;
+            int n = x1 - x;
+            memset(fc + x, 0, (size_t)n * 4); memset(fl + x, 0, (size_t)n * 4); memset(fr + x, 0, (size_t)n * 4);
+            fill32(back + x, run_back, n);
+            fill32(fxl + x, run_fx, n);
+            fill32(E->line_c18 + x, backdrop, n);
+            memset(E->line_bd + x, (int)run_bd, (size_t)n);
+            if (run_fx) E->used |= 8u;
+            x = x1 - 1;
+            continue;
+        }
         u32 mask = wins ? winmask[x] : 0x3Fu;
         /* The top three layers, front to back (5 = backdrop). */
         int id[3] = { 5, 5, 5 };
@@ -588,6 +694,14 @@ static void finish_line(Engine *E, int y)
     u32 bright = IO16(E->io + 0x6C), bmode = bright >> 14, f = bright & 31u;
     if (f > 16) f = 16;
     int clear_bd = g_sasr_video_layout[E->e].clear_backdrop && mode == 1;
+    if (mode == 1 && (bmode == 0 || bmode == 3 || f == 0)) {
+        /* Normal display, no master brightness change (the common case). */
+        if (clear_bd)
+            for (int x = 0; x < 256; x++) dst[x] = c18_to_rgba(E->line_c18[x]) & (E->line_bd[x] ? 0x00FFFFFFu : 0xFFFFFFFFu);
+        else
+            for (int x = 0; x < 256; x++) dst[x] = c18_to_rgba(E->line_c18[x]);
+        return;
+    }
     for (int x = 0; x < 256; x++) {
         u32 c;
         switch (mode) {
@@ -740,6 +854,7 @@ void sasr_video_line(int y)
             set_gpu_layer(E, (int)((dispcnt >> 18) & 3u), SASR_VALPHA_OPAQUE);
             for (int a = 0; a < SASR_ANCHORS; a++) memset(E->front[a] + y * 256, 0, 256 * 4);
             memset(E->fx + y * 256, 0, 256 * 4);
+            E->run_ok[y] = 0;
             E->split_lines++;
             E->bright_reg = IO16(E->io + 0x6C);
             step_affine(E);
@@ -787,10 +902,12 @@ void sasr_video_line(int y)
             u32 *fr = E->front[SASR_ANCHOR_RIGHT] + y * 256;
             for (int x = 0; x < 256; x++) { fc[x] = c18_to_rgb8(E->line_c18[x]) | 0xFF000000u; fl[x] = fr[x] = 0; }
             memset(E->fx + y * 256, 0, 256 * 4);
+            E->run_ok[y] = 0;
             E->used |= 1u;
         }
         step_affine(E);
-        finish_line(E, y);
+        /* The full composite of a split line is only needed when the platform reads it. */
+        if (vl < 0 || !g_sasr_video_layout[e].no_split_composite || g_sasr_video_keep_frames) finish_line(E, y);
     }
     if (cap_cpu) capture_line(y, line3d);
 }

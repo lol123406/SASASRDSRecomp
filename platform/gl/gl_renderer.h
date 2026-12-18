@@ -8,7 +8,9 @@
 
 typedef struct {
     int gles;           /* 1: OpenGL ES 2.0+ context, 0: desktop GL 2.1+ */
-    int scale;          /* 3D internal resolution = 256*scale x 192*scale */
+    int scale;          /* 3D internal resolution = 256*scale x 192*scale ... */
+    int lines;          /* ... unless lines > 0: 3D targets lines high (4:3 base width), e.g. the
+                           output height, so the race's widened 3D maps 1:1 onto the window */
     int depth24;        /* 24-bit depth available (desktop, or GL_OES_depth24) */
 } SasrGlConfig;
 

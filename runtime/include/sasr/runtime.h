@@ -112,6 +112,7 @@ extern volatile int g_sasr_save_dirty;
 /* ------------------------------------------------------------------ GX (3D engine) */
 void sasr_gx_reset(void);
 void sasr_gx_fifo_write(u32 word);              /* packed command words via GXFIFO / DMA */
+void sasr_gx_fifo_write_block(const u8 *src, u32 count);   /* the same, count words from host memory */
 void sasr_gx_port_write(u32 addr, u32 val);     /* direct command ports 0x04000440-0x040005FF */
 u32 sasr_gx_read(u32 addr, int size);           /* GXSTAT, RAM counts, clip/vec results */
 void sasr_gx_swap(void);                        /* SwapBuffers took effect (at VBlank) */

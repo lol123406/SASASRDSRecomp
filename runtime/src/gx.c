@@ -198,6 +198,14 @@ static s64 plane_dist(const SasrGxVertex *v, int plane)
     }
 }
 
+/* Planes (bit = plane_dist index) the vertex lies strictly outside of. */
+static inline u32 outcode(const SasrGxVertex *v)
+{
+    s64 w = v->w, x = v->x, y = v->y, z = v->z;
+    return (u32)(w - x < 0) | (u32)(w + x < 0) << 1 | (u32)(w - y < 0) << 2 | (u32)(w + y < 0) << 3 |
+           (u32)(w + z < 0) << 4 | (u32)(w - z < 0) << 5;
+}
+
 static void emit_polygon(const SasrGxVertex *in, int n)
 {
     SasrGxFrame *F = s_build;
@@ -210,28 +218,40 @@ static void emit_polygon(const SasrGxVertex *in, int n)
     int far_clip = (attr >> 12) & 1u;
     if (!far_clip)
         for (int i = 0; i < n; i++) if (in[i].z > in[i].w) { g_sasr_gx_stat[1]++; return; }
+    /* Outcodes: most submitted polygons lie wholly outside one plane (the race clips ~70% away) and
+     * are rejected here; only the planes some vertex is outside of are clipped against. */
+    u32 oand = 0x3Fu, oor = 0;
+    for (int i = 0; i < n; i++) { u32 o = outcode(&in[i]); oand &= o; oor |= o; }
+    if (!far_clip) { oand &= 0x1Fu; oor &= 0x1Fu; }
+    if (oand) { g_sasr_gx_stat[2]++; return; }
     SasrGxVertex buf[2][SASR_GX_MAX_CLIPPED_VERTS + 2];
     int cnt = n;
-    memcpy(buf[0], in, sizeof(SasrGxVertex) * (size_t)n);
-    int cur = 0, clipped = 0;
-    for (int plane = 0; plane < 6 && cnt >= 3; plane++) {
-        if (plane == 5 && !far_clip) break;
-        int all_in = 1;
-        for (int i = 0; i < cnt; i++) if (plane_dist(&buf[cur][i], plane) < 0) { all_in = 0; break; }
-        if (all_in) continue;
-        int on = 0;
-        for (int i = 0; i < cnt; i++) {
-            const SasrGxVertex *a = &buf[cur][i], *b = &buf[cur][(i + 1) % cnt];
-            s64 da = plane_dist(a, plane), db = plane_dist(b, plane);
-            if (da >= 0 && on < SASR_GX_MAX_CLIPPED_VERTS) buf[cur ^ 1][on++] = *a;
-            if (((da >= 0) != (db >= 0)) && on < SASR_GX_MAX_CLIPPED_VERTS) lerp_vtx(a, b, da, db, &buf[cur ^ 1][on++]);
+    const SasrGxVertex *v = in;
+    int clipped = 0;
+    if (oor) {
+        memcpy(buf[0], in, sizeof(SasrGxVertex) * (size_t)n);
+        int cur = 0;
+        for (int plane = 0; plane < 6 && cnt >= 3; plane++) {
+            if (!((oor >> plane) & 1u)) continue;
+            int all_in = 1;
+            for (int i = 0; i < cnt; i++) if (plane_dist(&buf[cur][i], plane) < 0) { all_in = 0; break; }
+            if (all_in) continue;
+            int on = 0;
+            s64 da = plane_dist(&buf[cur][0], plane);
+            for (int i = 0; i < cnt; i++) {
+                const SasrGxVertex *a = &buf[cur][i], *b = &buf[cur][i + 1 < cnt ? i + 1 : 0];
+                s64 db = plane_dist(b, plane);
+                if (da >= 0 && on < SASR_GX_MAX_CLIPPED_VERTS) buf[cur ^ 1][on++] = *a;
+                if (((da >= 0) != (db >= 0)) && on < SASR_GX_MAX_CLIPPED_VERTS) lerp_vtx(a, b, da, db, &buf[cur ^ 1][on++]);
+                da = db;
+            }
+            cur ^= 1;
+            cnt = on;
+            clipped = 1;
         }
-        cur ^= 1;
-        cnt = on;
-        clipped = 1;
+        if (cnt < 3) { g_sasr_gx_stat[2]++; return; }
+        v = buf[cur];
     }
-    if (cnt < 3) { g_sasr_gx_stat[2]++; return; }
-    const SasrGxVertex *v = buf[cur];
 
     /* Facing from the projected outline (signed area, y up). */
     double area = 0;
@@ -242,7 +262,7 @@ static void emit_polygon(const SasrGxVertex *in, int n)
         sy[i] = (float)(v[i].y / w);
     }
     for (int i = 0; i < cnt; i++) {
-        int j = (i + 1) % cnt;
+        int j = i + 1 < cnt ? i + 1 : 0;
         area += (double)sx[i] * sy[j] - (double)sx[j] * sy[i];
     }
     int front = area >= 0;
@@ -339,9 +359,14 @@ static void close_frame(u32 param)
     s_vtx_count = 0;
 }
 
-static void exec(u32 cmd, const u32 *p)
+#if defined(__GNUC__) || defined(__clang__)
+#define GX_NOINLINE __attribute__((noinline))
+#else
+#define GX_NOINLINE
+#endif
+
+static GX_NOINLINE void exec_slow(u32 cmd, const u32 *p)
 {
-    s_cmd_count++;
     switch (cmd) {
     case 0x10: s_mtx_mode = p[0] & 3u; break;
     case 0x11:  /* MTX_PUSH */
@@ -526,6 +551,36 @@ static void exec(u32 cmd, const u32 *p)
     }
 }
 
+/* The per-vertex commands (most of the stream) without exec_slow's large frame; same semantics. */
+static inline void exec(u32 cmd, const u32 *p)
+{
+    s_cmd_count++;
+    switch (cmd) {
+    case 0x20: s_cr = (u8)(p[0] & 31u); s_cg = (u8)((p[0] >> 5) & 31u); s_cb = (u8)((p[0] >> 10) & 31u); return;
+    case 0x22:
+        if (((s_teximage >> 30) & 3u) == 1u) break;
+        s_raw_s = (s16)(p[0] & 0xFFFFu); s_raw_t = (s16)(p[0] >> 16);
+        s_cur_s = s_raw_s; s_cur_t = s_raw_t;
+        return;
+    case 0x23: s_vx = (s16)(p[0] & 0xFFFFu); s_vy = (s16)(p[0] >> 16); s_vz = (s16)(p[1] & 0xFFFFu); add_vertex(); return;
+    case 0x24:
+        s_vx = ((s32)(p[0] << 22) >> 22) << 6; s_vy = ((s32)(p[0] << 12) >> 22) << 6; s_vz = ((s32)(p[0] << 2) >> 22) << 6;
+        add_vertex();
+        return;
+    case 0x25: s_vx = (s16)(p[0] & 0xFFFFu); s_vy = (s16)(p[0] >> 16); add_vertex(); return;
+    case 0x26: s_vx = (s16)(p[0] & 0xFFFFu); s_vz = (s16)(p[0] >> 16); add_vertex(); return;
+    case 0x27: s_vy = (s16)(p[0] & 0xFFFFu); s_vz = (s16)(p[0] >> 16); add_vertex(); return;
+    case 0x28:
+        s_vx = (s16)(s_vx + ((s32)(p[0] << 22) >> 22));
+        s_vy = (s16)(s_vy + ((s32)(p[0] << 12) >> 22));
+        s_vz = (s16)(s_vz + ((s32)(p[0] << 2) >> 22));
+        add_vertex();
+        return;
+    default: break;
+    }
+    exec_slow(cmd, p);
+}
+
 /* ------------------------------------------------------------------ FIFO / ports */
 /* Packed FIFO: a word holding up to 4 command bytes, then each command's parameters in order. */
 static u32 s_fifo_cmd;
@@ -553,7 +608,7 @@ static void drain_packed(void)
     }
 }
 
-void sasr_gx_fifo_write(u32 word)
+static inline void fifo_word(u32 word)
 {
     if (s_fifo_need > 0) {
         s_param[s_nparam++] = word;
@@ -563,6 +618,36 @@ void sasr_gx_fifo_write(u32 word)
     s_pending_cmds = word;
     s_ncmds = 4;
     drain_packed();
+}
+
+void sasr_gx_fifo_write(u32 word) { fifo_word(word); }
+
+/* A GX FIFO DMA block straight from memory (4-byte aligned, little-endian words). The packed
+ * stream is parsed in place: a command whose parameters lie inside the block gets them by pointer;
+ * one whose parameters continue past the block's end leaves the parser state for the next write,
+ * exactly as word-by-word writes would. */
+void sasr_gx_fifo_write_block(const u8 *src, u32 count)
+{
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    const u32 *w = (const u32 *)(const void *)src;
+    u32 i = 0;
+    while (i < count) {
+        if (s_fifo_need > 0) { fifo_word(w[i++]); continue; }
+        u32 cw = w[i++];
+        for (int k = 0; k < 4; k++, cw >>= 8) {
+            u32 cmd = cw & 0xFFu;
+            if (cmd == 0 || !check_cmd(cmd)) continue;
+            u32 np = k_params[cmd];
+            if (np == 0) { exec(cmd, s_param); continue; }
+            if (np <= count - i) { exec(cmd, &w[i]); i += np; continue; }
+            s_pending_cmds = cw >> 8; s_ncmds = 3 - k;
+            s_fifo_cmd = cmd; s_fifo_need = (int)np; s_nparam = 0;
+            break;
+        }
+    }
+#else
+    for (u32 i = 0; i < count; i++, src += 4) fifo_word((u32)src[0] | (u32)src[1] << 8 | (u32)src[2] << 16 | (u32)src[3] << 24);
+#endif
 }
 
 void sasr_gx_port_write(u32 addr, u32 val)

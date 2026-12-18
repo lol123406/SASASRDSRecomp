@@ -77,7 +77,7 @@ static void *gl_getproc(const char *name)
     return p;
 }
 
-int sasr_win_open(int w, int h, int visible, int scale)
+int sasr_win_open(int w, int h, int visible, int scale, int lines)
 {
     WNDCLASSA wc = { 0 };
     wc.style = CS_OWNDC;
@@ -107,7 +107,7 @@ int sasr_win_open(int w, int h, int visible, int scale)
     typedef BOOL(WINAPI * PFNSWAP)(int);
     PFNSWAP swap_interval = (PFNSWAP)gl_getproc("wglSwapIntervalEXT");
     if (swap_interval) swap_interval(0);   /* pacing comes from the emulated frame clock */
-    SasrGlConfig cfg = { 0, scale, 1 };
+    SasrGlConfig cfg = { .gles = 0, .scale = scale, .lines = lines, .depth24 = 1 };
     if (!sasr_glr_init(&cfg)) return 0;
     QueryPerformanceFrequency(&s_freq);
     QueryPerformanceCounter(&s_next);

@@ -5,7 +5,7 @@
 #include "sasr/cpu.h"
 #include "sasr/video.h"
 
-int sasr_win_open(int w, int h, int visible, int scale);   /* creates the window, context, renderer */
+int sasr_win_open(int w, int h, int visible, int scale, int lines);   /* creates the window, context, renderer (lines > 0: 3D height, overrides scale) */
 int sasr_win_frame(int throttle);                          /* pump, render, present; 0 = window closed */
 u32 sasr_win_keys(int *touch, int *tx, int *ty);           /* keypad bits (g_sasr_keys layout) + touch */
 void sasr_win_size(int *w, int *h);

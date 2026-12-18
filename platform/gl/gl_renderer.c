@@ -1,6 +1,7 @@
 /* SASR GPU renderer, GLES2 feature level (see gl_renderer.h).
  *
- * 3D: the SasrGxFrame polygon list is drawn into an offscreen target of 256*scale x 192*scale.
+ * 3D: the SasrGxFrame polygon list is drawn into an offscreen target of s_base_w x s_base_h (4:3;
+ *   192*scale lines, or SasrGlConfig.lines, e.g. the output height).
  *   Vertices arrive already clipped in clip space; the DS viewport is folded into the clip-space
  *   position so one GL viewport covers the whole target. Draw order follows the hardware: opaque
  *   polygons in submission order, then translucent ones (y-sorted unless the game asked for manual
@@ -245,7 +246,8 @@ static int s_movie_hold;           /* frames the movie layout stays after the la
 static float s_crop_v0, s_crop_v1 = 1.0f;   /* movie: visible rows of the top screen */
 
 /* 3D target width for a widening factor (20.12); the same rounding everywhere. */
-static int width_3d(s32 xscale) { return (int)(((s64)256 * s_cfg.scale * (xscale > 4096 ? xscale : 4096) + 4095) >> 12); }
+static int s_base_w = 768, s_base_h = 576;   /* 3D target size of a 4:3 (unwidened) frame */
+static int width_3d(s32 xscale) { return (int)(((s64)s_base_w * (xscale > 4096 ? xscale : 4096) + 4095) >> 12); }
 /* Widening factor for an output aspect: (W/H) / (4/3). */
 static s32 wide_factor(int W, int H) { return (s32)(4096.0 * ((double)W / (double)H) / (4.0 / 3.0)); }
 int g_sasr_glr_probe;
@@ -422,12 +424,12 @@ static void upload_toon(void)
     p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 32, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
 }
 
-/* (Re)allocate the 3D targets at w x 192*scale (wider than 256*scale for widescreen frames). Each
+/* (Re)allocate the 3D targets at w x s_base_h (wider than s_base_w for widescreen frames). Each
  * has its own depth buffer (sharing one between framebuffers serialises some drivers). Contents
  * are lost, so bank aliases are dropped. */
 static int alloc_3d_targets(int w)
 {
-    s_w3d = w; s_h3d = 192 * s_cfg.scale;
+    s_w3d = w; s_h3d = s_base_h;
     for (int i = 0; i < N_T3D; i++) {
         Target3D *T = &s_t3d[i];
         if (!T->depth) p_glGenRenderbuffers(1, &T->depth);
@@ -442,7 +444,7 @@ static int alloc_3d_targets(int w)
             p_glDeleteTextures(1, &T->tex);
         }
         T->tex = new_texture(s_w3d, s_h3d, GL_LINEAR, NULL);
-        T->used_w = 256 * s_cfg.scale;
+        T->used_w = s_base_w;
         p_glBindFramebuffer(GL_FRAMEBUFFER, T->fbo);
         p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, T->tex, 0);
         p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, T->depth);
@@ -724,6 +726,10 @@ static void choose_layout(int race_frame, int ui_ok, u32 top_blank, int W, int H
     g_sasr_video_layout[1].hide = race ? L->map_hide : 0u;
     g_sasr_video_layout[1].cut = race ? L->map_cut : 0u;
     g_sasr_video_layout[1].clear_backdrop = race;
+    /* Split engines are drawn from their split layers (draw_split / the UI lists), except the race
+     * overlay (the bottom screen, drawn from sasr_video_frame). */
+    int bottom = !sasr_video_top_engine();
+    for (int e = 0; e < 2; e++) g_sasr_video_layout[e].no_split_composite = !(race && e == bottom);
     s32 wide = wide_factor(W, H);
     g_sasr_gx_wide = (race && L->wide3d && wide > 4096) ? wide : 4096;
     s_crop_v0 = 0.0f; s_crop_v1 = 1.0f;
@@ -1105,7 +1111,7 @@ static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
         upload_toon();
     }
     /* Backdrop layers. */
-    int want_w = 256 * s_cfg.scale, want_h = 192 * s_cfg.scale;
+    int want_w = s_base_w, want_h = s_base_h;
     for (int scr = 0; scr < 2; scr++) {
         if (!S[scr] || !redraw_bd[scr]) continue;
         if (!s_bd_fbo[scr] || s_bd_w != want_w) {
@@ -1312,8 +1318,10 @@ int sasr_glr_init(const SasrGlConfig *cfg)
 {
     s_cfg = *cfg;
     if (s_cfg.scale < 1) s_cfg.scale = 1;
-    SLOG_I("GL: %s / %s, 3D scale %d (%d lines)", (const char *)p_glGetString(GL_VERSION), (const char *)p_glGetString(GL_RENDERER),
-           s_cfg.scale, 192 * s_cfg.scale);
+    s_base_h = s_cfg.lines > 0 ? s_cfg.lines : 192 * s_cfg.scale;
+    s_base_w = (s_base_h * 4 + 2) / 3;
+    SLOG_I("GL: %s / %s, 3D %dx%d (widened to the output aspect in the race)", (const char *)p_glGetString(GL_VERSION),
+           (const char *)p_glGetString(GL_RENDERER), s_base_w, s_base_h);
     static const char *const a3[] = { "a_pos", "a_col", "a_uv" };
     static const char *const a2[] = { "a_pos", "a_uv" };
     s_prog3d = link(k_vs_3d, k_fs_3d, a3, 3);

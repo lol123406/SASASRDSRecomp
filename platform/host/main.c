@@ -1,6 +1,6 @@
 /* Host (desktop) bring-up driver: boots the recompiled ARM9 code headless and reports progress.
  * Usage: sasr_host <rom.nds> [-v] [-regs] [-frames N] [-dump F1,F2,... | -dumpevery N] [-dumpdir DIR]
- *        [-input F:KEY[:DUR],...] [-window | -glhidden] [-scale N] [-nothrottle] [-hide E:MASK] [-clearbd E]
+ *        [-input F:KEY[:DUR],...] [-window | -glhidden] [-scale N | -lines N] [-nothrottle] [-hide E:MASK] [-clearbd E]
  *        [-wav FILE] [-noaudio] [-nointerp] [-snddump N]
  * -wav writes the mixed sound to a 16-bit stereo WAV (48 kHz); -window plays it live (waveOut) unless -noaudio.
  * -window opens the GL preview (keys in win_gl.c); -glhidden renders GL offscreen so dumps also
@@ -35,7 +35,7 @@ static long s_dump_every;
 static const char *s_dump_dir = "build/frames";
 
 static int s_dump3d, s_dump_polys = 6;     /* -dump3d: raw 3D buffer + the first s_dump_polys polygons (-dumppolys N) */
-static int s_gl, s_gl_visible = 1, s_gl_scale = 3, s_throttle = 1;
+static int s_gl, s_gl_visible = 1, s_gl_scale = 3, s_gl_lines, s_throttle = 1;
 
 static void write_bmp(const char *path, const u32 *px, int w, int h)
 {
@@ -311,6 +311,7 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "-clearbd") && i + 1 < argc) { const char *a = argv[++i]; g_sasr_video_layout[a[0] == '1' || a[0] == 'B'].clear_backdrop = 1; }
         else if (!strcmp(argv[i], "-scale") && i + 1 < argc) s_gl_scale = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-lines") && i + 1 < argc) s_gl_lines = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-input") && i + 1 < argc) { if (!sasr_inscript_parse(argv[++i])) return 2; }
         else if (!strcmp(argv[i], "-dumpevery") && i + 1 < argc) s_dump_every = atol(argv[++i]);
         else if (!strcmp(argv[i], "-dumpdir") && i + 1 < argc) s_dump_dir = argv[++i];
@@ -322,12 +323,15 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-nomods")) mods = "";
         else if (!strcmp(argv[i], "-save") && i + 1 < argc) save = argv[++i];
         else if (!strcmp(argv[i], "-nosave")) save = "";
+        else if (!strcmp(argv[i], "-ds2dref")) g_sasr_video_ref = 1;
         else if (!strcmp(argv[i], "-wav") && i + 1 < argc) wav = argv[++i];
         else if (!strcmp(argv[i], "-noaudio")) audio = 0;
         else if (!strcmp(argv[i], "-nointerp")) g_sasr_audio_interp = 0;
         else if (!strcmp(argv[i], "-snddump") && i + 1 < argc) s_snd_dump_at = atol(argv[++i]);
         else path = argv[i];
     }
+    /* Dumps write sasr_video_frame for every screen, split or not. */
+    g_sasr_video_keep_frames = s_ndump > 0 || s_dump_every > 0;
     if (!path) { fprintf(stderr, "usage: %s <rom.nds> [-v] [-frames N]\n", argv[0]); return 2; }
     FILE *f = fopen(path, "rb");
     if (!f) { perror(path); return 1; }
@@ -369,7 +373,7 @@ int main(int argc, char **argv)
     if (sasr_save_open(save)) atexit(sasr_save_flush);
 
     if (s_gl) {
-        if (!sasr_win_open(1280, 720, s_gl_visible, s_gl_scale)) { fprintf(stderr, "GL window failed\n"); return 1; }
+        if (!sasr_win_open(1280, 720, s_gl_visible, s_gl_scale, s_gl_lines)) { fprintf(stderr, "GL window failed\n"); return 1; }
         g_sasr_video_gpu3d = 1;
     }
     /* Sound: a WAV file (offline, every sample kept) or live playback in the visible window. */
