@@ -153,7 +153,15 @@ static void on_vblank(void *user)
 #endif
     if (s_hash_every > 0 && s_frames % s_hash_every == 0) sasr_state_hash_log(s_frames);
     if (s_state_dump_at == s_frames) sasr_state_dump("build/state_host.bin");
-    if (s_oam_log_at == s_frames) g_sasr_video_oam_log = 1;
+    if (s_oam_log_at == s_frames) {
+        g_sasr_video_oam_log = 1;   /* engine A: logged by the anchor grouping (with groups) */
+        for (int i = 0; i < 128; i++) {   /* engine B: raw, every OBJ not disabled */
+            const u8 *o = g_oam + 0x400 + i * 8;
+            u16 a0 = (u16)(o[0] | o[1] << 8), a1 = (u16)(o[2] | o[3] << 8), a2 = (u16)(o[4] | o[5] << 8);
+            if (!(a0 & 0x100u) && (a0 & 0x200u)) continue;
+            SLOG_I("oam e1 #%3d attr %04X %04X %04X  x %3d y %3d", i, a0, a1, a2, a1 & 511u, a0 & 255u);
+        }
+    }
     if (s_frames % 60 == 0) {
         double sec = (double)(clock() - s_t0) / CLOCKS_PER_SEC;
         SLOG_I("frame %ld (%.1f fps host), gx cmds %llu, swaps %llu", s_frames, s_frames / (sec > 0 ? sec : 1),

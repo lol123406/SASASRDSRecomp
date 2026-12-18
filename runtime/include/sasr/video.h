@@ -72,6 +72,9 @@ extern int g_sasr_video_gpu3d;
 enum { SASR_ANCHOR_CENTER, SASR_ANCHOR_LEFT, SASR_ANCHOR_RIGHT, SASR_ANCHORS };
 typedef struct {
     u32 hide;               /* layers left out of composition: bit n = BGn, bit 4 = OBJ */
+    u32 cut;                /* cut-out layers (same bits): still composited, so they cover what lies
+                               behind them, but where one is the top layer the pixel counts as
+                               backdrop (transparent with clear_backdrop) */
     int clear_backdrop;     /* sasr_video_frame pixels that show the backdrop get alpha 0 */
     int anchor_objs;        /* engine A split frames: OBJ groups go to the left/centre/right front
                                layer by their position (groups = OBJs touching each other) */

@@ -250,7 +250,7 @@ int g_sasr_glr_probe;
 int g_sasr_glr_exp;     /* debug experiments: bit 0 = glFinish after each section (GPU time per section),
                            bit 1 = skip the 3D draw calls, bit 2 = skip the split composite draws,
                            bit 3 = no UI layout (title/menus use the dual layout), bit 4 = no native panels */
-SasrLayoutParams g_sasr_layout = { 0.42f, 0.015f, 0x3u, 1, 1, 1 };
+SasrLayoutParams g_sasr_layout = { 0.42f, 0.015f, 0x2u, 1, 1, 1, 29, 0x1u };
 static u32 s_frame_counter, s_last_frame_no = ~0u;
 /* Work counters, logged every 600 frames: texture decodes / texels, 3D frames / polygons / draw
  * calls, 2D layer uploads. */
@@ -676,6 +676,7 @@ static void choose_layout(int race_frame, int ui_ok, int W, int H)
     int race = s_layout == SASR_LAYOUT_RACE;
     g_sasr_video_layout[0].anchor_objs = race && L->anchor_hud;
     g_sasr_video_layout[1].hide = race ? L->map_hide : 0u;
+    g_sasr_video_layout[1].cut = race ? L->map_cut : 0u;
     g_sasr_video_layout[1].clear_backdrop = race;
     s32 wide = wide_factor(W, H);
     g_sasr_gx_wide = (race && L->wide3d && wide > 4096) ? wide : 4096;
@@ -746,17 +747,37 @@ static void draw_split(int e, const SasrSplitFrame *sp, const int r[4], int W, i
     }
 }
 
-static void draw_frame(int e, const int r[4], int W, int H, int overlay, float v0, float v1)
+static void draw_tex(GLuint tex, const int r[4], int W, int H, int overlay, float v0, float v1)
 {
     float x0, y0, x1, y1;
     rect_ndc(r, W, H, &x0, &y0, &x1, &y1);
-    GLuint tex = ring_upload(&s_ring_frame[e], sasr_video_frame(e));
     p_glUseProgram(s_prog2d);
     p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, tex);
     p_glUniform4f(u2_cfg, 0.0f, 0.0f, 0.0f, overlay ? 1.0f : 0.0f);
     if (overlay) p_glEnable(GL_BLEND);
     draw_quad(x0, y0, x1, y1, 0.0f, v0, 1.0f, v1);
     if (overlay) p_glDisable(GL_BLEND);
+}
+
+static void draw_frame(int e, const int r[4], int W, int H, int overlay, float v0, float v1)
+{
+    draw_tex(ring_upload(&s_ring_frame[e], sasr_video_frame(e)), r, W, H, overlay, v0, v1);
+}
+
+/* Race: the bottom screen as a transparent overlay. r = where the whole screen would be (touch
+ * maps through it); its TIME / BEST strip (the first timer_rows rows) goes to the top centre at
+ * the same scale, and only the rows below it (the minimap) are drawn inside r. */
+static void draw_race_overlay(int e, const int r[4], int W, int H)
+{
+    GLuint tex = ring_upload(&s_ring_frame[e], sasr_video_frame(e));
+    int rows = g_sasr_layout.timer_rows;
+    if (rows <= 0 || rows >= SASR_SCREEN_H) { draw_tex(tex, r, W, H, 1, 0.0f, 1.0f); return; }
+    int cut = r[3] * rows / SASR_SCREEN_H;
+    int map[4] = { r[0], r[1] + cut, r[2], r[3] - cut };
+    int strip[4] = { (W - r[2]) / 2, 0, r[2], cut };
+    float v = (float)rows / (float)SASR_SCREEN_H;
+    draw_tex(tex, map, W, H, 1, v, 1.0f);
+    draw_tex(tex, strip, W, H, 1, 0.0f, v);
 }
 
 /* ------------------------------------------------------------------ UI layout */
@@ -1082,7 +1103,8 @@ static void compose(int W, int H)
         int overlay = s_layout == SASR_LAYOUT_RACE && scr == 1;
         if (split[e] && !overlay) draw_split(e, &sp[e], s_rect[scr], W, H);
         else if (scr == 0) draw_frame(e, s_rect[scr], W, H, 0, s_crop_v0, s_crop_v1);
-        else draw_frame(e, s_rect[scr], W, H, overlay, 0.0f, 1.0f);
+        else if (overlay) draw_race_overlay(e, s_rect[scr], W, H);
+        else draw_frame(e, s_rect[scr], W, H, 0, 0.0f, 1.0f);
     }
 }
 

@@ -40,10 +40,17 @@ typedef struct {
     float map_h;        /* race: bottom-screen overlay height, fraction of the output height */
     float map_margin;   /* race: overlay distance from the left/bottom edges, fraction of height */
     u32 map_hide;       /* race: engine B layers left out of the overlay (bit n = BGn, 4 = OBJ);
-                           default BG0 (frame) | BG1 (checkered background) */
+                           default BG1 (checkered background) */
     int wide3d;         /* race: widen the 3D view to the output aspect */
     int anchor_hud;     /* race: anchor engine A OBJ groups to the screen edges */
     int movie_single;   /* show the intro movie alone (its other screen is a static logo) */
+    int timer_rows;     /* race: bottom-screen rows from the top that hold the TIME / BEST strip; they
+                           are drawn at the top centre of the output (at the overlay's scale) instead
+                           of above the minimap. 0 = keep them on the overlay */
+    u32 map_cut;        /* race: engine B cut-out layers (bits as map_hide): they still cover the
+                           layers behind them but draw nothing. Default BG0, the frame around the
+                           map and behind the timer, which on the DS hides the track line (BG2)
+                           wherever it scrolls under the timer or outside the map window */
 } SasrLayoutParams;
 extern SasrLayoutParams g_sasr_layout;      /* defaults set here; platforms and mods may change */
 int sasr_glr_layout(void);                  /* layout of the last composited frame */

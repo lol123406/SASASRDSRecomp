@@ -468,6 +468,7 @@ static void compose_line(Engine *E, int y, int vl)
     u32 io = E->io;
     int bgprio[4];
     u32 enabled = (dispcnt >> 8) & 0x1Fu & ~g_sasr_video_layout[E->e].hide;
+    u32 cut = g_sasr_video_layout[E->e].cut & 0x1Fu;
     for (int n = 0; n < 4; n++) bgprio[n] = IO16(io + 8 + 2 * n) & 3;
     int is3d = E->e == 0 && (dispcnt & 8u);
     u32 bldcnt = IO16(io + 0x50), bldalpha = IO16(io + 0x52), bldy = IO16(io + 0x54) & 31u;
@@ -521,7 +522,7 @@ static void compose_line(Engine *E, int y, int vl)
         u32 ctop = col[0], csec = col[1];
         int sec_t2 = (t2 >> second) & 1u;
         int fx = (mask & 0x20u) && ((t1 >> top) & 1u);
-        E->line_bd[x] = top == 5;
+        E->line_bd[x] = top == 5 || ((cut >> top) & 1u);
         if (split) {
             fc[x] = fl[x] = fr[x] = 0;
             if (ctop & V3D) {
