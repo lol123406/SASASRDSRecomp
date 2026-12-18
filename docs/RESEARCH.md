@@ -39,7 +39,7 @@ Full listing: `docs/rom_filelist.txt` (rom offset, size, path).
 | /Tracks | 8.5 MB | `Track.pkg`, `.stdl` (3D model), `.sttex`, `.stmap`, `.stanim2`, `SECTION.BIN` (`SCTS`) per track variant |
 | /Movie | 4.1 MB | `DSintro.mods`, an **Actimagine Mobiclip** video (`MODSN3`) |
 | /Characters | 3.7 MB | Per-racer `Player.pkg` + models/anims |
-| /Resource/SumoToolResources | 2.9 MB | UI resources: `.rel` (`RELO` container: `INFO`/`PTEX` chunks plus pointer fixups; per-language `_EN/_FR/...` variants). **This is data, not code.** |
+| /Resource/SumoToolResources | 2.9 MB | UI resources: Sumo Siff scenes, `.dat` (LZ10 chunk stream INFO/PTEX/KFRM/OBJS/SCNE/FONT/TEXT) + `.rel` (pointer fixups); per-language `_EN/_FR/...` variants. **Data, not code; fully decoded: docs/SIFF_UI_FORMAT.md.** |
 | /FrontEnd | 0.6 MB | `FrontEndScripts.sbn` (`smospkg2` container; front-end script bytecode for an embedded evaluator: "cannot evaluate %s%s") |
 | /dwc | 0.9 MB | `utility.bin`, the Nintendo WFC utility (not needed) |
 | others | | /BG, /Sprites, /Traps, /PowerUps, /Ghosts (`.gst` ghost replays, 2,056 B each), /Params, /Effects, /Common |
