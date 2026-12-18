@@ -67,7 +67,8 @@ static const char *k_vs_3d =
     "attribute vec4 a_pos; attribute vec4 a_col; attribute vec2 a_uv;\n"
     "varying lowp vec4 v_col; varying HP vec2 v_uv;\n"
     "void main() { gl_Position = a_pos; v_col = a_col; v_uv = a_uv; }\n";
-/* u_cfg: x textured, y mode (0 modulate, 1 decal, 2 toon, 3 highlight), z alpha-test threshold.
+/* u_cfg: x textured, y mode (0 modulate, 1 decal, 2 toon, 3 highlight), z alpha-test threshold,
+ * w minimum alpha drawn (0.996 = only fully opaque pixels; see ZW_OPAQUE_PIXELS).
  * u_br: master brightness of the screen the list is drawn for (x towards white, y towards black;
  * UI layout only, 0 when drawing into a 3D target). */
 static const char *k_fs_3d =
@@ -85,7 +86,7 @@ static const char *k_fs_3d =
     "    if (u_cfg.y > 0.5 && u_cfg.y < 1.5) c = vec4(mix(v.rgb, t.rgb, t.a), v.a); else c = t * v;\n"
     "  }\n"
     "  c.rgb = min(c.rgb + hi, vec3(1.0));\n"
-    "  if (c.a < u_cfg.z) discard;\n"
+    "  if (c.a < max(u_cfg.z, u_cfg.w)) discard;\n"
     "  c.rgb = mix(mix(c.rgb, vec3(1.0), u_br.x), vec3(0.0), u_br.y);\n"
     "  gl_FragColor = c;\n"
     "}\n";
@@ -364,6 +365,29 @@ static TexEnt *tc_get(u32 tex, u32 pltt)
 /* ------------------------------------------------------------------ 3D */
 struct GlVtx { float x, y, z, w; u8 r, g, b, a; float s, t; };
 typedef struct { u32 first, count; TexEnt *tex; u32 wrap, mode, trans, zwrite, zequal; } Batch;
+/* Batch.zwrite: 0 = no depth writes, 1 = depth writes, ZW_OPAQUE_PIXELS = a translucent-classified
+ * polygon (alpha 31 with an A3I5/A5I3 texture, no translucent depth update) whose fully opaque
+ * pixels still write depth: the DS decides opaque/translucent per pixel (final alpha 31 = an opaque
+ * pixel, depth always written). Without it the lap-time digits and the item boxes' "?" are
+ * painted over by later translucent map polygons (waterfalls, glass) behind them. */
+enum { ZW_OPAQUE_PIXELS = 2 };
+
+static void draw_batch(const Batch *B, float textured, float mode, float aref)
+{
+    p_glDepthFunc(B->zequal ? GL_LEQUAL : GL_LESS);
+    if (B->zwrite == ZW_OPAQUE_PIXELS && !(g_sasr_glr_exp & 32)) {
+        /* Opaque pixels first, with depth; then the rest without (the opaque ones fail LESS). */
+        p_glUniform4f(u3_cfg, textured, mode, aref, 0.996f);
+        p_glDepthMask(GL_TRUE);
+        p_glDrawArrays(GL_TRIANGLES, (GLint)B->first, (GLsizei)B->count);
+        p_glUniform4f(u3_cfg, textured, mode, aref, 0.0f);
+        p_glDepthMask(GL_FALSE);
+    } else {
+        p_glUniform4f(u3_cfg, textured, mode, aref, 0.0f);
+        p_glDepthMask(B->zwrite ? GL_TRUE : GL_FALSE);
+    }
+    p_glDrawArrays(GL_TRIANGLES, (GLint)B->first, (GLsizei)B->count);
+}
 
 #define MAX_GL_VTX (SASR_GX_MAX_POLYS * (SASR_GX_MAX_CLIPPED_VERTS - 2) * 3)
 static GlVtx s_vtx[MAX_GL_VTX];
@@ -504,7 +528,8 @@ static void render_3d(const SasrGxFrame *F)
         u32 fmt = (P->tex >> 26) & 7u;
         TexEnt *te = (textures_on && fmt) ? tc_get(P->tex, P->pltt) : NULL;
         u32 trans = (P->flags & GXP_TRANSLUCENT) ? 1u : 0u;
-        Batch cur = { nv, 0, te, (P->tex >> 16) & 15u, mode, trans, trans ? (attr >> 11) & 1u : 1u, (attr >> 14) & 1u };
+        u32 zw = !trans || ((attr >> 11) & 1u) ? 1u : (alpha == 31 && (fmt == 1 || fmt == 6)) ? (u32)ZW_OPAQUE_PIXELS : 0u;
+        Batch cur = { nv, 0, te, (P->tex >> 16) & 15u, mode, trans, zw, (attr >> 14) & 1u };
         float vw = (float)(P->vp[2] - P->vp[0] + 1), vh = (float)(P->vp[3] - P->vp[1] + 1);
         float sx = vw / 256.0f, ox = (2.0f * P->vp[0] + vw) / 256.0f - 1.0f;
         float sy = vh / 192.0f, oy = (2.0f * P->vp[1] + vh) / 192.0f - 1.0f;
@@ -607,11 +632,8 @@ static void render_3d(const SasrGxFrame *F)
             }
         }
         u32 mode = B->mode == 2 ? ((disp3d & 2u) ? 3u : 2u) : B->mode;
-        p_glUniform4f(u3_cfg, B->tex ? 1.0f : 0.0f, (float)mode, aref, 0.0f);
         if (B->trans && blending) p_glEnable(GL_BLEND); else p_glDisable(GL_BLEND);
-        p_glDepthMask(B->zwrite ? GL_TRUE : GL_FALSE);
-        p_glDepthFunc(B->zequal ? GL_LEQUAL : GL_LESS);
-        if (!(g_sasr_glr_exp & 2)) p_glDrawArrays(GL_TRIANGLES, (GLint)B->first, (GLsizei)B->count);
+        if (!(g_sasr_glr_exp & 2)) draw_batch(B, B->tex ? 1.0f : 0.0f, (float)mode, aref);
     }
     p_glDisable(GL_BLEND);
     p_glDisable(GL_DEPTH_TEST);
@@ -887,11 +909,8 @@ static void draw_ui_batches(const Batch *bt, int n, const Snapshot *P, float up,
             }
         }
         u32 mode = B->mode == 2 ? ((P->disp3d & 2u) ? 3u : 2u) : B->mode;
-        p_glUniform4f(u3_cfg, B->tex ? 1.0f : 0.0f, (float)mode, P->aref, 0.0f);
         if (B->trans && blending) p_glEnable(GL_BLEND); else p_glDisable(GL_BLEND);
-        p_glDepthMask(B->zwrite ? GL_TRUE : GL_FALSE);
-        p_glDepthFunc(B->zequal ? GL_LEQUAL : GL_LESS);
-        p_glDrawArrays(GL_TRIANGLES, (GLint)B->first, (GLsizei)B->count);
+        draw_batch(B, B->tex ? 1.0f : 0.0f, (float)mode, P->aref);
     }
     p_glDisable(GL_BLEND);
     p_glDepthMask(GL_TRUE);
