@@ -64,6 +64,12 @@ typedef struct {
                            layers behind them but draw nothing. Default BG0, the frame around the
                            map and behind the timer, which on the DS hides the track line (BG2)
                            wherever it scrolls under the timer or outside the map window */
+    int map_native;     /* race: draw the minimap natively from the game's minimap state (course
+                           map + racer icons at output resolution, race_minimap.c) instead of the
+                           DS bottom screen's map rows */
+    int map_follow;     /* race, native minimap: 0 = the whole course fitted into the overlay,
+                           1 = the DS view (follows the player) */
+    float map_icon;     /* race, native minimap: icon size (1 = the DS icon to map proportion) */
 } SasrLayoutParams;
 extern SasrLayoutParams g_sasr_layout;      /* defaults set here; platforms and mods may change */
 int sasr_glr_layout(void);                  /* layout of the last composited frame */

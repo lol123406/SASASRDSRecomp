@@ -129,6 +129,94 @@ int sasr_asset_bg_pkg(const char *pkg, u8 *out, int maxw, int maxh, int *w, int 
     return sasr_asset_bg(s, c, p, out, maxw, maxh, w, h);
 }
 
+static void put_rgba(u8 *px, u32 c)
+{
+    px[0] = (u8)((c & 31u) * 255u / 31u);
+    px[1] = (u8)((c >> 5 & 31u) * 255u / 31u);
+    px[2] = (u8)((c >> 10 & 31u) * 255u / 31u);
+    px[3] = 255;
+}
+
+int sasr_asset_cell(const char *ncer, const char *ncgr, const char *nclr, int cell, u8 *out, int maxw, int maxh,
+                    int *w, int *h, int *ox, int *oy)
+{
+    u32 es, cs, ps, el, cl, pl;
+    const u8 *ef = sasr_romfs_file(ncer, &es), *cf = sasr_romfs_file(ncgr, &cs), *pf = sasr_romfs_file(nclr, &ps);
+    const u8 *bank = chunk(ef, es, "KBEC", &el), *chr = chunk(cf, cs, "RAHC", &cl), *pal = chunk(pf, ps, "TTLP", &pl);
+    if (!bank || !chr || !pal || el < 12 || cl < 0x18 || pl < 0x10) {
+        SLOG_W("assets: cell %s / %s / %s not readable", ncer, ncgr, nclr);
+        return 0;
+    }
+    u32 ncells = le16(bank), esz = le16(bank + 2) == 1 ? 16u : 8u, coff = le32(bank + 4);
+    u32 shift = le32(bank + 8) & 7u;                /* 1D mapping: tile index unit = 32 << shift bytes */
+    int bpp8 = le32(chr + 4) == 4;
+    u32 tsize = le32(chr + 0x10), toff = le32(chr + 0x14);
+    u32 poff = le32(pal + 0x0C), pcount = (pl - poff) / 2u;
+    if ((u32)cell >= ncells || coff + ncells * esz > el || toff + tsize > cl || poff > pl) return 0;
+    const u8 *ce = bank + coff + (u32)cell * esz;
+    u32 nobj = le16(ce), ooff = le32(ce + 4);
+    const u8 *oam = bank + coff + ncells * esz + ooff;
+    if (oam + nobj * 6u > bank + el) return 0;
+    static const u8 k_w[3][4] = { { 8, 16, 32, 64 }, { 16, 32, 32, 64 }, { 8, 8, 16, 32 } };
+    static const u8 k_h[3][4] = { { 8, 16, 32, 64 }, { 8, 8, 16, 32 }, { 16, 32, 32, 64 } };
+    /* Bounds first: the cell's OBJs relative to the sprite position. */
+    int x0 = 1 << 20, y0 = 1 << 20, x1 = -(1 << 20), y1 = -(1 << 20);
+    for (u32 i = 0; i < nobj; i++) {
+        u32 a0 = le16(oam + i * 6), a1 = le16(oam + i * 6 + 2), shp = a0 >> 14, sz = a1 >> 14;
+        if (shp > 2) continue;
+        int ox_ = (int)(a1 & 511u), oy_ = (int)(a0 & 255u);
+        if (ox_ >= 256) ox_ -= 512;
+        if (oy_ >= 128) oy_ -= 256;
+        int ow = k_w[shp][sz] << ((a0 & 0x300u) == 0x300u), oh = k_h[shp][sz] << ((a0 & 0x300u) == 0x300u);
+        if (ox_ < x0) x0 = ox_;
+        if (oy_ < y0) y0 = oy_;
+        if (ox_ + ow > x1) x1 = ox_ + ow;
+        if (oy_ + oh > y1) y1 = oy_ + oh;
+    }
+    if (x1 <= x0 || x1 - x0 > maxw || y1 - y0 > maxh) return 0;
+    memset(out, 0, (size_t)maxw * (size_t)maxh * 4u);
+    const u8 *tiles = chr + toff, *cols = pal + poff;
+    u32 tbytes = bpp8 ? 64u : 32u;
+    /* Drawn back to front: the first OBJ has priority. */
+    for (u32 i = nobj; i-- > 0;) {
+        u32 a0 = le16(oam + i * 6), a1 = le16(oam + i * 6 + 2), a2 = le16(oam + i * 6 + 4), shp = a0 >> 14, sz = a1 >> 14;
+        if (shp > 2 || (a0 & 0x300u) == 0x200u) continue;
+        int ow = k_w[shp][sz], oh = k_h[shp][sz];
+        int ox_ = (int)(a1 & 511u), oy_ = (int)(a0 & 255u);
+        if (ox_ >= 256) ox_ -= 512;
+        if (oy_ >= 128) oy_ -= 256;
+        int hf = !(a0 & 0x100u) && (a1 & 0x1000u), vf = !(a0 & 0x100u) && (a1 & 0x2000u);
+        u32 base = (a2 & 0x3FFu) * (32u << shift), pb = bpp8 ? 0u : (a2 >> 12) * 16u;
+        for (int y = 0; y < oh; y++)
+            for (int x = 0; x < ow; x++) {
+                int sx = hf ? ow - 1 - x : x, sy = vf ? oh - 1 - y : y;
+                u32 t = (u32)((sy / 8) * (ow / 8) + sx / 8), px_ = (u32)((sy & 7) * 8 + (sx & 7));
+                u32 o = base + t * tbytes + (bpp8 ? px_ : px_ / 2u), idx;
+                if (o >= tsize) continue;
+                idx = bpp8 ? tiles[o] : (px_ & 1u ? tiles[o] >> 4 : tiles[o] & 15u);
+                if (!idx) continue;
+                idx += pb;
+                put_rgba(out + ((size_t)(oy_ + y - y0) * (size_t)maxw + (size_t)(ox_ + x - x0)) * 4u,
+                         idx < pcount ? le16(cols + idx * 2u) : 0u);
+            }
+    }
+    *w = x1 - x0; *h = y1 - y0; *ox = x0; *oy = y0;
+    return 1;
+}
+
+int sasr_asset_cell_pkg(const char *pkg, int cell, u8 *out, int maxw, int maxh, int *w, int *h, int *ox, int *oy)
+{
+    u32 size;
+    const u8 *f = sasr_romfs_file(pkg, &size);
+    char e[256], c[256], p[256];
+    if (!f || !pkg_value(f, size, "CellInfo", e, sizeof e) || !pkg_value(f, size, "CharInfo", c, sizeof c) ||
+        !pkg_value(f, size, "Palette", p, sizeof p)) {
+        SLOG_W("assets: %s is not a sprite descriptor", pkg);
+        return 0;
+    }
+    return sasr_asset_cell(e, c, p, cell, out, maxw, maxh, w, h, ox, oy);
+}
+
 /* ------------------------------------------------------------------ SSRT tables */
 int sasr_ssrt_int(const char *file, const char *table, const char *record, const char *key, s32 *v)
 {

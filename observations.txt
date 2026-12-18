@@ -24,4 +24,4 @@
 - implement basic, low-res fitting eyecandy, like stencil shadows, tire tracks and ambient particles
 - natively port android models, textures and maps, toggleable
 - an achievement style popup for challenge unlocks
-- implement a fully native minimap
+- implement local multiplayer, i have 4 devices in close proximity so why not

@@ -154,6 +154,8 @@ static void on_vblank(void *user)
 #endif
     if (s_hash_every > 0 && s_frames % s_hash_every == 0) sasr_state_hash_log(s_frames);
     if (s_state_dump_at == s_frames) sasr_state_dump("build/state_host.bin");
+    { extern int g_sasr_minimap_log; static int mm_mode = -2; if (mm_mode == -2) mm_mode = g_sasr_minimap_log;
+      if (mm_mode == 2) g_sasr_minimap_log = (s_oam_log_at == s_frames + 1) ? -1 : 2; }   /* -mmlog 2: dump with -oamlog */
     if (s_oam_log_at == s_frames) {
         g_sasr_video_oam_log = 1;   /* engine A: logged by the anchor grouping (with groups) */
         for (int i = 0; i < 128; i++) {   /* engine B: raw, every OBJ not disabled */
@@ -296,6 +298,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-dump3d")) s_dump3d = 1;
         else if (!strcmp(argv[i], "-exp") && i + 1 < argc) g_sasr_glr_exp = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-nowidesrc")) g_sasr_wide_src = 0;
+        else if (!strcmp(argv[i], "-mmlog") && i + 1 < argc) { extern int g_sasr_minimap_log; g_sasr_minimap_log = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "-cardlog")) { extern int g_sasr_card_log; g_sasr_card_log = 1; }
         else if (!strcmp(argv[i], "-dumppolys") && i + 1 < argc) { s_dump3d = 1; s_dump_polys = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "-window")) s_gl = 1;

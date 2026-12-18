@@ -83,6 +83,11 @@ typedef struct {
     int no_split_composite; /* the platform draws this engine's split lines from the split layers
                                only: sasr_video_frame is not written for them (saves a full RGBA
                                conversion per line; see g_sasr_video_keep_frames) */
+    int rows;               /* > 0: only lines 0..rows-1 are rendered while every DISPCNT bit of
+                               rows_when is set (the platform draws the rest natively; the race's
+                               native minimap leaves only the TIME / BEST rows to ds2d). The other
+                               lines of sasr_video_frame are left as they were. */
+    u32 rows_when;
 } SasrEngineLayout;
 extern SasrEngineLayout g_sasr_video_layout[2];
 /* Debug (host dumps): always write sasr_video_frame, whatever no_split_composite says. */

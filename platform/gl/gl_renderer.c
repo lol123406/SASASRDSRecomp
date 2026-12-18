@@ -41,6 +41,8 @@
 #include "sasr_gl.h"
 #include "ui_layout.h"
 #include "ui_panels.h"
+#include "race_minimap.h"
+#include "sasr/minimap.h"
 #include "gl_renderer.h"
 
 #define SASR_GL_DEF(ret, name, args) PFN_##name p_##name;
@@ -282,8 +284,9 @@ int g_sasr_glr_exp;     /* debug experiments: bit 0 = glFinish after each sectio
                            bit 6 = glFinish between draw_ui sections (GPU time per UI section),
                            bit 7 = UI layout: skip the lists, bit 8 = UI layout: skip the background,
                            bit 9 = every 3D batch through the toon program (no k_fs_3d_std),
-                           bit 10 = log 3D batch areas (overdraw) + texture wrap changes every 60 lists */
-SasrLayoutParams g_sasr_layout = { 0.42f, 0.015f, 0x2u, 1, 1, 1, 29, 0x1u };
+                           bit 10 = log 3D batch areas (overdraw) + texture wrap changes every 60 lists,
+                           bit 11 = race: the DS minimap (engine B's screen) instead of the native one */
+SasrLayoutParams g_sasr_layout = { 0.42f, 0.015f, 0x2u, 1, 1, 1, 29, 0x1u, 1, 0, 1.0f };
 static u32 s_frame_counter, s_last_frame_no = ~0u;
 /* Work counters, logged every 600 frames: texture decodes / texels, 3D frames / polygons / draw
  * calls, 2D layer uploads. */
@@ -928,16 +931,21 @@ static void draw_split(int e, const SasrSplitFrame *sp, const int r[4], int W, i
     }
 }
 
-static void draw_tex(GLuint tex, const int r[4], int W, int H, int overlay, float v0, float v1)
+static void draw_tex_br(GLuint tex, const int r[4], int W, int H, int overlay, float v0, float v1, float up, float down)
 {
     float x0, y0, x1, y1;
     rect_ndc(r, W, H, &x0, &y0, &x1, &y1);
     p_glUseProgram(s_prog2d);
     p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, tex);
-    p_glUniform4f(u2_cfg, 0.0f, 0.0f, 0.0f, overlay ? 1.0f : 0.0f);
+    p_glUniform4f(u2_cfg, up, down, 0.0f, overlay ? 1.0f : 0.0f);
     if (overlay) p_glEnable(GL_BLEND);
     draw_quad(x0, y0, x1, y1, 0.0f, v0, 1.0f, v1);
     if (overlay) p_glDisable(GL_BLEND);
+}
+
+static void draw_tex(GLuint tex, const int r[4], int W, int H, int overlay, float v0, float v1)
+{
+    draw_tex_br(tex, r, W, H, overlay, v0, v1, 0.0f, 0.0f);
 }
 
 /* 2D state as latched with the game stopped (compose_latch): the split frames, with the layers this
@@ -960,9 +968,38 @@ static void draw_frame(int e, const int r[4], int W, int H, int overlay, float v
     draw_tex(ring_upload(&s_ring_frame[e], s_lc.frame[e]), r, W, H, overlay, v0, v1);
 }
 
+/* Native race minimap (race_minimap.c): the game's minimap state, read with the game stopped. It
+ * is drawn while the bottom screen shows the race HUD (the DS map, BG2, is on), and then ds2d
+ * renders only the bottom screen's TIME / BEST rows (from the next frame: the latch sets it). */
+static SasrMinimap s_mm;
+static int s_mm_ok;
+static float s_mm_up, s_mm_down;
+static void mm_latch(int top)
+{
+    const SasrLayoutParams *L = &g_sasr_layout;
+    int e = !top, rows = L->timer_rows;
+    s_mm_ok = s_layout == SASR_LAYOUT_RACE && L->map_native && !(g_sasr_glr_exp & 2048) && rows > 0 && rows < SASR_SCREEN_H &&
+              sasr_minimap_read(&s_mm);
+    /* The overlay lies on the top screen in this layout, so it fades with both screens' master
+     * brightness (scene transitions fade the top screen through white, and the game may show the
+     * map again for a frame while the top screen is already white). */
+    s_mm_up = s_mm_down = 0.0f;
+    for (int i = 0; i < 2; i++) {
+        u32 b = sasr_video_bright(i), bm = b >> 14, f = b & 31u;
+        if (f > 16) f = 16;
+        if (bm == 1) s_mm_up = fmaxf(s_mm_up, (float)f / 16.0f);
+        if (bm == 2) s_mm_down = fmaxf(s_mm_down, (float)f / 16.0f);
+    }
+    for (int i = 0; i < 2; i++) {
+        g_sasr_video_layout[i].rows = s_mm_ok && i == e ? rows : 0;
+        g_sasr_video_layout[i].rows_when = 0x400u;      /* while BG2 (the DS map) is on */
+    }
+}
+
 /* Race: the bottom screen as a transparent overlay. r = where the whole screen would be (touch
  * maps through it); its TIME / BEST strip (the first timer_rows rows) goes to the top centre at
- * the same scale, and only the rows below it (the minimap) are drawn inside r. */
+ * the same scale, and the rows below it (the minimap) are drawn inside r: natively when the game's
+ * minimap state is known, else as the DS picture. */
 static void draw_race_overlay(int e, const int r[4], int W, int H)
 {
     GLuint tex = ring_upload(&s_ring_frame[e], s_lc.frame[e]);
@@ -970,13 +1007,14 @@ static void draw_race_overlay(int e, const int r[4], int W, int H)
     /* Only while the bottom screen shows the race HUD (the minimap track, BG2, is on). The
      * results list after the finish turns BG2 off and keeps its rows together. */
     int hud = (s_lc.dispcnt[e] & 0x400u) != 0;
-    if (!hud || rows <= 0 || rows >= SASR_SCREEN_H) { draw_tex(tex, r, W, H, 1, 0.0f, 1.0f); return; }
+    if (!hud || rows <= 0 || rows >= SASR_SCREEN_H) { draw_tex_br(tex, r, W, H, 1, 0.0f, 1.0f, s_mm_up, s_mm_down); return; }
     int cut = r[3] * rows / SASR_SCREEN_H;
     int map[4] = { r[0], r[1] + cut, r[2], r[3] - cut };
     int strip[4] = { (W - r[2]) / 2, 0, r[2], cut };
     float v = (float)rows / (float)SASR_SCREEN_H;
-    draw_tex(tex, map, W, H, 1, v, 1.0f);
-    draw_tex(tex, strip, W, H, 1, 0.0f, v);
+    if (s_mm_ok) race_minimap_draw(&s_mm, map, W, H, g_sasr_layout.map_follow, rows, g_sasr_layout.map_icon, s_mm_up, s_mm_down);
+    else draw_tex_br(tex, map, W, H, 1, v, 1.0f, s_mm_up, s_mm_down);
+    draw_tex_br(tex, strip, W, H, 1, 0.0f, v, s_mm_up, s_mm_down);
 }
 
 /* ------------------------------------------------------------------ UI layout */
@@ -1431,6 +1469,7 @@ static void compose_latch(int W, int H)
                sp[1].used, sp[0].vsrc, sp[1].vsrc, top, screen_snap(&sp[0]) != NULL, screen_snap(&sp[1]) != NULL);
     }
     for (int e = 0; e < 2; e++) { s_lc.dispcnt[e] = IO32(e ? 0x1000u : 0u); s_lc.frame[e] = NULL; }
+    mm_latch(top);
     if (s_layout == SASR_LAYOUT_BLANK || s_layout == SASR_LAYOUT_UI) return;   /* no 2D layer is drawn */
     /* The same choice as compose_issue's loop: copy exactly the layers it uploads. */
     for (int scr = 0; scr < 2; scr++) {
@@ -1622,6 +1661,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     p_glGenBuffers(N_VBO, s_vbo_ui);
     ui_layout_init();
     ui_panels_init(s_p3[P3_TOON].p, s_p3[P3_TOON].cfg, s_p3[P3_TOON].br);
+    race_minimap_init(s_p3[P3_TOON].p, s_p3[P3_TOON].cfg, s_p3[P3_TOON].br);
 
     /* 3D target: wide enough for 16:9 from the start (reallocated if a wider frame comes). */
     if (!alloc_3d_targets(width_3d(wide_factor(16, 9)))) return 0;

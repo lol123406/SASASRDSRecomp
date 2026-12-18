@@ -16,3 +16,10 @@
 # --- Wide race camera (runtime/src/hle/camera.c): the stored NNS projection gets the wide aspect,
 #     so the game's software culling sees the same view as the widened GX projection.
 0x020CD574  hle_mtx_perspective_w   # MTX_PerspectiveW(sin, cos, aspect, near, far, scaleW, mtx)
+
+# --- Race minimap (runtime/src/hle/minimap.c): the minimap object's state is read for the native
+#     minimap; the game's own code runs unchanged.
+0x0200CCEC  hle_minimap_ctor     # minimap HUD element ctor (this, course folder, ...)
+0x0200D004  hle_minimap_update   # minimap per-frame update (this)
+0x0200CEA4  hle_minimap_dtor     # minimap destructor (vtable [0])
+0x0200CF10  hle_minimap_dtor_delete   # minimap deleting destructor (vtable [1])

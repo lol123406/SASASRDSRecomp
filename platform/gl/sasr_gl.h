@@ -46,6 +46,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
 #define GL_RGB 0x1907
 #define GL_NEAREST 0x2600
 #define GL_LINEAR 0x2601
+#define GL_LINEAR_MIPMAP_LINEAR 0x2703
 #define GL_TEXTURE_MAG_FILTER 0x2800
 #define GL_TEXTURE_MIN_FILTER 0x2801
 #define GL_TEXTURE_WRAP_S 0x2802
@@ -106,6 +107,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, glFramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint)) \
     X(void, glGenBuffers, (GLsizei, GLuint *)) \
     X(void, glGenFramebuffers, (GLsizei, GLuint *)) \
+    X(void, glGenerateMipmap, (GLenum)) \
     X(void, glGenRenderbuffers, (GLsizei, GLuint *)) \
     X(void, glGenTextures, (GLsizei, GLuint *)) \
     X(GLenum, glGetError, (void)) \
@@ -118,6 +120,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, glLinkProgram, (GLuint)) \
     X(void, glPixelStorei, (GLenum, GLint)) \
     X(void, glReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *)) \
+    X(void, glScissor, (GLint, GLint, GLsizei, GLsizei)) \
     X(void, glRenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei)) \
     X(void, glShaderSource, (GLuint, GLsizei, const GLchar *const *, const GLint *)) \
     X(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)) \

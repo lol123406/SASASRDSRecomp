@@ -849,6 +849,13 @@ void sasr_video_line(int y)
         }
         E->bright_line = IO16(E->io + 0x6C);
         latch_affine(E, y);
+        {
+            const SasrEngineLayout *L = &g_sasr_video_layout[e];
+            if (L->rows > 0 && y >= L->rows && (dispcnt & L->rows_when) == L->rows_when && dmode == 1u) {
+                step_affine(E);
+                continue;
+            }
+        }
         /* Engine A in VRAM display mode showing a GPU-owned bank: the whole screen is the GPU layer. */
         if (g_sasr_video_gpu3d && e == 0 && dmode == 2u && !cap_uses_a && gpu_bank_ok((int)((dispcnt >> 18) & 3u), 0)) {
             set_gpu_layer(E, (int)((dispcnt >> 18) & 3u), SASR_VALPHA_OPAQUE);
