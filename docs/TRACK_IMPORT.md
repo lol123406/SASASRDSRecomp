@@ -116,14 +116,23 @@ by string), `ReplayCamera` (`IntroCam` flag), `LevelProperties` (fog/background 
 Start grid: built from the first nav point (see `tc`), not from entities.
 
 ### Hazards (`Trap` entities)
-`Trap` + `GimmickType` = ChopperFish, Crab, Crow, Bumper, Spring, LeftFlipper/RightFlipper, Robot (jumps),
-SentryGun, Zombie1/2 (move), Rudie, Police, Speaker(2), Balloon(2), Banana, MonkeyBall, Egg, Pot2, with state
-animations `<type>_IDLE/ATTACK/MOVE/JUMP/DESTROYED` from `traps/traps.pkg`. A trap record is only a type and a
-position (no path), so each type's movement is in code. Link to the donors: MKDS crabs (Cheep Cheep Beach) → `Crab`,
-pinball bumpers/flippers → `Bumper`/`*Flipper`, jumping fish → `ChopperFish`, walkers (Goombas) → `Zombie*`
-(their movement rule needs checking), static hazards → `Banana`/`SentryGun`. Path-following MKDS objects (Shroom Ridge
-cars, DK Pass snowballs, moving Thwomps, Tick-Tock gears) have no SASR match: they need one new native gimmick
-type that follows a donor PATH/POIT route (a route table like the nav block's).
+`Trap` + `GimmickType`, with state animations `<type>_IDLE/ATTACK/MOVE/JUMP/DESTROYED` from `traps/traps.pkg`.
+A trap record is only a type and a position (no path), so each type's movement is in code. Where they are used:
+Crab (Seaside Hill, BH medium), ChopperFish (Seaside Hill), Spring (Casino Park, Seaside Hill), Robot (Casino Park,
+Final Fortress incl. Turbine Loop), Bumper/LeftFlipper/RightFlipper (CP_easy pinball), Zombie1/2 (HOTD), Crow and
+**Egg** (Billy Hatcher; Egg = 67 on BH_medium), Banana/MonkeyBall (SMB), Pot2/Speaker/Balloon(2)/`#0a8252b0`
+(Samba). `Rudie`, `Police`, `SentryGun` exist in the code but no track places them.
+
+Donor object mapping (user direction 2026-12-19):
+| MKDS object | SASR analogue | status |
+|---|---|---|
+| Cheep Cheep Beach crabs | `Crab` | direct |
+| Pinball bumpers / flippers | `Bumper`, `Left/RightFlipper` | direct |
+| Jumping fish | `ChopperFish` | direct |
+| DK Pass snowballs | Billy Hatcher `Egg` (BH_medium) | user's pick; check the Egg's movement code (rolls along a route? toward racers?) |
+| Goombas / walkers | `Zombie1/2` | user: probably scripted pathfinding; find the movement code |
+| Shroom Ridge cars | Jet Set Radio traffic | user's lead. **Not** `Trap`s: JSRF tracks place no traps and their props are scenery by texture name (posters, glow, walls; `pNa` content not decoded), so the cars likely come from another system (code-spawned on routes?). Research: break on the car model's load in a JSRF race |
+| Thwomps, Tick-Tock Clock gears, other moving collision | none found | custom native gimmick code (user OK) |
 
 ## Feature mapping
 
@@ -187,9 +196,14 @@ Work needed: `stdl`/`STANIM2` format decoding, roster table extension, menu entr
 ## Plan (smallest steps that each give a result)
 
 1. ~~Decode `tc` and nav data~~ (done 2026-12-19, round-trip exact).
-2. **Writer proof:** rebuild an existing SASR track's `tc` *from its own triangles* with the generator rule
-   (vector pool, grid, sections), run the race with it from the mod folder, then repeat with an edited track
-   (e.g. a moved item box in `en`). This proves that generated files work in the game.
+2. ~~**Writer proof**~~ **done 2026-12-19:** `scripts/trackpack/tc_build.py` builds `tc` from world-space triangles +
+   nav (fresh vector pool, bounds, grid at 4-unit margin, lists, LZ11 without distance-1 copies). `regen ff_easy` (Turbine
+   Loop) differs from the original in 32 of 2304 cells, yet the scripted GP race (`build/turbine_input.txt`, host
+   `-fixedrtc -nosave -hash 60`, 14600 frames) gives **identical vram/pal/oam/io hashes on all 243 samples** and pixel-identical
+   frames at 10300/11400/13000 (main RAM differs because it holds the file's bytes). Control: the same mesh raised 40 units
+   diverges at frame 9900, so the game does load the mod file. Normals: recomputing them changes 492/2193 by up to 34/4096
+   (Sumo computed them before the >>3 quantization) and the race diverges at 10680. **Take normals from the most precise
+   source (KCL face normals, M&M floats), not the quantized mesh.** Next writer test: an edited `en` (moved item box).
 3. **Registry override** of `F_02033E9C`: add names read from a pack manifest in `mods/`.
    Test by launching an expansion name with a copied SASR track.
 4. **Converter `scripts/trackpack/`**: M&M first (float meshes, waypoints → nav, control lines → widths), then MKDS
