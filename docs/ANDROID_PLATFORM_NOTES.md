@@ -31,6 +31,7 @@ Each section names its source doc, so details can be checked there before relyin
 - API 19–22: permissions are granted at install. API 23+: ask at runtime. API 30+: fall back to MANAGE_EXTERNAL_STORAGE ("All files access") if legacy access is refused.
 - Number the session logs. **The Shield's clock can read 2000-01-01**, so retention must not rely on the time.
 - Verify the ROM by hash on first run (CS3E). The dsd extract makes the SHA-1 easy to record.
+- **SASR (2026-12-19):** follows this with `/sdcard/games/sasr/{saves,logs,mods}` (crash and session logs in the user-visible `logs/` so testers can send them); ROM picked by header game code CS3E, not hash. No Java: permission request, `shouldShowRequestPermissionRationale`, settings intents, AlertDialogs and media scans are JNI calls from the UI-thread activity callbacks (`platform/android/storage.c`).
 
 ## Shield (Tegra 4) facts
 *(MC3 tegra-extension-research.md, gpu-profiles.md, learnings.md; Sa2 RESEARCH.md, device_probes/shield_fps.md)*

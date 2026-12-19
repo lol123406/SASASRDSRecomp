@@ -1,0 +1,284 @@
+// GRAND PRIX cup select as an icon grid (replaces the game's 6-row list; same flow otherwise:
+// difficulty screen -> here -> SetupInGameData). Bottom screen = scene GP_CUPS_BOT that
+// scripts/ui/fe/gp_grid.py adds to MenuScreen: 3 x 2 cups a page, more cups = more pages
+// (left/right past the edge). Top screen = the game's MAIN_MENU_TOP (cup picture + description).
+//
+// Adding a cup: a row in the SSRT table GPCups (4 courses), an entry in CUPS below, a name string
+// in MenuScreen (fe/patches.py SIFF_TEXT), an icon scripts/ui/fe/cups/<key>.png and a top
+// picture Resource/SumoToolResources/PortTextures/Topboximg_grandprix_<key> (pal256 256x128,
+// scripts/ui/ntft.py; not in texture/: new files there renumber that folder and blank the menus).
+// Cups past the 6th have no save slot yet: always open, no trophy.
+module FE_Grand_Prix;
+
+global g_ScreenStackDepth = 0xcbfbea43;
+global g_ScreenStack = 0x87cda544;
+global g_GameMode = 0xf06bdd7f;
+global g_MenuMemory = 0x5096dccb;
+global g_PromptBack = 0xcc10b6c8;      // FE_Background's touch BACK / OK prompts
+global g_PromptOK = 0x9c529ad1;
+global g_GPCup = 0x33fbcd99;
+global g_GPRule = 0x64ddc23e;
+
+// [GPCups row, picture key, name string, description: won / open / locked]
+const CUPS = [[1500381534, "sg1000", 0x8646228a, 0x310c198b, 0xb334445e, 0x201f2411],
+              [916879567, "mastersystem", 0xe68da1c6, 0x310c198b, 0xb334445e, 0x201f2411],
+              [-1617159762, "genesis", 0x1d3c229e, 0x59d7435a, 0xf8aee448, 0x07723402],
+              [2092933650, "gamegear", 0x773641a5, 0x59d7435a, 0xf8aee448, 0x07723402],
+              [-1963931825, "saturn", 0x25b30468, 0x25fdd8b4, 0x8b54d270, 0x9b9a7034],
+              [-1656504906, "dreamcast", 0xb3b97fe6, 0x25fdd8b4, 0xf16a4957, 0x9b9a7034]];
+const SAVED_CUPS = 6;                    // cups with unlock / trophy save slots
+// course hash (GPCups columns) -> track id
+const TRACKS = [[1104308426, 0], [-1667599838, 1], [65039942, 2], [-1068937339, 3], [1511963938, 4],
+                [1652752417, 5], [-2083531853, 6], [-1521082894, 7], [515388404, 8], [497802997, 9],
+                [61407078, 10], [-917451136, 11], [-22309642, 12], [1723440105, 13], [1871582813, 14],
+                [832296515, 15], [23319339, 16], [-1934262318, 17], [-100851530, 18], [-584375856, 19],
+                [163634144, 20], [1782332992, 21], [192626915, 22], [-368137687, 23]];
+const TROPHY_TEX = [0x5d3400de, 0xe8b8b581, 0x765faabb];
+const CELLS = [u"GP_CELL0", u"GP_CELL1", u"GP_CELL2", u"GP_CELL3", u"GP_CELL4", u"GP_CELL5"];
+const ICONS = [u"GP_CELL0_ICON", u"GP_CELL1_ICON", u"GP_CELL2_ICON", u"GP_CELL3_ICON", u"GP_CELL4_ICON", u"GP_CELL5_ICON"];
+const TROPHIES = [u"GP_CELL0_TROPHY", u"GP_CELL1_TROPHY", u"GP_CELL2_TROPHY", u"GP_CELL3_TROPHY", u"GP_CELL4_TROPHY", u"GP_CELL5_TROPHY"];
+const POS = [u"POS01", u"POS02", u"POS03", u"POS04", u"POS05", u"POS06"];
+const TEXDIR = "Resource/SumoToolResources/texture/";
+const PORTDIR = "Resource/SumoToolResources/PortTextures/";
+const TOP = 0x6e9460c3;                  // MAIN_MENU_TOP group: picture 0x04a4a3b2, text 0xb2824ab8
+const PER_PAGE = 6;
+
+var done, sel, page, i, c, n, t, row, col, pagebuf, tracks, a, b, cc, d;
+
+func unlocked(k) {
+    if (k >= SAVED_CUPS) { return 1; }
+    return Save_GetSetting(0x09c8d30a, toint(k));
+}
+func trophy(k) {
+    if (k >= SAVED_CUPS) { return 3; }
+    return Save_GetSetting(0x02951981, toint(k));
+}
+
+func page_of(k) {
+    n = 0;
+    while (k >= (n + 1) * PER_PAGE) { n = n + 1; }
+    return n;
+}
+func page_count() { return page_of(len(CUPS) - 1) + 1; }
+
+func draw_page() {
+    i = 0;
+    while (i < PER_PAGE) {
+        c = page * PER_PAGE + i;
+        if (c < len(CUPS)) {
+            n0_16(hashof(CELLS[i]));
+            if (unlocked(c)) {
+                n0_26(hashof(ICONS[i]), tostring(PORTDIR + "GPCup_" + CUPS[c][1]));
+                t = trophy(c);
+                if (t < 3) {
+                    n0_25(hashof(TROPHIES[i]), hashof(TROPHY_TEX[t]));
+                    n0_16(hashof(TROPHIES[i]));
+                } else {
+                    n0_17(hashof(TROPHIES[i]));
+                }
+            } else {
+                n0_26(hashof(ICONS[i]), tostring(PORTDIR + "GPCup_locked"));
+                n0_17(hashof(TROPHIES[i]));
+            }
+        } else {
+            n0_17(hashof(CELLS[i]));
+        }
+        i = i + 1;
+    }
+    if (page > 0) { n0_16(hashof(u"GP_ARROW_L")); } else { n0_17(hashof(u"GP_ARROW_L")); }
+    if (page + 1 < page_count()) { n0_16(hashof(u"GP_ARROW_R")); } else { n0_17(hashof(u"GP_ARROW_R")); }
+    if (page_count() > 1) {
+        n5_17(pagebuf, tostring(page + 1) + "/" + tostring(page_count()));
+    } else {
+        n5_17(pagebuf, "");
+    }
+    n0_18(hashof(u"GP_PAGE"), pagebuf);
+}
+
+func draw_cursor() {
+    n0_16(hashof(u"GP_CURSOR"));
+    Obj_SetState(hashof(u"GP_CURSOR"), hashof(POS[sel - page * PER_PAGE]));
+    Obj_PlayAnim(hashof(u"GP_NAME"), hashof(CUPS[sel][2]));
+}
+
+func describe() {
+    t = trophy(sel);
+    if (t < 3) { Obj_PlayAnim(hashof(0xb2824ab8), hashof(CUPS[sel][3])); }
+    else if (!unlocked(sel)) { Obj_PlayAnim(hashof(0xb2824ab8), hashof(CUPS[sel][5])); }
+    else { Obj_PlayAnim(hashof(0xb2824ab8), hashof(CUPS[sel][4])); }
+}
+
+func picture() {
+    if (unlocked(sel) && sel >= SAVED_CUPS) { n0_26(hashof(0x04a4a3b2), tostring(PORTDIR + "Topboximg_grandprix_" + CUPS[sel][1])); }
+    else if (unlocked(sel)) { n0_26(hashof(0x04a4a3b2), tostring(TEXDIR + "Topboximg_grandprix_" + CUPS[sel][1])); }
+    else { n0_26(hashof(0x04a4a3b2), tostring(TEXDIR + "Topboximg_locked")); }
+}
+
+// cursor to cup k: page, cursor, then the top screen's picture swap (out, change, in)
+func go(k) {
+    Sfx_Play(u"Move");
+    sel = k;
+    n = page_of(k);
+    if (n != page) { page = n; draw_page(); }
+    draw_cursor();
+    n0_8(TOP, 0xd3484b63, u"KEYFRAME_1", 0);
+    while (!n0_12(TOP)) { yield; }
+    describe();
+    picture();
+    n0_8(TOP, u"KEYFRAME_1", 0x4e9d1b25, 0);
+    while (!n0_12(TOP)) { yield; }
+}
+
+func move(dc, dr) {
+    i = sel - page * PER_PAGE;
+    row = 0;
+    if (i >= 3) { row = 1; }
+    col = i - row * 3;
+    if (dr != 0) {
+        row = row + dr;
+        if (row < 0 || row > 1) { return; }
+        n = page * PER_PAGE + row * 3 + col;
+        if (n >= len(CUPS)) {
+            n = len(CUPS) - 1;
+            if (n < page * PER_PAGE + row * 3) { return; }
+        }
+        go(n);
+        return;
+    }
+    col = col + dc;
+    if (col < 0) {
+        if (page == 0) { return; }
+        n = (page - 1) * PER_PAGE + row * 3 + 2;
+    } else if (col > 2) {
+        if (page + 1 >= page_count()) { return; }
+        n = (page + 1) * PER_PAGE + row * 3;
+        if (n >= len(CUPS)) { n = len(CUPS) - 1; }
+    } else {
+        n = page * PER_PAGE + row * 3 + col;
+        if (n >= len(CUPS)) { return; }
+    }
+    go(n);
+}
+
+func intro() {
+    n0_8(TOP, 0x87ea5032, 0xd5af5591, 0);
+    n0_8(u"GP_GRID", 0x87ea5032, 0xd5af5591, 0);
+    Script_Call(u"FE_Background", 0x1694ff5b, [0x587f4926, nil, nil]);        // "SELECT CUP"
+    Script_Call(u"FE_Background", 0x03157e2c, [-1686986603, 1088744511, nil, nil]);
+    picture();
+    Sfx_Play(u"Pagech");
+    while (!n0_12(TOP) || !n0_12(u"GP_GRID")) { yield; }
+    draw_cursor();
+}
+
+func outro() {
+    n0_8(TOP, 0xcf96ea4e, 0x06d2f3e6, 0);
+    n0_8(u"GP_GRID", 0xcf96ea4e, 0x06d2f3e6, 0);
+    Script_Call(u"FE_Background", 0xa04afa68, 0);
+    Script_Call(u"FE_Background", 0xe405d8cc, 0);
+    n0_17(hashof(u"GP_CURSOR"));
+    Sfx_Play(u"Pagech");
+    while (!n0_12(TOP) || !n0_12(u"GP_GRID")) { yield; }
+    yield 1;
+}
+
+func close() {
+    g_MenuMemory[0x2dbcadec] = sel;
+    outro();
+    Scene_Detach(hashof(u"MAIN_MENU_TOP"));
+    Scene_Detach(hashof(u"GP_CUPS_BOT"));
+    done = 1;
+}
+
+// Back to a named screen (front_globals: pop the screen stack down to it).
+func go_back(target) {
+    i = g_ScreenStackDepth - 1;
+    while (i > 0 && g_ScreenStack[i] != target) { i = i - 1; }
+    if (g_ScreenStack[i] == target) {
+        g_ScreenStackDepth = i;
+    } else {
+        if (g_ScreenStackDepth > 1) { g_ScreenStackDepth = g_ScreenStackDepth - 1; }
+        g_ScreenStack[g_ScreenStackDepth] = target;
+    }
+    Screen_Goto(hashof(target));
+}
+
+func back() {
+    Sfx_Play(u"Back");
+    close();
+    go_back(u"FE_Grand_Prix_SelDiff");
+}
+
+// the game's own start: race setup from the cup's GPCups row
+func confirm() {
+    if (!unlocked(sel)) { return; }
+    Sfx_Play(u"Select");
+    n8_16(0xf7d08bd9);
+    n8_16(0xd90810f4, 4);
+    n8_16(0xf00266cb, sel);
+    n8_16(0xaf27f4e7, g_GPRule);
+    close();
+    c = CUPS[sel][0];
+    Race_Reset();
+    a = n10_3(touint(c), 0x1abe06ec, u"hash");
+    b = n10_3(touint(c), 0xf2ca8029, u"hash");
+    cc = n10_3(touint(c), 0x247765aa, u"hash");
+    d = n10_3(touint(c), 0x0a060706, u"hash");
+    tracks = [0, 0, 0, 0];
+    i = 0;
+    while (i < len(TRACKS)) {
+        if (TRACKS[i][0] == a) { tracks[0] = TRACKS[i][1]; }
+        if (TRACKS[i][0] == b) { tracks[1] = TRACKS[i][1]; }
+        if (TRACKS[i][0] == cc) { tracks[2] = TRACKS[i][1]; }
+        if (TRACKS[i][0] == d) { tracks[3] = TRACKS[i][1]; }
+        i = i + 1;
+    }
+    Race_SetParam(0xe095fdd9, sel);          // RaceByteAE4 = cup
+    n8_12(0);
+    n8_11(4);
+    n8_13(tracks);
+    g_GPCup = sel;
+    Screen_Goto(u"SetupInGameData");
+}
+
+func update() {
+    if (n3_16()) { move(0, -1); return; }
+    if (n3_17()) { move(0, 1); return; }
+    if (n3_18()) { move(-1, 0); return; }
+    if (n3_19()) { move(1, 0); return; }
+    if (Input_Confirm()) { confirm(); return; }
+    if (Input_Back()) { back(); return; }
+    if (g_PromptBack == 1) { back(); return; }
+    if (g_PromptOK == 1) { confirm(); return; }
+}
+
+func Exit() {
+    n5_14(pagebuf);
+}
+
+main {
+    done = 0;
+    sel = g_MenuMemory[0x2dbcadec];
+    if (sel == nil) { sel = 0; }
+    if (sel < 0 || sel >= len(CUPS)) { sel = 0; }
+    page = page_of(sel);
+    g_GameMode = 2;
+    pagebuf = n5_13(16);
+    Scene_Load("Resource/SumoToolResources/Assets/MenuScreen", 1);
+    Scene_Attach(hashof(u"MAIN_MENU_TOP"), 0);
+    Scene_Attach(hashof(u"GP_CUPS_BOT"), 1);
+    n0_33(u"MAIN_MENU_TOP", 0xfe084742, u"Global\\Sumopixel_8");
+    n0_33(u"GP_CUPS_BOT", 0xfe084742, u"Global\\Sumopixel_8");
+    n0_7(hashof(u"MAIN_MENU_TOP"));
+    n0_7(hashof(u"GP_CUPS_BOT"));
+    n0_16(hashof(TOP));
+    n0_16(hashof(u"GP_GRID"));
+    n0_17(hashof(0x776e4739));
+    describe();
+    draw_page();
+    intro();
+    while (!done) {
+        update();
+        yield;
+    }
+}

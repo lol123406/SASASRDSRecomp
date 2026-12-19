@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 typedef struct { u32 start, end, id; char *path; } RomFile;
 static RomFile *s_files;
@@ -102,13 +104,38 @@ const u8 *sasr_romfs_file(const char *path, u32 *size)
     return NULL;
 }
 
+int sasr_romfs_count(void)
+{
+    if (!s_built) build();
+    return s_nfiles;
+}
+
+const char *sasr_romfs_path_index(int i)
+{
+    if (!s_built) build();
+    return i >= 0 && i < s_nfiles ? s_files[i].path : NULL;
+}
+
+static void (*s_listeners[4])(const char *path);
+static int s_nlisteners;
+
+void sasr_romfs_add_listener(void (*fn)(const char *path))
+{
+    for (int i = 0; i < s_nlisteners; i++) if (s_listeners[i] == fn) return;
+    if (fn && s_nlisteners < 4) s_listeners[s_nlisteners++] = fn;
+}
+
 void sasr_romfs_note_read(u32 off)
 {
-    if (!g_sasr_romfs_on_read) return;
+    static int log_reads = -1;                          /* SASR_LOG_READS=1: log every file opened */
+    if (log_reads < 0) { const char *e = getenv("SASR_LOG_READS"); log_reads = e && *e && *e != '0'; }
+    if (!g_sasr_romfs_on_read && !log_reads && !s_nlisteners) return;
     const char *p = sasr_romfs_path_at(off);
     if (!p || p == s_last_path) return;
     s_last_path = p;
-    g_sasr_romfs_on_read(p);
+    if (log_reads) SLOG_I("read %s", p);
+    if (g_sasr_romfs_on_read) g_sasr_romfs_on_read(p);
+    for (int i = 0; i < s_nlisteners; i++) s_listeners[i](p);
 }
 
 /* ---- override folder ---- */
@@ -137,6 +164,265 @@ static u32 next_used(u32 off, u32 limit)
     for (int i = 0; i < s_nfiles; i++)
         if (s_files[i].start > off && s_files[i].start < best) best = s_files[i].start;
     return best;
+}
+
+/* ---- new files (paths the ROM does not have) ----
+ * NitroFS gives the files of one directory consecutive ids (first id in the directory's main-table
+ * entry), with the overlays first. A new file in a new directory gets that directory a fresh id
+ * range after the last FAT entry; a new file in an existing directory moves the directory to a
+ * fresh range: its files keep their order and data (the old FAT entries stay, unused) and the new
+ * ones follow. The game resolves paths to ids at run time through this table, so nothing else
+ * changes (overlay ids are untouched). The rebuilt FNT and FAT and the file data are appended to
+ * the image and the header points at them (boot copies the header to 0x027FFE00, where the SDK's
+ * FS layer reads it). */
+
+typedef struct { char *path; int parent; u32 sub; u16 first; int grow; u16 nfiles, first2; } FsDir;
+typedef struct { char *path, *name; int parent; u16 first; } NewDir;
+typedef struct { char *rel; int dir; u16 id; u32 start, end; } NewFile;   /* dir: ROM index, or -(2 + new index) */
+
+static int path_ieq(const char *a, const char *b)
+{
+    while (*a && tolower((unsigned char)*a) == tolower((unsigned char)*b)) a++, b++;
+    return !*a && !*b;
+}
+
+static int rom_has_file(const char *rel)
+{
+    for (int i = 0; i < s_nfiles; i++) if (path_ieq(s_files[i].path, rel)) return 1;
+    return 0;
+}
+
+static void scan_mods(const char *root, const char *rel, NewFile **out, int *n, int *cap, int depth)
+{
+    char full[1024];
+    snprintf(full, sizeof full, "%s%s", root, rel);
+    DIR *d = opendir(full);
+    if (!d || depth > 16) { if (d) closedir(d); return; }
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        char r[512], f[1024];
+        snprintf(r, sizeof r, "%s/%s", rel, e->d_name);
+        snprintf(f, sizeof f, "%s%s", root, r);
+        struct stat st;
+        if (stat(f, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) { scan_mods(root, r, out, n, cap, depth + 1); continue; }
+        if (!S_ISREG(st.st_mode) || rom_has_file(r)) continue;
+        if (strlen(e->d_name) > 127) { SLOG_W("mods: name too long: %s", r); continue; }
+        if (*n == *cap) {
+            int nc = *cap ? *cap * 2 : 16;
+            NewFile *g = realloc(*out, (size_t)nc * sizeof *g);
+            if (!g) break;
+            *out = g; *cap = nc;
+        }
+        memset(&(*out)[*n], 0, sizeof **out);
+        (*out)[(*n)++].rel = strdup(r);
+    }
+    closedir(d);
+}
+
+/* ROM directories with their paths and file counts (main table + subtable walk from the root). */
+static FsDir *read_dirs(u32 fnt, u32 fnt_size, int *count)
+{
+    u32 ndirs = rom16(fnt + 6);
+    if (!ndirs || ndirs > 4096 || ndirs * 8u > fnt_size) return NULL;
+    FsDir *dirs = calloc(ndirs, sizeof *dirs);
+    if (!dirs) return NULL;
+    for (u32 i = 0; i < ndirs; i++) {
+        dirs[i].sub = rom32(fnt + i * 8u);
+        dirs[i].first = (u16)rom16(fnt + i * 8u + 4u);
+        dirs[i].parent = -1;
+    }
+    dirs[0].path = strdup("");
+    for (u32 i = 0; i < ndirs; i++) {                       /* parents precede children in id order */
+        u32 o = fnt + dirs[i].sub;
+        while (o < fnt + fnt_size) {
+            u32 len = g_rom[o++];
+            if (!len) break;
+            u32 l = len & 0x7Fu;
+            if (len & 0x80u) {
+                u32 child = rom16(o + l) & 0xFFFu;
+                if (dirs[i].path && child < ndirs && !dirs[child].path) {
+                    char p[512];
+                    snprintf(p, sizeof p, "%s/%.*s", dirs[i].path, (int)l, (const char *)&g_rom[o]);
+                    dirs[child].path = strdup(p);
+                    dirs[child].parent = (int)i;
+                }
+                o += l + 2;
+            } else { o += l; dirs[i].nfiles++; }
+        }
+    }
+    *count = (int)ndirs;
+    return dirs;
+}
+
+/* Index of the ROM directory with this path, or -1. */
+static int rom_dir(const FsDir *dirs, int ndirs, const char *path)
+{
+    for (int k = 0; k < ndirs; k++) if (dirs[k].path && path_ieq(dirs[k].path, path)) return k;
+    return -1;
+}
+
+static void put16(u8 *p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
+
+static int add_new_files(u8 **rom, size_t *size, const char *root)
+{
+    NewFile *nf = NULL;
+    int n = 0, cap = 0;
+    scan_mods(root, "", &nf, &n, &cap, 0);
+    if (!n) { free(nf); return 0; }
+
+    u32 fnt = rom32(0x40), fnt_size = rom32(0x44), fat = rom32(0x48), nfat = rom32(0x4C) / 8u;
+    int ndirs = 0;
+    FsDir *dirs = read_dirs(fnt, fnt_size, &ndirs);
+    if (!dirs) { SLOG_W("mods: cannot read the ROM directory table, new files ignored"); free(nf); return 0; }
+
+    /* Directory of each new file: a ROM one grows, missing levels are created. */
+    NewDir *nd = NULL;
+    int nnd = 0, added = 0;
+    for (int i = 0; i < n; i++) {
+        char *slash = strrchr(nf[i].rel, '/');
+        char dpath[512];
+        snprintf(dpath, sizeof dpath, "%.*s", (int)(slash - nf[i].rel), nf[i].rel);
+        int parent = 0, ok = 1;
+        for (char *p = dpath;; p++) {                       /* every prefix ending at '/' or the end */
+            if (*p && *p != '/') continue;
+            if (p == dpath && *p) continue;                 /* the leading '/' */
+            char seg[512];
+            snprintf(seg, sizeof seg, "%.*s", (int)(p - dpath), dpath);
+            int k = rom_dir(dirs, ndirs, seg);
+            if (k >= 0) parent = k;
+            else {
+                int found = 0;
+                for (int j = 0; j < nnd && !found; j++) if (path_ieq(nd[j].path, seg)) { parent = -(2 + j); found = 1; }
+                if (!found) {
+                    const char *name = strrchr(seg, '/') + 1;
+                    NewDir *g = realloc(nd, (size_t)(nnd + 1) * sizeof *g);
+                    if (!g || strlen(name) > 127) { ok = 0; break; }
+                    nd = g;
+                    nd[nnd] = (NewDir){ strdup(seg), strdup(name), parent, 0 };
+                    parent = -(2 + nnd);
+                    nnd++;
+                }
+            }
+            if (!*p) break;
+        }
+        nf[i].dir = ok ? parent : -1;
+        if (!ok) { SLOG_W("mods: cannot add %s", nf[i].rel); continue; }
+        if (parent >= 0) dirs[parent].grow = 1;
+        added++;
+    }
+
+    if (added) {
+        u32 next = nfat;
+        u32 nfat2 = nfat;
+        /* Ids: grown ROM directories first (their own files, then the new ones), then new directories. */
+        for (int d = 0; d < ndirs; d++) {
+            if (!dirs[d].grow) continue;
+            dirs[d].first2 = (u16)next;
+            next += dirs[d].nfiles;
+            for (int i = 0; i < n; i++) if (nf[i].dir == d) nf[i].id = (u16)next++;
+        }
+        for (int k = 0; k < nnd; k++) {
+            nd[k].first = (u16)next;
+            for (int i = 0; i < n; i++) if (nf[i].dir == -(2 + k)) nf[i].id = (u16)next++;
+        }
+        nfat2 = next;
+        if (nfat2 > 0xF000u) { SLOG_W("mods: too many files (%u)", nfat2); added = 0; goto done; }
+
+        /* File data, 512-aligned at the end of the image. */
+        for (int i = 0; i < n; i++) {
+            if (nf[i].dir == -1) continue;
+            char path[1024];
+            snprintf(path, sizeof path, "%s%s", root, nf[i].rel);
+            size_t at = (*size + 0x1FFu) & ~(size_t)0x1FF;
+            FILE *f = fopen(path, "rb");
+            long len = -1;
+            if (f) { fseek(f, 0, SEEK_END); len = ftell(f); fseek(f, 0, SEEK_SET); }
+            u8 *grown = len >= 0 ? realloc(*rom, at + (size_t)len) : NULL;
+            if (grown) {
+                memset(grown + *size, 0xFF, at - *size);
+                if (len && fread(grown + at, 1, (size_t)len, f) != (size_t)len) SLOG_W("mods: short read %s", nf[i].rel);
+                *rom = grown; *size = at + (size_t)len;
+                g_rom = grown; g_rom_size = *size;
+            } else { SLOG_W("mods: cannot read %s (added empty)", nf[i].rel); at = *size; len = 0; }
+            if (f) fclose(f);
+            nf[i].start = (u32)at; nf[i].end = (u32)(at + (size_t)len);
+            SLOG_I("mods: %s (%ld bytes, new, file id %u)", nf[i].rel, len, nf[i].id);
+        }
+
+        /* FNT: main table for all directories, then the subtables. */
+        int total = ndirs + nnd;
+        size_t cap2 = (size_t)total * 8u + fnt_size + (size_t)(nnd + n) * 132u + 16u;
+        u8 *out = calloc(1, cap2);
+        u8 *fat2 = calloc(nfat2, 8u);
+        if (!out || !fat2) { free(out); free(fat2); SLOG_W("mods: out of memory for the new file table"); added = 0; goto done; }
+        memcpy(fat2, &g_rom[fat], nfat * 8u);
+        size_t o = (size_t)total * 8u;
+        for (int d = 0; d < total; d++) {
+            put32(out + d * 8u, (u32)o);
+            u32 pid;
+            if (d < ndirs) {
+                u32 s = fnt + dirs[d].sub, e = s;
+                while (e < fnt + fnt_size && g_rom[e]) { u32 l = g_rom[e] & 0x7Fu; e += 1 + l + ((g_rom[e] & 0x80u) ? 2 : 0); }
+                memcpy(out + o, &g_rom[s], e - s);
+                o += e - s;
+                u16 first = dirs[d].grow ? dirs[d].first2 : dirs[d].first;
+                if (dirs[d].grow)                                     /* the directory's files at their new ids */
+                    memcpy(fat2 + first * 8u, &g_rom[fat + dirs[d].first * 8u], dirs[d].nfiles * 8u);
+                put16(out + d * 8u + 4, first);
+                pid = d ? (u32)dirs[d].parent : 0;
+            } else {
+                int k = d - ndirs;
+                put16(out + d * 8u + 4, nd[k].first);
+                pid = nd[k].parent >= 0 ? (u32)nd[k].parent : (u32)(ndirs + (-nd[k].parent - 2));
+            }
+            put16(out + d * 8u + 6, d ? 0xF000u | pid : (u32)total);
+            int self = d < ndirs ? d : -(2 + (d - ndirs));
+            for (int i = 0; i < n; i++) {                             /* new files, in id order */
+                if (nf[i].dir != self) continue;
+                const char *name = strrchr(nf[i].rel, '/') + 1;
+                size_t l = strlen(name);
+                out[o++] = (u8)l; memcpy(out + o, name, l); o += l;
+                put32(fat2 + nf[i].id * 8u, nf[i].start);
+                put32(fat2 + nf[i].id * 8u + 4u, nf[i].end);
+            }
+            for (int k = 0; k < nnd; k++) {                           /* new child directories */
+                u32 kp = nd[k].parent >= 0 ? (u32)nd[k].parent : (u32)(ndirs + (-nd[k].parent - 2));
+                if ((int)kp != d) continue;
+                size_t l = strlen(nd[k].name);
+                out[o++] = (u8)(0x80u | l); memcpy(out + o, nd[k].name, l); o += l;
+                put16(out + o, 0xF000u | (u32)(ndirs + k)); o += 2;
+            }
+            out[o++] = 0;
+        }
+        size_t fnt_at = (*size + 0x1FFu) & ~(size_t)0x1FF;
+        size_t fat_at = (fnt_at + o + 0x1FFu) & ~(size_t)0x1FF;
+        size_t end = fat_at + nfat2 * 8u;
+        u8 *grown = realloc(*rom, end);
+        if (grown) {
+            memset(grown + *size, 0xFF, end - *size);
+            memcpy(grown + fnt_at, out, o);
+            memcpy(grown + fat_at, fat2, nfat2 * 8u);
+            put32(grown + 0x40, (u32)fnt_at); put32(grown + 0x44, (u32)o);
+            put32(grown + 0x48, (u32)fat_at); put32(grown + 0x4C, nfat2 * 8u);
+            *rom = grown; *size = end;
+            g_rom = grown; g_rom_size = end;
+            int ngrown = 0;
+            for (int d = 0; d < ndirs; d++) ngrown += dirs[d].grow;
+            SLOG_I("mods: %d new file(s): %d new folder(s), %d ROM folder(s) renumbered; FNT %d dirs, FAT %u files",
+                   added, nnd, ngrown, total, nfat2);
+        } else { SLOG_W("mods: out of memory for the new file table"); added = 0; }
+        free(out); free(fat2);
+    }
+done:
+    for (int k = 0; k < ndirs; k++) free(dirs[k].path);
+    free(dirs);
+    for (int k = 0; k < nnd; k++) { free(nd[k].path); free(nd[k].name); }
+    free(nd);
+    for (int i = 0; i < n; i++) free(nf[i].rel);
+    free(nf);
+    return added;
 }
 
 int sasr_romfs_apply_overrides(u8 **rom, size_t *size, const char *dir)
@@ -186,6 +472,7 @@ int sasr_romfs_apply_overrides(u8 **rom, size_t *size, const char *dir)
         free(data);
         n++;
     }
+    n += add_new_files(rom, size, dir);
     drop_table();                                               /* rebuilt from the patched FAT on demand */
     g_rom = saved_rom;
     g_rom_size = saved_size;

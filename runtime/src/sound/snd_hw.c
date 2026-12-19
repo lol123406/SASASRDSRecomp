@@ -33,6 +33,7 @@ typedef struct {
 
 static HwChan s_ch[SND_CHANNELS];
 static u32 s_soundcnt;
+static u32 s_mute;                      /* channels left out of the mix (replacement music) */
 static u64 s_mix_time;                  /* channels are advanced up to this cycle */
 static u64 s_out_next;                  /* next output sample time: whole cycles ... */
 static u32 s_out_frac;                  /* ... plus a 32-bit fraction */
@@ -52,6 +53,7 @@ static void set_out_step(double ratio)
 {
     double cyc = BUS_HZ / ((double)s_rate * ratio);
     s_out_step = (u64)(cyc * 4294967296.0);
+    snd_music_set_out_step(s_out_step);
 }
 
 void sasr_audio_config(int rate, int live_target_frames)
@@ -274,7 +276,7 @@ void snd_hw_mix_to(u64 now)
             HwChan *c = &s_ch[i];
             if (!c->on) continue;
             if (t > s_mix_time) ch_advance(i, t - s_mix_time);
-            if (!c->on) continue;
+            if (!c->on || (s_mute >> i & 1u)) continue;
             s32 v = ch_sample(c);
             v = (v * (s32)(c->cnt & 0x7Fu)) >> 7;
             v >>= g_snd_vol_shift[(c->cnt >> 8) & 3u];
@@ -283,6 +285,7 @@ void snd_hw_mix_to(u64 now)
             R += (v * pan) >> 7;
         }
         s_mix_time = t;
+        if (g_snd_music_streams) snd_music_mix(&L, &R);
         if (enabled) {
             L = (L * (s32)mvol) >> 7;
             R = (R * (s32)mvol) >> 7;
@@ -309,6 +312,7 @@ void snd_hw_reset(void)
 {
     memset(s_ch, 0, sizeof s_ch);
     s_soundcnt = 0;
+    s_mute = 0;
     s_mix_time = sasr_now();
     s_out_next = s_mix_time;
     s_out_frac = 0;
@@ -346,6 +350,8 @@ void snd_hw_set_tmr(int ch, u16 tmr)
 }
 
 int snd_hw_active(int ch) { return (s_ch[ch].cnt & SND_CNT_START) != 0; }
+void snd_hw_set_mute(u32 mask) { s_mute = mask; }
+u32 snd_hw_mute(void) { return s_mute; }
 void snd_hw_set_master(u32 soundcnt) { s_soundcnt = soundcnt; }
 u32 snd_hw_master(void) { return s_soundcnt; }
 

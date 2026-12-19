@@ -1,12 +1,18 @@
 /* Host preview window: Win32 + WGL context driving the shared GL renderer (platform/gl).
- * Keys: arrows = D-pad, X = A, Z = B, S = X, A = Y, Q = L, W = R, Enter = Start, Backspace = Select,
- * left mouse on the bottom screen = touch, Tab (held) = run unthrottled, Esc = quit. */
+ * Keys (a controller, through the player's controller map; DS keys with the default map): arrows = D-pad,
+ * X = A, Z = B, S = X, A = Y, Q = L, W = R, Enter = Start, Backspace = Select, 1/2 = LT/RT, 3/4 = L3/R3,
+ * TFGH = left stick, IJKL = right stick,
+ * left mouse on the bottom screen = touch, Tab (held) = run unthrottled, Esc = quit,
+ * F7 = official APK music on/off (settings stub until the settings screen has it, sasr/hq.h). */
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
 #include "sasr/runtime.h"
+#include "sasr/portcfg.h"
+#include "sasr/analog.h"
+#include "sasr/hq.h"
 #include "../gl/sasr_gl.h"
 #include "../gl/gl_renderer.h"
 #include "win_gl.h"
@@ -19,21 +25,36 @@ static u32 s_keys;
 static int s_touch, s_tx, s_ty;
 static LARGE_INTEGER s_freq, s_next;
 
+/* The keyboard stands in for a standard controller (SASR_PAD_* bits; the player's controller map
+ * in sasr/portcfg.h turns them into DS keys). With the default map the DS keys are where they
+ * always were: X = A, Z = B, A = Y, S = X, Q = L, W = R, Enter = Start, Backspace = Select. */
 static u32 key_bit(WPARAM vk)
 {
     switch (vk) {
-    case 'X': return 1u << 0;
-    case 'Z': return 1u << 1;
-    case VK_BACK: return 1u << 2;
-    case VK_RETURN: return 1u << 3;
-    case VK_RIGHT: return 1u << 4;
-    case VK_LEFT: return 1u << 5;
-    case VK_UP: return 1u << 6;
-    case VK_DOWN: return 1u << 7;
-    case 'W': return 1u << 8;
-    case 'Q': return 1u << 9;
-    case 'S': return 1u << 10;
-    case 'A': return 1u << 11;
+    case 'Z': return 1u << SASR_PAD_A;
+    case 'X': return 1u << SASR_PAD_B;
+    case 'A': return 1u << SASR_PAD_X;
+    case 'S': return 1u << SASR_PAD_Y;
+    case 'Q': return 1u << SASR_PAD_LB;
+    case 'W': return 1u << SASR_PAD_RB;
+    case '1': return 1u << SASR_PAD_LT;
+    case '2': return 1u << SASR_PAD_RT;
+    case '3': return 1u << SASR_PAD_L3;
+    case '4': return 1u << SASR_PAD_R3;
+    case VK_RETURN: return 1u << SASR_PAD_START;
+    case VK_BACK: return 1u << SASR_PAD_BACK;
+    case VK_UP: return 1u << SASR_PAD_DUP;
+    case VK_DOWN: return 1u << SASR_PAD_DDOWN;
+    case VK_LEFT: return 1u << SASR_PAD_DLEFT;
+    case VK_RIGHT: return 1u << SASR_PAD_DRIGHT;
+    case 'T': return 1u << SASR_PAD_LS_UP;
+    case 'G': return 1u << SASR_PAD_LS_DOWN;
+    case 'F': return 1u << SASR_PAD_LS_LEFT;
+    case 'H': return 1u << SASR_PAD_LS_RIGHT;
+    case 'I': return 1u << SASR_PAD_RS_UP;
+    case 'K': return 1u << SASR_PAD_RS_DOWN;
+    case 'J': return 1u << SASR_PAD_RS_LEFT;
+    case 'L': return 1u << SASR_PAD_RS_RIGHT;
     default: return 0;
     }
 }
@@ -55,6 +76,13 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN:
         if (wp == VK_ESCAPE) s_closed = 1;
         if (wp == VK_TAB) s_fast = 1;
+        if (wp == VK_F7 && !(lp & (1 << 30))) {      /* first press, not auto-repeat */
+            int id = SASR_CFG_HQ + SASR_HQ_AUDIO;
+            sasr_portcfg_set(id, !sasr_portcfg_get(id));
+            sasr_portcfg_save();
+            SLOG_I("F7: APK music %s%s", sasr_portcfg_get(id) ? "on" : "off",
+                   sasr_hq_available(SASR_HQ_AUDIO) ? "" : " (no official APK found: DS music either way)");
+        }
         s_keys |= key_bit(wp);
         return 0;
     case WM_KEYUP:
@@ -139,10 +167,31 @@ int sasr_win_frame(int throttle)
     return 1;
 }
 
+/* the stick / trigger keys also drive g_sasr_analog at full deflection (analog steering, gas on a
+ * trigger and the camera stick); written only while one is or was just held, so a script's analog
+ * events (sasr/inscript.h) are left alone otherwise */
+static void keys_to_analog(void)
+{
+    static u32 s_prev;
+    const u32 m = (1u << SASR_PAD_LS_UP) | (1u << SASR_PAD_LS_DOWN) | (1u << SASR_PAD_LS_LEFT)
+                | (1u << SASR_PAD_LS_RIGHT) | (1u << SASR_PAD_RS_UP) | (1u << SASR_PAD_RS_DOWN)
+                | (1u << SASR_PAD_RS_LEFT) | (1u << SASR_PAD_RS_RIGHT) | (1u << SASR_PAD_LT) | (1u << SASR_PAD_RT);
+    u32 k = s_keys & m;
+    if (!k && !s_prev) return;
+    s_prev = k;
+#define AX(neg, pos) (s16)((k >> SASR_PAD_##pos & 1) * 4096 - (k >> SASR_PAD_##neg & 1) * 4096)
+    g_sasr_analog.lx = AX(LS_LEFT, LS_RIGHT); g_sasr_analog.ly = AX(LS_UP, LS_DOWN);
+    g_sasr_analog.rx = AX(RS_LEFT, RS_RIGHT); g_sasr_analog.ry = AX(RS_UP, RS_DOWN);
+#undef AX
+    g_sasr_analog.lt = (s16)((k >> SASR_PAD_LT & 1) * 4096);
+    g_sasr_analog.rt = (s16)((k >> SASR_PAD_RT & 1) * 4096);
+}
+
 u32 sasr_win_keys(int *touch, int *tx, int *ty)
 {
     *touch = s_touch; *tx = s_tx; *ty = s_ty;
-    return s_keys;
+    keys_to_analog();
+    return sasr_portcfg_pad_keys(s_keys);
 }
 
 void sasr_win_size(int *w, int *h) { *w = s_w; *h = s_h; }

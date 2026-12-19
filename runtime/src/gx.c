@@ -36,7 +36,8 @@ SasrGxSwapHook g_sasr_gx_on_swap;
 static u32 s_frame_no;
 static u64 s_cmd_count, s_swap_count;
 /* Debug counters for the frame being built: polygons submitted / rejected per reason. */
-u32 g_sasr_gx_stat[5];   /* 0 submitted, 1 far-plane drop, 2 clipped away, 3 culled, 4 vertices over the vertex RAM cap */
+u32 g_sasr_gx_peak[2];   /* largest list since reset: polygons, vertex RAM */
+u32 g_sasr_gx_stat[5];   /* 0 submitted, 1 far-plane drop, 2 clipped away, 3 culled, 4 dropped: polygon / vertex RAM full */
 
 /* FIFO unpacking */
 static u32 s_pending_cmds;
@@ -67,6 +68,7 @@ static s32 widen_projection(Mtx m)
     return g_sasr_gx_wide;
 }
 static Mtx s_proj, s_pos, s_vec, s_tex, s_clip;
+u8 g_sasr_gx_tag;
 static Mtx s_proj_stack, s_tex_stack, s_pos_stack[32], s_vec_stack[32];
 static int s_proj_sp, s_pos_sp, s_tex_sp;
 static int s_clip_dirty;
@@ -80,6 +82,8 @@ static u8 s_viewport[4] = { 0, 0, 255, 191 };
 static int s_prim_type = -1, s_prim_n, s_strip_odd;
 static SasrGxVertex s_prim[4];
 static u32 s_vtx_count;             /* vertex RAM usage, counted like the hardware (stored polygons only) */
+int g_sasr_gx_budget = 1;
+static u32 s_poly_limit = SASR_GX_HW_POLYS, s_vert_limit = SASR_GX_HW_VERTS;   /* for this list */
 /* Strip vertex sharing: the hardware stores a strip polygon's shared vertices once, as long as the
  * previous polygon of the strip was stored unclipped. s_strip_new = vertices a strip polygon adds
  * when it can share (0 = not a continuing strip polygon); s_strip_prev_ok = the previous one was. */
@@ -219,7 +223,7 @@ static void emit_polygon(const SasrGxVertex *in, int n)
     g_sasr_gx_stat[0]++;
     int share_new = s_strip_new, prev_ok = s_strip_prev_ok;
     s_strip_prev_ok = 0;
-    if (F->npoly >= SASR_GX_MAX_POLYS) return;
+    if (F->npoly >= s_poly_limit) { g_sasr_gx_stat[4]++; return; }   /* polygon RAM full */
     u32 attr = s_attr_latched;
     /* Far plane: polygons crossing it are dropped unless attr bit 12 asks for clipping. */
     int far_clip = (attr >> 12) & 1u;
@@ -278,7 +282,7 @@ static void emit_polygon(const SasrGxVertex *in, int n)
     /* Vertex RAM: a polygon that does not fit is dropped, like on the hardware. Only stored
      * polygons count (culled / clipped-away ones never reach vertex RAM). */
     u32 need = (share_new && !clipped && prev_ok) ? (u32)share_new : (u32)cnt;
-    if (s_vtx_count + need > SASR_GX_MAX_VERTS) { g_sasr_gx_stat[4]++; return; }
+    if (s_vtx_count + need > s_vert_limit) { g_sasr_gx_stat[4]++; return; }
     if (F->nvtx + (u32)cnt > SASR_GX_VTX_POOL) return;
     s_vtx_count += need;
     s_strip_prev_ok = !clipped;
@@ -289,13 +293,20 @@ static void emit_polygon(const SasrGxVertex *in, int n)
     memcpy(&F->vtx[F->nvtx], v, sizeof(SasrGxVertex) * (size_t)cnt);
     F->nvtx += (u32)cnt;
     P->attr = attr;
+    P->proj = 0xFFu;
+    if (g_sasr_gx_tag) {
+        /* Tagged: keep the projection it was drawn with (renderers may need view space). */
+        u32 k = F->nproj;
+        if (k > 0 && !memcmp(F->proj[k - 1], s_proj, sizeof(Mtx))) P->proj = (u8)(k - 1);
+        else if (k < SASR_GX_MAX_PROJ) { memcpy(F->proj[k], s_proj, sizeof(Mtx)); F->nproj = k + 1; P->proj = (u8)k; }
+    }
     P->tex = s_teximage;
     P->pltt = s_pltt;
     memcpy(P->vp, s_viewport, 4);
     u32 alpha = (attr >> 16) & 31u, fmt = (s_teximage >> 26) & 7u;
     P->flags = (u8)((front ? GXP_FRONT : 0) |
                     (((alpha > 0 && alpha < 31) || fmt == 1 || fmt == 6) ? GXP_TRANSLUCENT : 0) |
-                    (s_proj[15] != 0 ? GXP_SCREEN : 0));
+                    (s_proj[15] != 0 ? GXP_SCREEN : g_sasr_gx_tag));
     /* Screen-space y extent (top = smallest screen y) for the hardware's sort order. */
     float vh = (float)(s_viewport[3] - s_viewport[1] + 1);
     float ymin = 1e9f, ymax = -1e9f;
@@ -352,6 +363,8 @@ static void close_frame(u32 param)
 {
     s_build->swap_param = param;
     s_build->frame_no = s_frame_no++;
+    if (s_build->npoly > g_sasr_gx_peak[0]) g_sasr_gx_peak[0] = s_build->npoly;
+    if (s_vtx_count > g_sasr_gx_peak[1]) g_sasr_gx_peak[1] = s_vtx_count;
     s_build->xscale = s_frame_x;
     s_frame_x = 4096;
     if (s_pending) sasr_log_once(0x5A9u, "GX: second SWAP_BUFFERS before VBlank (frame dropped)");
@@ -363,7 +376,12 @@ static void close_frame(u32 param)
     }
     s_build->npoly = 0;
     s_build->nvtx = 0;
+    s_build->nproj = 0;
     s_vtx_count = 0;
+    /* The budget applies per list (a change never splits one). */
+    int b = g_sasr_gx_budget < 1 ? 1 : g_sasr_gx_budget > SASR_GX_MAX_BUDGET ? SASR_GX_MAX_BUDGET : g_sasr_gx_budget;
+    s_poly_limit = SASR_GX_HW_POLYS * (u32)b;
+    s_vert_limit = SASR_GX_HW_VERTS * (u32)b;
 }
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -688,7 +706,10 @@ u32 sasr_gx_read(u32 addr, int size)
         v = (IO32(0x600) & 0xC0008000u) | (1u << 26) | (1u << 25) | ((u32)s_box_result << 1) |
             ((u32)(s_pos_sp & 31) << 8) | ((u32)(s_proj_sp & 1) << 13);
     } else if (w == 0x604) {
-        v = (s_build->npoly & 0xFFFu) | ((s_vtx_count & 0x1FFFu) << 16);
+        /* The game sees the hardware's counters: capped at the DS RAM sizes with a larger budget. */
+        u32 np = s_build->npoly < SASR_GX_HW_POLYS ? s_build->npoly : SASR_GX_HW_POLYS;
+        u32 nv = s_vtx_count < SASR_GX_HW_VERTS ? s_vtx_count : SASR_GX_HW_VERTS;
+        v = (np & 0xFFFu) | ((nv & 0x1FFFu) << 16);
     } else if (w >= 0x620 && w < 0x630) {
         v = (u32)s_pos_result[(w - 0x620) >> 2];
     } else if (w >= 0x630 && w < 0x636) {

@@ -97,7 +97,8 @@ static void run_until(u64 target)
     if (target > s_now) s_now = target;
 }
 
-void sasr_advance(u32 cycles) { run_until(s_now + cycles); }
+int g_sasr_time_frozen;
+void sasr_advance(u32 cycles) { if (!g_sasr_time_frozen) run_until(s_now + cycles); }
 
 void sasr_idle(Cpu *c)
 {

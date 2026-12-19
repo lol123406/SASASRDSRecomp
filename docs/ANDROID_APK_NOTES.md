@@ -67,6 +67,70 @@ The preset arguments are the same in both builds. That is how the DS functions w
 - `assets/packres.png` = a Sumo **`D0` pack** (not a PNG): 211 files, back to back after the name directory. Tool: `scripts/analysis/apk_packres.py`. Contents: `tracks/*.sif|sig` (+ `_low` LODs, zlib `COMP`), `racers/*.sif|sig` (`FOREST` magic), `*.star` UI, `.ghost`, `params/*.dat` (SSRT; `recordparams.dat` is gzip), and the `audio.ind`/`starindex_*.ind` (`INDF`) indexes.
 - **Not** directly reusable: the 3D formats (Siff/Forest ≠ DS track `pNd/pNm/pNt/pNa` display-list data), the ghosts (different format), and the online code (OpenFeint, Tapjoy, ads).
 
+## HQ assets: using the APK in the port (2026-12-19)
+When the player's own copy of the APK sits next to the ROM (host: the ROM's folder or `-apk PATH`; Android: the
+folder holding `sasr.nds`, any `*.apk` name), the port can use its assets. Three switches, one per class
+(`sasr/hq.h`, stored by `sasr/portcfg.h` as `hq.tracks` / `hq.racers` / `hq.audio` in `sasr.cfg`, default on;
+script setting ids 16..18, read-only availability 24..26 for the future settings screen). A class is used only
+when the APK was found **and** the port supports it, so a missing APK always means the DS data.
+
+| Class | State |
+|---|---|
+| audio (music) | **Done.** The APK's MP3 themes replace the DS sequenced music. Sound effects and voices stay DS (`audio.wad` not decoded). |
+| tracks | Switch only. Needs a Forest model renderer (below). |
+| racers | Switch only. Same, plus skinning and the racer animation states. |
+
+Settings stub (no settings screen yet): host `-hq MASK` (bit 0 tracks, 1 racers, 2 audio), **F7 in the host window
+toggles the music live** (saved to the cfg), `-hqflip F` (debug: flip the music at frame F), `-noapk`; Android
+`debug.sasr.hq=MASK`, `debug.sasr.noapk=1`. Log lines `hq: ...` at boot say what was found and what is in use.
+
+### Code
+- `runtime/src/apk.c` (`sasr/apk.h`): finds and validates the APK (it must hold `lib/armeabi/libssasrsa.so` and
+  `assets/packres.png`), reads the zip central directory, and indexes the packres D0 pack. Stored members are
+  read in place at their file offsets (every media file and packres are stored), nothing is extracted.
+- `runtime/src/hq.c` (`sasr/hq.h`): availability per class + the switch.
+- `runtime/src/sound/snd_music.c`: the music replacement; `third_party/minimp3` (CC0) decodes.
+
+### How the music replacement works
+- **The DS sequencer keeps playing** every sequence. The hardware channels owned by a replaced player's tracks are
+  left out of the mix (`snd_hw_set_mute`, recomputed by the driver each interval; a channel keeps its mute through
+  its release tail). Game-visible sound state is untouched: state hashes with the switch on and off are identical
+  (Turbine Loop GP run, 25 hash points), and switching off mid-song gives output bit-identical to the DS run
+  26 ms (the fade) after the switch.
+- **Which sequence:** matched by its data against the SSEQ files of `/Audio/ssr.sdat` from the ROM image (names
+  from SYMB). No game code is hooked; a mod folder's SDAT is matched the same way.
+- **Follows the DS player:** held while only prepared (the race intro is prepared during the load and started
+  at the countdown) or paused; level = player volume + player fader + track 0 fader (NNS volume and fades); an
+  explicit stop fades out over 30 ms; a once-only MP3 outlives its sequence when that ends naturally and stops when
+  the next music starts; a once-only MP3 that ends first stays attached (silent) so the DS tail stays muted.
+- **Map** (built in, `k_default_map`): `SEQ_menu` → `music_main_menu`, `SEQ_missionmode` → `music_mission_menu`,
+  `SEQ_networkmode` → `music_network_menu`, `SEQ_raceintro` → `music_{theme}_intro` (samba/jsr intros direct),
+  `SEQ_win` → `music_{theme}_ending`, each theme's 3 DS course songs → `music_<theme>_main_a` (Samba:
+  `main_alt`). `{theme}` = the last `/Tracks/<dir>/` read (BH bh, CP cp, FF ff, HOTD hd, JSRF js, SDA sa,
+  SMB/Monkey sm, SSH/SeasideHill sh). Unmapped (DS kept): `SEQ_lose`, `*_loserace`, podium, replay, credits.
+  Unused APK files: `music_play_mode`, `music_shop_menu`, the mission rank jingles.
+- **Override:** `<mods>/Audio/hq_music.txt` (reaches the ROM image like any mod file): `SEQ_name = file [loop|once]`,
+  `SEQ_name = ds`, `level = 1.3`, `#` comments. Verified with a test file (SEQ_menu → a looping jingle).
+- **Decoding/mixing:** 16 KB read window on the APK, minimp3 frame by frame on the game thread inside the mixer,
+  gapless (Xing frame skipped; LAME delay + 529 / padding; the Xing frame count excludes the tag frame, checked
+  by counting frames), cubic Hermite resampling to the output clock (which runs on emulated time, so rate control
+  applies to the music too). Level 1.3 = RMS match of the menu theme against the DS menu music (host WAVs).
+- **Cost:** host within noise; Shield race emulation 11.22 ms (MP3) vs 11.31 ms (DS), same underrun counts
+  (the boot and race-load underruns are older and happen either way).
+
+### Tracks and racers: what is missing
+The `.sif` (structure, `FOREP` magic; tracks zlib-wrapped in `COMP`) + `.sig` (GPU data: index/vertex buffers)
+pairs are Sumo's Forest format (`Siff::Forest::*`, `ForestLoader::Link` relocates its pointers,
+`SuRenderForest` / `SuRenderTree` / `SuRenderMesh` draw it, `SuCubicAnimation*` animate it). The work, in order:
+1. decode the Forest format offline (`ForestLoader::Link` + `SuRenderMesh` in the .so are the reference);
+   a Python dumper to OBJ/glTF + textures to check against the game;
+2. tracks: check that APK track coordinates equal the DS ones (same fx32 game logic and collision, so likely a
+   fixed scale), then draw the APK mesh with the game's camera instead of the DS track display lists (gx
+   already records the game's projection; the DS track sections would be skipped, collision untouched);
+3. racers: per-racer skinned meshes driven by the DS racer state (position/rotation from the racer object,
+   the animation state from `STRacerAnimation`), drawn in place of the DS racer models;
+4. the switches then only need `sasr_hq_available` to say yes for that class.
+
 ## Proposed follow-up: name DS functions from the .so
 - 267 strings occur in both binaries (entity property names such as `LevelProperties`, `JumpTarget`, `FogColour`, `ClampToGround`, plus heap names, iSAL class names and tuning fields).
 - Plan:

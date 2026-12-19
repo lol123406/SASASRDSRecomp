@@ -10,6 +10,9 @@
 /* ------------------------------------------------------------------ logging */
 enum { SASR_LOG_ERR, SASR_LOG_WARN, SASR_LOG_INFO, SASR_LOG_DEBUG };
 extern int g_sasr_log_level;
+/* Optional platform copy of every printed log line (formatted, no newline), e.g. a log file.
+ * Called from any thread; NULL = none. */
+extern void (*g_sasr_log_sink)(int level, const char *line);
 void sasr_log(int level, const char *fmt, ...)
 #if defined(__GNUC__) || defined(__clang__)
     __attribute__((format(printf, 2, 3)))
@@ -43,6 +46,10 @@ typedef enum {
 void sasr_sched_init(void);
 u64 sasr_now(void);
 void sasr_advance(u32 cycles);                 /* run events up to now + cycles */
+/* While > 0, guest code costs no emulated time (sasr_advance does nothing; a halt still waits for
+ * its interrupt). Used around work the port adds on top of the DS (hle/fidelity.c), so the game's
+ * own frame-time measurement - which switches it to 2 logic steps per frame - never sees it. */
+extern int g_sasr_time_frozen;
 void sasr_sched(SasrEvent ev, u64 when);        /* absolute time; replaces a pending one */
 void sasr_unsched(SasrEvent ev);
 void sasr_idle(Cpu *c);                         /* CPU halted: skip to the next event, deliver IRQs */

@@ -1,0 +1,15 @@
+/* Video settings from the port settings store (sasr/portcfg.h) applied to the renderer's layout
+ * parameters. Registered by the platform as g_sasr_video_apply before sasr_portcfg_load. */
+#include "sasr/portcfg.h"
+#include "gl_renderer.h"
+
+void sasr_glr_apply_settings(void)
+{
+    static const float k_map_h[3] = { 0.34f, 0.42f, 0.50f };   /* 0.42 = the layout default */
+    g_sasr_layout.wide3d = sasr_portcfg_get(SASR_VID_WIDE3D);
+    g_sasr_layout.anchor_hud = sasr_portcfg_get(SASR_VID_HUD_EDGES);
+    g_sasr_layout.map_native = sasr_portcfg_get(SASR_VID_MAP_NATIVE);
+    g_sasr_layout.map_follow = sasr_portcfg_get(SASR_VID_MAP_FOLLOW);
+    int sz = sasr_portcfg_get(SASR_VID_MAP_SIZE);
+    g_sasr_layout.map_h = k_map_h[sz < 0 ? 1 : sz > 2 ? 2 : sz];
+}

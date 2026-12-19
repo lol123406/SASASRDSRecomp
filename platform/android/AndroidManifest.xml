@@ -1,16 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- NativeActivity APK, no Java code. Built by scripts/build_android.py (no Gradle).
-     targetSdk 28: Android 14+ refuses < 24; 28 keeps legacy shared storage working on 13. -->
+     targetSdk 28: Android 14+ refuses < 24; 28 keeps legacy shared storage working on 13.
+     versionName/versionCode: bump both for each beta (the beta build names the APK after them).
+     MANAGE_EXTERNAL_STORAGE: only asked for on API 30+ if legacy access to games/sasr is refused. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.sasr.recomp" android:versionCode="1" android:versionName="0.1">
+    package="com.sasr.recomp" android:versionCode="2" android:versionName="0.2.0-beta1">
     <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="28" />
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <application android:label="SASR" android:hasCode="false" android:isGame="true"
+    <application android:label="SASR" android:icon="@mipmap/ic_launcher" android:hasCode="false" android:isGame="true"
         android:requestLegacyExternalStorage="true"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
         <activity android:name="android.app.NativeActivity" android:exported="true"

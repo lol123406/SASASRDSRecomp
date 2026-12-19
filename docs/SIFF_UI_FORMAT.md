@@ -23,7 +23,7 @@ Run all with `.venv\Scripts\python.exe -I scripts\ui\<tool>.py`.
 Files placed at `<mods>/<NitroFS path>` replace the ROM's files at startup
 (`sasr_romfs_apply_overrides`, runtime/src/romfs.c), for any file type, not only UI:
 - host: `<ROM folder>/mods` by default, `-mods DIR` to pick another, `-nomods` to disable;
-- Android: `/sdcard/Android/data/com.sasr.recomp/files/mods`, `setprop debug.sasr.nomods 1` to disable.
+- Android: `/sdcard/games/sasr/mods` (next to the ROM; older setups: `/sdcard/Android/data/com.sasr.recomp/files/mods`), `setprop debug.sasr.nomods 1` to disable.
 
 `siff.py pack` writes exactly this layout, so `siff.py pack extract\ui\title --out <mods>` is a working mod.
 The ROM image is patched in memory before boot: a file is written in place when it fits before the

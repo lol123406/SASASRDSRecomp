@@ -1,0 +1,152 @@
+// Shared code for the port's settings lists (VIDEO SETTINGS, CONTROLS): the OPTIONS_MENU scene's
+// Race Rules rows (label + value text, left/right arrows, cursor) as a scrolling list.
+// A screen that includes this defines:
+//   row_count()        number of rows
+//   row_label(r)       label text      row_value(r)  value text      row_help(r)  top-screen help
+//   row_pos(r)         value index     row_max(r)    number of values (0 = action row, no arrows)
+//   row_change(r, d)   change by d (-1 / +1); returns 1 if it changed
+//   row_confirm(r)     A pressed       on_leave()    before the screen closes
+//   const TITLE_ID     header string id (GlobalBG string table, scripts/ui/fe/patches.py)
+//   const BACK_TO      screen that Back returns to (u"FE_options_menu")
+//   const TOP_IMAGE    top-screen picture (texture path)
+
+global g_ScreenStackDepth = 0xcbfbea43;
+global g_ScreenStack = 0x87cda544;
+
+// OPTIONS_MENU_BOT race-rules rows: label / value text objects, cursor keyframes
+const LABELS = [0x60163cdb, 0x0ab9d399, 0xae05d08a, 0x1433d47e, 0x4ba0010d];
+const VALUES = [0x7a523b72, 0x782de0a4, 0xdd79323c, 0xd1a24606, 0x3d0e276b];
+const CURPOS = [u"POS01", u"POS02", u"POS03", u"POS04", u"POS05"];
+
+var done, sel, top, i, n, v, labbuf, valbuf, helpbuf, titlebuf;
+
+func setText(obj, buf, text) {
+    n5_17(buf, text);
+    n0_18(hashof(obj), buf);
+}
+
+func draw() {
+    i = 0;
+    while (i < 5) {
+        if (top + i < row_count()) {
+            n0_16(hashof(LABELS[i]));
+            n0_16(hashof(VALUES[i]));
+            setText(LABELS[i], labbuf[i], row_label(top + i));
+            setText(VALUES[i], valbuf[i], row_value(top + i));
+        } else {
+            n0_17(hashof(LABELS[i]));
+            n0_17(hashof(VALUES[i]));
+        }
+        i = i + 1;
+    }
+    Obj_SetState(hashof(0x421dbe91), hashof(CURPOS[sel - top]));
+    draw_sel();
+}
+
+// value, help text and arrows of the selected row
+func draw_sel() {
+    setText(VALUES[sel - top], valbuf[sel - top], row_value(sel));
+    setText(0x855a4b3f, helpbuf, row_help(sel));
+    v = row_pos(sel);
+    n = row_max(sel);
+    if (n == 0 || v <= 0) { n0_17(hashof(0xff8836d2)); } else { n0_16(hashof(0xff8836d2)); }
+    if (n == 0 || v >= n - 1) { n0_17(hashof(0x15055e0c)); } else { n0_16(hashof(0x15055e0c)); }
+}
+
+func move(d) {
+    v = sel + d;
+    if (v < 0 || v >= row_count()) { return; }
+    Sfx_Play(u"Move");
+    sel = v;
+    if (sel < top) { top = sel; }
+    if (sel > top + 4) { top = sel - 4; }
+    draw();
+}
+
+func change(d) {
+    if (!row_change(sel, d)) { return; }
+    Sfx_Play(u"Move");
+    if (d < 0) { n0_8(0xeede3ad8, 0x0ae712b9, 0xbf061e63, 0); }
+    else { n0_8(0xeede3ad8, 0xc2400dbe, 0x4866b700, 0); }
+    draw_sel();
+}
+
+func intro() {
+    draw();   // the port's rows before the slide-in, not the scene's own Race Rules text
+    n0_8(0x91f14463, 0x87ea5032, 0xd5af5591, 0, 0);
+    n0_8(0xb5b18e5c, 0x87ea5032, 0xd5af5591, 0);
+    Sfx_Play(u"Pagech");
+    while (!n0_12(0x91f14463) || !n0_12(0xb5b18e5c)) { yield; }
+    draw();
+}
+
+func outro() {
+    Obj_SetState(hashof(0x421dbe91), hashof(u"OFF"));
+    n0_8(0x91f14463, 0xcf96ea4e, 0x06d2f3e6, 0, 0);
+    n0_8(0xb5b18e5c, 0xcf96ea4e, 0x06d2f3e6, 0);
+    Sfx_Play(u"Pagech");
+    while (!n0_12(0x91f14463) || !n0_12(0xb5b18e5c)) { yield; }
+    yield 1;
+}
+
+// Back to a named screen (front_globals: pop the screen stack down to it).
+func go_back(target) {
+    i = g_ScreenStackDepth - 1;
+    while (i > 0 && g_ScreenStack[i] != target) { i = i - 1; }
+    if (g_ScreenStack[i] == target) {
+        g_ScreenStackDepth = i;
+    } else {
+        if (g_ScreenStackDepth > 1) { g_ScreenStackDepth = g_ScreenStackDepth - 1; }
+        g_ScreenStack[g_ScreenStackDepth] = target;
+    }
+    Screen_Goto(hashof(target));
+}
+
+func leave() {
+    if (!on_leave()) { return; }
+    Sfx_Play(u"Back");
+    Script_Call(u"FE_Background", 0xa04afa68, 0);
+    Script_Call(u"FE_Background", 0xe405d8cc, 0);
+    outro();
+    Scene_Detach(hashof(u"OPTIONS_MENU_TOP"));
+    Scene_Detach(hashof(u"OPTIONS_MENU_BOT"));
+    done = 1;
+    go_back(BACK_TO);
+}
+
+func update() {
+    if (n3_16()) { move(-1); return; }
+    if (n3_17()) { move(1); return; }
+    if (n3_18()) { change(-1); return; }
+    if (n3_19()) { change(1); return; }
+    if (Input_Back()) { leave(); return; }
+    if (Input_Confirm()) { row_confirm(sel); return; }
+}
+
+func free_buffers() {
+    i = 0;
+    while (i < 5) { n5_14(labbuf[i]); n5_14(valbuf[i]); i = i + 1; }
+    n5_14(helpbuf);
+}
+
+func run_list() {
+    done = 0;
+    sel = 0;
+    top = 0;
+    labbuf = [n5_13(32), n5_13(32), n5_13(32), n5_13(32), n5_13(32)];
+    valbuf = [n5_13(32), n5_13(32), n5_13(32), n5_13(32), n5_13(32)];
+    helpbuf = n5_13(128);
+    Scene_Load("Resource/SumoToolResources/Assets/OptionsMenu", 1);
+    Scene_Attach(hashof(u"OPTIONS_MENU_TOP"), 0);
+    Scene_Attach(hashof(u"OPTIONS_MENU_BOT"), 1);
+    n0_33(u"OPTIONS_MENU_TOP", 0x74a7fd1e, u"Global\\Sumopixel_8");
+    n0_33(u"OPTIONS_MENU_BOT", 0x74a7fd1e, u"Global\\Sumopixel_8");
+    n0_26(0x0ca46be0, TOP_IMAGE);
+    Script_Call(u"FE_Background", 0x1694ff5b, [TITLE_ID, nil, nil]);
+    Script_Call(u"FE_Background", 0x03157e2c, [-1686986603, 1088744511, nil, nil]);
+    intro();
+    while (!done) {
+        update();
+        yield;
+    }
+}

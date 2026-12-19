@@ -1,6 +1,7 @@
 /* Scripted input (frame-timed key/touch events), shared by all platform layers for automated
  * testing. Spec: "F:KEY[:DUR],..." holds KEY for DUR frames (default 6) from frame F, where KEY is
- * A B SELECT START RIGHT LEFT UP DOWN R L X Y, or Tx.y for a touch at bottom-screen (x, y). */
+ * A B SELECT START RIGHT LEFT UP DOWN R L X Y, or Tx.y for a touch at bottom-screen (x, y), or an
+ * analog axis AXIS=value (LX LY RX RY -4096..4096, y down positive; LT RT 0..4096, sasr/analog.h). */
 #ifndef SASR_INSCRIPT_H
 #define SASR_INSCRIPT_H
 #include "sasr/runtime.h"

@@ -67,6 +67,7 @@ static const char *k_pre_es_fs =
     "#ifdef GL_FRAGMENT_PRECISION_HIGH\n#define HP highp\n#else\n#define HP mediump\n#endif\n";
 
 static const char *k_vs_3d =
+    "invariant gl_Position;\n"
     "attribute vec4 a_pos; attribute vec4 a_col; attribute vec2 a_uv;\n"
     "varying lowp vec4 v_col; varying HP vec2 v_uv;\n"
     "void main() { gl_Position = a_pos; v_col = a_col; v_uv = a_uv; }\n";
@@ -106,6 +107,33 @@ static const char *k_fs_3d_std =
     "  vec4 c = mix(t * v_col, vec4(mix(v_col.rgb, t.rgb, t.a), v_col.a), u_cfg.y);\n"
     "  if (c.a < max(u_cfg.z, u_cfg.w)) discard;\n"
     "  c.rgb = mix(mix(c.rgb, vec3(1.0), u_br.x), vec3(0.0), u_br.y);\n"
+    "  gl_FragColor = c;\n"
+    "}\n";
+
+/* Drop shadows as projected decals (see "Drop shadows" below). The receivers' own vertices are
+ * re-drawn (gl_Position exactly as k_vs_3d, depth LEQUAL); u_fs / u_ft / u_fh map the clip position
+ * (x, y, w) to the shadow's texture s, t and the height above its plane (in shadow widths), all
+ * affine in view space, so GL's perspective-correct interpolation is exact. u_band: the height band
+ * kept (x..y fades in, z..w fades out). */
+static const char *k_vs_decal =
+    "invariant gl_Position;\n"
+    "attribute vec4 a_pos; attribute vec4 a_col; attribute vec2 a_uv;\n"
+    "uniform HP vec4 u_fs; uniform HP vec4 u_ft; uniform HP vec4 u_fh;\n"
+    "varying HP vec3 v_f;\n"
+    "void main() {\n"
+    "  gl_Position = a_pos;\n"
+    "  HP vec3 q = a_pos.xyw;\n"
+    "  v_f = vec3(dot(q, u_fs.xyz) + u_fs.w, dot(q, u_ft.xyz) + u_ft.w, dot(q, u_fh.xyz) + u_fh.w);\n"
+    "}\n";
+static const char *k_fs_decal =
+    "varying HP vec3 v_f;\n"
+    "uniform sampler2D u_tex; uniform vec4 u_col; uniform HP vec4 u_band;\n"
+    "void main() {\n"
+    "  if (v_f.x < 0.0 || v_f.x > 1.0 || v_f.y < 0.0 || v_f.y > 1.0) discard;\n"
+    "  float k = smoothstep(u_band.x, u_band.y, v_f.z) * (1.0 - smoothstep(u_band.z, u_band.w, v_f.z));\n"
+    "  vec4 c = texture2D(u_tex, v_f.xy) * u_col;\n"
+    "  c.a *= k;\n"
+    "  if (c.a < 0.004) discard;\n"
     "  gl_FragColor = c;\n"
     "}\n";
 
@@ -418,6 +446,7 @@ static TexEnt *tc_get(u32 tex, u32 pltt)
 /* ------------------------------------------------------------------ 3D */
 struct GlVtx { float x, y, z, w; u8 r, g, b, a; float s, t; };
 typedef struct { u32 first, count; TexEnt *tex; u32 wrap, mode, trans, zwrite, zequal; } Batch;
+enum { BATCH_DECAL = 8 };   /* Batch.mode: a drop shadow decal, first = index into s_decal */
 /* Batch.zwrite: 0 = no depth writes, 1 = depth writes, ZW_OPAQUE_PIXELS = a translucent-classified
  * polygon (alpha 31 with an A3I5/A5I3 texture, no translucent depth update) whose fully opaque
  * pixels still write depth: the DS decides opaque/translucent per pixel (final alpha 31 = an opaque
@@ -627,6 +656,106 @@ static void snapshot(Snapshot *S, u32 nv, int npr, u32 disp3d, float aref)
     S->valid = 1;
 }
 
+/* ------------------------------------------------------------------ drop shadows
+ * The game lays each racer's shadow as one flat textured quad on the ground (hle/shadow.c tags it
+ * GXP_DROP_SHADOW). Where the ground under it is not flat (Billy Hatcher's snow) the ground rises
+ * through the quad and buries it: the DS shows the same, at 256x192 it is just less visible. A depth
+ * bias cannot fix it (the kart's underside is as close to the quad along the view ray as the buried
+ * ground). Instead the shadow is projected onto the surfaces under it: the opaque polygons whose
+ * screen box meets the shadow's are drawn again (their visible pixels only: depth LEQUAL) with the
+ * shadow's texture mapped along its plane's normal, kept within a height band around the plane.
+ * Measured (h / quad side): ground under the shadow -0.12..+0.03, the kart's parts above +0.04, so
+ * the band covers bumps without darkening the kart (its lowest edge gets a little, like contact
+ * shadow). View space comes from the projection the quad was drawn with (SasrGxFrame.proj). */
+#define MAX_DECALS 16
+#define MAX_DECAL_RANGES 4096
+typedef struct { float fs[4], ft[4], fh[4], col[4]; TexEnt *tex; int r0, nr; } Decal;
+static Decal s_decal[MAX_DECALS];
+static int s_ndecal;
+static u32 s_drange[MAX_DECAL_RANGES][2];   /* receiver vertex ranges (first, count) */
+static int s_ndrange;
+static u8 s_rec_recv[SASR_GX_MAX_POLYS];    /* per PolyRec: may receive a shadow (opaque, perspective) */
+static const float k_decal_band[4] = { -0.17f, -0.12f, 0.03f, 0.055f };
+
+static int inv3(const double m[9], double o[9])
+{
+    double a = m[4] * m[8] - m[5] * m[7], b = m[5] * m[6] - m[3] * m[8], c = m[3] * m[7] - m[4] * m[6];
+    double d = m[0] * a + m[1] * b + m[2] * c;
+    if (fabs(d) < 1e-12) return 0;
+    double k = 1.0 / d;
+    o[0] = a * k; o[1] = (m[2] * m[7] - m[1] * m[8]) * k; o[2] = (m[1] * m[5] - m[2] * m[4]) * k;
+    o[3] = b * k; o[4] = (m[0] * m[8] - m[2] * m[6]) * k; o[5] = (m[2] * m[3] - m[0] * m[5]) * k;
+    o[6] = c * k; o[7] = (m[1] * m[6] - m[0] * m[7]) * k; o[8] = (m[0] * m[4] - m[1] * m[3]) * k;
+    return 1;
+}
+static void mul3(const double a[9], const double b[9], double o[9])    /* o = a * b */
+{
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) o[i * 3 + j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
+}
+
+/* Mapping of a drop shadow polygon (its GL clip vertices pv, normalized texture coordinates) to
+ * view space and the decal's (s, t, h). 0 = not usable (draw the quad as it is). */
+static int decal_setup(Decal *D, const SasrGxFrame *F, const SasrGxPoly *P, const GlVtx *pv, float sx, float ox, float sy, float oy)
+{
+    if (P->proj >= F->nproj || P->count < 3) return 0;
+    const s32 *m = F->proj[P->proj];
+    /* clip = [vx vy vz 1] * M (row vectors): X, Y and W must not have a constant term. */
+    if (m[12] || m[13] || m[15]) return 0;
+    double B[9] = { m[0], m[1], m[3], m[4], m[5], m[7], m[8], m[9], m[11] }, Bi[9];
+    for (int i = 0; i < 9; i++) B[i] /= 4096.0;
+    if (!inv3(B, Bi)) return 0;
+    /* GL clip (x', y', w') = (X sx + W ox, Y sy + W oy, W) = [X Y W] * S. */
+    double S[9] = { sx, 0, 0, 0, sy, 0, ox, oy, 1 }, Si[9], C[9];
+    if (!inv3(S, Si)) return 0;
+    mul3(Si, Bi, C);                                       /* view = [x' y' w'] * C */
+    double V[3][3];
+    for (int k = 0; k < 3; k++) {
+        double q[3] = { pv[k].x, pv[k].y, pv[k].w };
+        for (int j = 0; j < 3; j++) V[k][j] = q[0] * C[j] + q[1] * C[3 + j] + q[2] * C[6 + j];
+    }
+    double e1[3], e2[3], n[3];
+    for (int j = 0; j < 3; j++) { e1[j] = V[1][j] - V[0][j]; e2[j] = V[2][j] - V[0][j]; }
+    n[0] = e1[1] * e2[2] - e1[2] * e2[1]; n[1] = e1[2] * e2[0] - e1[0] * e2[2]; n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+    double area = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    double du1 = pv[1].s - pv[0].s, dv1 = pv[1].t - pv[0].t, du2 = pv[2].s - pv[0].s, dv2 = pv[2].t - pv[0].t;
+    double auv = fabs(du1 * dv2 - du2 * dv1);
+    if (area < 1e-9 || auv < 1e-9) return 0;
+    for (int j = 0; j < 3; j++) n[j] /= area;
+    if (n[0] * V[0][0] + n[1] * V[0][1] + n[2] * V[0][2] > 0) for (int j = 0; j < 3; j++) n[j] = -n[j];   /* towards the eye */
+    double side = sqrt(area / auv);                        /* view units per texture unit: the shadow's width */
+    /* p - V0 = a e1 + b e2 + c n  ->  [a b c] = (p - V0) * Ti; then s, t, h = [a b c] * K. */
+    double T[9] = { e1[0], e1[1], e1[2], e2[0], e2[1], e2[2], n[0], n[1], n[2] }, Ti[9];
+    if (!inv3(T, Ti)) return 0;
+    double K[9] = { du1, dv1, 0, du2, dv2, 0, 0, 0, 1.0 / side }, TK[9], A[9];
+    mul3(Ti, K, TK);
+    mul3(C, TK, A);                                        /* f = [x' y' w'] * A + b */
+    double b[3];
+    for (int j = 0; j < 3; j++) b[j] = -(V[0][0] * TK[j] + V[0][1] * TK[3 + j] + V[0][2] * TK[6 + j]);
+    b[0] += pv[0].s; b[1] += pv[0].t;
+    for (int i = 0; i < 3; i++) { D->fs[i] = (float)A[i * 3]; D->ft[i] = (float)A[i * 3 + 1]; D->fh[i] = (float)A[i * 3 + 2]; }
+    D->fs[3] = (float)b[0]; D->ft[3] = (float)b[1]; D->fh[3] = (float)b[2];
+    D->col[0] = pv[0].r / 255.0f; D->col[1] = pv[0].g / 255.0f; D->col[2] = pv[0].b / 255.0f; D->col[3] = pv[0].a / 255.0f;
+    return 1;
+}
+
+/* The receivers of a decal with DS-pixel box bx: opaque perspective polygons recorded so far (all
+ * opaque ones come first in the draw order), as merged vertex ranges. */
+static int decal_receivers(Decal *D, int npr, const float bx[4])
+{
+    D->r0 = s_ndrange; D->nr = 0;
+    for (int i = 0; i < npr; i++) {
+        const UiPoly *U = &s_uipoly[i];
+        if (!s_rec_recv[i] || U->x1 < bx[0] || U->x0 > bx[2] || U->y1 < bx[1] || U->y0 > bx[3]) continue;
+        const PolyRec *R = &s_rec[i];
+        if (D->nr && s_drange[s_ndrange - 1][0] + s_drange[s_ndrange - 1][1] == R->first) { s_drange[s_ndrange - 1][1] += R->count; continue; }
+        if (s_ndrange >= MAX_DECAL_RANGES) return 0;
+        s_drange[s_ndrange][0] = R->first; s_drange[s_ndrange][1] = R->count;
+        s_ndrange++; D->nr++;
+    }
+    return D->nr > 0;
+}
+
 /* The 3D list split in two: build_3d reads the list, the 3D registers and texture VRAM while the
  * game is stopped (vertices, batches, UI records into s_vtx / s_batch / s_rec); draw_3d issues the
  * GL work from that while the game runs on. */
@@ -634,6 +763,7 @@ static struct { int pending; u32 nv, npoly; int nb, npr, want_w; u32 disp3d, cle
 static void build_3d(const SasrGxFrame *F)
 {
     double t_start = now_ms();
+    s_ndecal = 0; s_ndrange = 0;
     u32 disp3d = IO16(0x060);
     int textures_on = disp3d & 1u;
     /* Draw order. */
@@ -690,6 +820,23 @@ static void build_3d(const SasrGxFrame *F)
             o->a = (u8)(alpha * 255u / 31u);
             o->s = (float)g->s * su; o->t = (float)g->t * tv;
         }
+        if ((P->flags & GXP_DROP_SHADOW) && trans && te && !(g_sasr_glr_exp & 8192) && s_ndecal < MAX_DECALS) {
+            /* Drop shadow: drawn as a projected decal onto the polygons under it. */
+            Decal *D = &s_decal[s_ndecal];
+            float bx[4] = { 1e9f, 1e9f, -1e9f, -1e9f };
+            for (int i = 0; i < P->count; i++) {
+                float px = (pv[i].x / pv[i].w + 1.0f) * 128.0f, py = (1.0f - pv[i].y / pv[i].w) * 96.0f;
+                bx[0] = fminf(bx[0], px); bx[1] = fminf(bx[1], py); bx[2] = fmaxf(bx[2], px); bx[3] = fmaxf(bx[3], py);
+            }
+            int r0 = s_ndrange;
+            if (decal_setup(D, F, P, pv, sx, ox, sy, oy) && decal_receivers(D, npr, bx)) {
+                D->tex = te;
+                Batch dec = { (u32)s_ndecal++, 0, te, cur.wrap, BATCH_DECAL, 1u, 0u, 0u };
+                s_batch[nb++] = dec;
+                continue;
+            }
+            s_ndrange = r0;
+        }
         if (nv + (u32)(P->count - 2) * 3u > MAX_GL_VTX) break;
         for (int i = 1; i + 1 < P->count; i++) { s_vtx[nv++] = pv[0]; s_vtx[nv++] = pv[i]; s_vtx[nv++] = pv[i + 1]; }
         cur.count = nv - cur.first;
@@ -700,6 +847,7 @@ static void build_3d(const SasrGxFrame *F)
             npr++;
             R->first = cur.first; R->count = cur.count; R->tex = te; R->wrap = cur.wrap; R->mode = cur.mode;
             R->trans = cur.trans; R->zwrite = cur.zwrite; R->zequal = cur.zequal;
+            s_rec_recv[npr - 1] = (u8)(!cur.trans && !(P->flags & GXP_SCREEN));
             U->x0 = U->y0 = 1e9f; U->x1 = U->y1 = -1e9f;
             U->w = F->vtx[P->first].w;
             U->tex = te != NULL;
@@ -725,6 +873,26 @@ static void build_3d(const SasrGxFrame *F)
     s_l3.aref = (disp3d & 4u) ? ((float)(IO16(0x340) & 31u) + 0.5f) / 31.0f : 0.5f / 31.0f;
     s_l3.clear = IO32(0x350);
     s_st.ms[T_BUILD3D] += now_ms() - t_start;
+}
+
+static GLuint s_progdecal;
+static GLint ud_fs, ud_ft, ud_fh, ud_col, ud_band;
+static void draw_decal(const Decal *D, int blending)
+{
+    if (!s_progdecal) return;
+    p_glUseProgram(s_progdecal);
+    s_p3_cur = -1;                                  /* the next 3D batch selects its program again */
+    p_glActiveTexture(GL_TEXTURE0);
+    p_glBindTexture(GL_TEXTURE_2D, D->tex->id);
+    p_glUniform4f(ud_fs, D->fs[0], D->fs[1], D->fs[2], D->fs[3]);
+    p_glUniform4f(ud_ft, D->ft[0], D->ft[1], D->ft[2], D->ft[3]);
+    p_glUniform4f(ud_fh, D->fh[0], D->fh[1], D->fh[2], D->fh[3]);
+    if (g_sasr_glr_exp & 16384) p_glUniform4f(ud_col, 1.0f, 0.0f, 1.0f, 1.0f);    /* debug: decal footprint */
+    else p_glUniform4f(ud_col, D->col[0], D->col[1], D->col[2], D->col[3]);
+    if (blending) p_glEnable(GL_BLEND); else p_glDisable(GL_BLEND);
+    p_glDepthFunc(GL_LEQUAL);
+    p_glDepthMask(GL_FALSE);
+    for (int i = 0; i < D->nr; i++) p_glDrawArrays(GL_TRIANGLES, (GLint)s_drange[D->r0 + i][0], (GLsizei)s_drange[D->r0 + i][1]);
 }
 
 static void draw_3d(void)
@@ -767,6 +935,7 @@ static void draw_3d(void)
     int blending = (disp3d & 8u) != 0;
     for (int b = 0; b < nb; b++) {
         const Batch *B = &s_batch[b];
+        if (B->mode == BATCH_DECAL) { draw_decal(&s_decal[B->first], blending); continue; }
         u32 mode = B->mode == 2 ? ((disp3d & 2u) ? 3u : 2u) : B->mode;
         if (B->trans && blending) p_glEnable(GL_BLEND); else p_glDisable(GL_BLEND);
         if (!(g_sasr_glr_exp & 2)) p3_batch(B, mode, aref);
@@ -1785,6 +1954,15 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     s_prog2d = link(k_vs_2d, k_fs_2d, a2, 2);
     s_progsplit = link(k_vs_split, k_fs_split, a2, 2);
     s_progbg = link(k_vs_2d, k_fs_bg, a2, 2);
+    s_progdecal = link(k_vs_decal, k_fs_decal, a3, 3);
+    if (s_progdecal) {
+        ud_fs = p_glGetUniformLocation(s_progdecal, "u_fs"); ud_ft = p_glGetUniformLocation(s_progdecal, "u_ft");
+        ud_fh = p_glGetUniformLocation(s_progdecal, "u_fh"); ud_col = p_glGetUniformLocation(s_progdecal, "u_col");
+        ud_band = p_glGetUniformLocation(s_progdecal, "u_band");
+        p_glUseProgram(s_progdecal);
+        p_glUniform1i(p_glGetUniformLocation(s_progdecal, "u_tex"), 0);
+        p_glUniform4f(ud_band, k_decal_band[0], k_decal_band[1], k_decal_band[2], k_decal_band[3]);
+    }
     ub_cfg = p_glGetUniformLocation(s_progbg, "u_cfg");
     ub_ramp = p_glGetUniformLocation(s_progbg, "u_ramp");
     p_glUseProgram(s_progbg);

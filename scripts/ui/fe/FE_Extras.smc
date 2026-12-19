@@ -1,0 +1,30 @@
+// EXTRAS screen (replaces NINTENDO WFC on the main menu, whose online service is gone): a
+// placeholder for the port's own modes and features. Add rows here (see optlist.smh); Back
+// returns to the main menu. Build: scripts/ui/build_fe.py.
+module FE_Extras;
+base FE_Race_rules;
+#include "optlist.smh"
+
+const TITLE_ID = u"PORT_EXTRAS_TITLE";
+const BACK_TO = u"FE_main_menu";
+const TOP_IMAGE = "Resource/SumoToolResources/texture/Topboximg_mainmenu_solo_missions";
+const ROWS = ["COMING SOON"];
+const HELP = ["THIS SPACE IS SAVED FOR NEW\nMODES AND FEATURES."];
+
+func row_count() { return len(ROWS); }
+func row_label(r) { return ROWS[r]; }
+func row_value(r) { return ""; }
+func row_help(r) { return HELP[r]; }
+func row_pos(r) { return 0; }
+func row_max(r) { return 0; }
+func row_change(r, d) { return 0; }
+func row_confirm(r) { }
+func on_leave() { return 1; }
+
+func Exit() {
+    free_buffers();
+}
+
+main {
+    run_list();
+}

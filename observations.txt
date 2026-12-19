@@ -2,12 +2,12 @@
 - the boot splash screen letterbox bezel should match the colours of the splash screen
 
 # -- encountered bugs --
-- racer drop shadow texture will occasionally clip through geometry
-- some pop-in during races, either culling or LOD related
 - entering the multiplayer menus causes a crash (these buttons can be stubbed or replaced)
-- options: the nintendo wfc button is useless and can be replaced
-- options: the controls screen renders wrong; it shows a DS silhouette and hardcoded controls, so it can be replaced
 - options: credits renders wrong and text jumps around in a buggy layout
+- potential bug: shadow's bike's wheels don't spin (could be normal but exposed by the new camera)
+transparency conflict: having the shield item active and driving on/near transparent roads will cause odd graphical effects on the shield, like in roulette road
+item bug: the rainbow blind effect is still for the original DS aspect ratio and includes a cutout for the current lap/pos
+ui bug: held items do not take into account device camera cutouts, like the s10+ camera hole
 
 # -- wishlist --
 - Full single screen integration with no weird stretching or cropping for both menus and race UI

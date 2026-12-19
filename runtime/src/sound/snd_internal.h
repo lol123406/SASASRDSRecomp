@@ -29,6 +29,21 @@ void snd_hw_set_master(u32 soundcnt);           /* SOUNDCNT: bits 0-6 volume, bi
 u32 snd_hw_master(void);
 void snd_hw_interval(void);                     /* once per driver interval: output rate control */
 /* Capture units: not modelled yet (the game has not been seen using them). */
+/* Channels left out of the mix (bit n = channel n) while their state advances as usual: the
+ * channels of a sequence player whose music is replaced (snd_music.c). Output only. */
+void snd_hw_set_mute(u32 mask);
+u32 snd_hw_mute(void);
+
+/* ---- replacement music (snd_music.c; sasr/hq.h class SASR_HQ_AUDIO) ---- */
+void snd_music_reset(void);
+void snd_music_prepare(int player, u32 seq, u32 off);  /* a sequence was prepared on a player */
+void snd_music_stop(int player, int natural);           /* stopped (natural = played to its end) */
+void snd_music_player(int player, int active, int paused, int db);  /* every interval; db: 1/10 dB */
+int snd_music_replaces(int player);                     /* its channels are muted */
+void snd_music_update(void);                            /* once per interval: follows the setting */
+void snd_music_set_out_step(u64 out_step_32_32);        /* mixer output period (cycles, 32.32) */
+void snd_music_mix(s32 *L, s32 *R);                     /* adds one output frame */
+extern int g_snd_music_streams;
 
 /* ---- tables (snd_tables.c, from the game's ARM7 binary) ---- */
 extern const s16 g_snd_db_sq[128];

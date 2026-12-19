@@ -16,10 +16,14 @@
 
 #include "sasr/cpu.h"
 
-#define SASR_GX_MAX_POLYS 2048          /* hardware polygon RAM */
-#define SASR_GX_MAX_VERTS 6144          /* hardware vertex RAM (stored polygons; strips share) */
+#define SASR_GX_HW_POLYS 2048           /* hardware polygon RAM */
+#define SASR_GX_HW_VERTS 6144           /* hardware vertex RAM (stored polygons; strips share) */
+#define SASR_GX_MAX_BUDGET 3            /* largest g_sasr_gx_budget */
+#define SASR_GX_MAX_POLYS (SASR_GX_HW_POLYS * SASR_GX_MAX_BUDGET)   /* list capacity */
+#define SASR_GX_MAX_VERTS (SASR_GX_HW_VERTS * SASR_GX_MAX_BUDGET)
 #define SASR_GX_MAX_CLIPPED_VERTS 10    /* a quad clipped by 6 planes */
 #define SASR_GX_VTX_POOL (SASR_GX_MAX_POLYS * 6)
+#define SASR_GX_MAX_PROJ 8              /* projection matrices kept per frame for tagged polygons */
 
 typedef struct {
     s32 x, y, z, w;         /* clip space, 20.12 fixed */
@@ -32,7 +36,12 @@ enum {
     GXP_FRONT = 2,          /* front facing */
     GXP_SCREEN = 4,         /* drawn with a non-perspective projection (w row constant, m[15] != 0):
                                the game's screen-space 2D (letterbox bars, results text) */
+    GXP_DROP_SHADOW = 8,    /* tag: emitted by the game's racer drop-shadow routine (hle/shadow.c), a
+                               flat textured quad laid on the ground under a racer */
 };
+/* Tags (GXP_DROP_SHADOW, ...) OR'ed into the flags of the polygons emitted while set: HLE hooks set
+ * it around the game routines whose output a renderer may treat specially. */
+extern u8 g_sasr_gx_tag;
 
 typedef struct {
     u32 first;              /* index into SasrGxFrame.vtx */
@@ -40,6 +49,7 @@ typedef struct {
     u8 flags;               /* GXP_* */
     u8 vp[4];               /* viewport x1, y1, x2, y2 (y measured from the bottom) */
     u16 ytop, ybot;         /* screen-space extent at 256x192, for the hardware sort order */
+    u8 proj;                /* tagged polygons: index into SasrGxFrame.proj, else 0xFF */
     u32 attr;               /* POLYGON_ATTR */
     u32 tex;                /* TEXIMAGE_PARAM */
     u32 pltt;               /* PLTT_BASE */
@@ -51,6 +61,9 @@ typedef struct {
     u32 frame_no;
     s32 xscale;             /* 20.12 horizontal widening applied to this frame's perspective
                                projections (4096 = none): clip x spans xscale/4096 x the 4:3 view */
+    u32 nproj;
+    s32 proj[SASR_GX_MAX_PROJ][16];   /* projection matrices of tagged polygons, as used (widening
+                                         included): row-major 20.12, row vectors (clip = view * P) */
     SasrGxPoly poly[SASR_GX_MAX_POLYS];
     SasrGxVertex vtx[SASR_GX_VTX_POOL];
 } SasrGxFrame;
@@ -66,6 +79,13 @@ extern s32 g_sasr_gx_wide;
 extern int g_sasr_wide_src;
 extern s32 g_sasr_gx_src_mtx[16];
 extern s32 g_sasr_gx_src_x;
+
+/* Geometry budget: polygon / vertex RAM = the hardware's x this (1..SASR_GX_MAX_BUDGET). 1 = DS
+ * (polygons that do not fit are dropped like on the hardware); more for the high fidelity mode
+ * (sasr/fidelity.h), which draws more of the scene than the DS could hold. The RAM_COUNT register
+ * the game reads stays capped at the hardware values. */
+extern int g_sasr_gx_budget;
+extern u32 g_sasr_gx_peak[2];    /* debug: largest list (polygons, vertex RAM) since the user reset it */
 
 /* The list the renderers draw: the one most recently swapped in (at VBlank after SWAP_BUFFERS). */
 const SasrGxFrame *sasr_gx_render_frame(void);

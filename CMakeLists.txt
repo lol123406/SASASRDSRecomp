@@ -68,18 +68,31 @@ add_library(sasr_runtime STATIC
   runtime/src/sound/snd_driver.c
   runtime/src/sound/snd_hw.c
   runtime/src/sound/snd_tables.c
+  runtime/src/sound/snd_music.c
+  third_party/minimp3/minimp3_impl.c
+  runtime/src/apk.c
+  runtime/src/hq.c
   runtime/src/log.c
   runtime/src/coro.c
   runtime/src/threads.c
   runtime/src/hle/nitro_os.c
   runtime/src/hle/movie.c
   runtime/src/hle/camera.c
-  runtime/src/hle/minimap.c)
+  runtime/src/hle/minimap.c
+  runtime/src/hle/shadow.c
+  runtime/src/hle/fidelity.c
+  runtime/src/hle/track_registry.c
+  runtime/src/hle/fe_natives.c
+  runtime/src/hle/analog.c
+  runtime/src/portcfg.c)
 target_include_directories(sasr_runtime PUBLIC runtime/include)
 target_compile_options(sasr_runtime PRIVATE ${SASR_WARN} -fwrapv)
+target_include_directories(sasr_runtime PRIVATE third_party/minimp3)
+# Vendored decoder (official APK music): compiled as is, without the project's warnings.
+set_source_files_properties(third_party/minimp3/minimp3_impl.c PROPERTIES COMPILE_OPTIONS "-w")
 
 if(SASR_BUILD_HOST)
-  add_executable(sasr_host platform/host/main.c platform/host/win_gl.c platform/host/audio_win.c platform/gl/gl_renderer.c platform/gl/ui_layout.c platform/gl/ui_panels.c platform/gl/race_minimap.c)
+  add_executable(sasr_host platform/host/main.c platform/host/win_gl.c platform/host/audio_win.c platform/gl/gl_renderer.c platform/gl/ui_layout.c platform/gl/ui_panels.c platform/gl/race_minimap.c platform/gl/video_settings.c)
   if(WIN32)
     target_link_libraries(sasr_host PRIVATE opengl32 gdi32 user32 winmm)
   endif()
@@ -94,7 +107,7 @@ if(ANDROID)
   target_include_directories(native_app_glue PUBLIC ${ANDROID_NDK}/sources/android/native_app_glue)
   # The glue's entry point is renamed so android_main.c can wrap it (UI-thread JNI setup).
   target_compile_definitions(native_app_glue PRIVATE ANativeActivity_onCreate=sasr_glue_onCreate)
-  add_library(sasr SHARED platform/android/android_main.c platform/android/audio_sles.c platform/android/sprof.c platform/gl/gl_renderer.c platform/gl/ui_layout.c platform/gl/ui_panels.c platform/gl/race_minimap.c)
+  add_library(sasr SHARED platform/android/android_main.c platform/android/audio_sles.c platform/android/crash_report.c platform/android/storage.c platform/android/sprof.c platform/gl/gl_renderer.c platform/gl/ui_layout.c platform/gl/ui_panels.c platform/gl/race_minimap.c platform/gl/video_settings.c)
   target_compile_options(sasr PRIVATE ${SASR_WARN})
   target_link_libraries(sasr PRIVATE native_app_glue sasr_runtime sasr_gen sasr_runtime android log EGL GLESv2 OpenSLES dl m)
   # Keep the activity entry point; drop unused sections.

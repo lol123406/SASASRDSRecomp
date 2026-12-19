@@ -1,0 +1,27 @@
+# Descriptive names for smos hashes whose real string is not known yet: "0xHASH Name".
+# Listings show them as $Name; the assembler accepts $Name. Replace with the real name in
+# smos_names.txt once cracked. Race_SetParam targets: field of the race setup struct (*0x027E0064).
+0x84dd774d RaceLaps            # +B10, set 3 everywhere; verified in game (5 -> LAP x/5)
+0x33c79630 RaceType            # +B08, < 18
+0x3889e78d RaceWorld           # +B88, < 11 (track list column 1)
+0x718d6b7b RaceVariant         # +B8C, < 4 (track list column 2: 0 easy 1 medium 2 hard)
+0x7c34e3dc RaceParamB14        # +B14
+0x9318dd41 RaceParamB18        # +B18
+0x4ecf88cf RaceParamB1C        # +B1C
+0x0b2783c6 RaceParamB0C        # +B0C
+0x28c185dc RaceParamB98        # +B98 (mission / tutorial id; 99 = tutorial)
+0x1d662126 RaceFlagBCD
+0x2ab90129 RaceFlagBD0
+0xc196bd30 RaceFlagBCF
+0xe095fdd9 RaceByteAE4
+# Save_GetSetting keys read by Race Rules and SetupInGameData (single race)
+0xaeb47617 RuleRacers          # -> var0 = racer count (min 2 in FE_Race_rules)
+0xb2674a50 RuleLaps            # -> RaceLaps
+0xd52be8ab Rule2               # -> RaceParamB14
+0xaf89a055 Rule3               # -> RaceParamB18
+0x6733e6e2 Rule4               # -> RaceParamB1C
+# front_globals.smoh variables
+0xcbfbea43 g_ScreenStackDepth
+0x87cda544 g_ScreenStack
+0xf06bdd7f g_GameMode          # 0 mission, 1 single race, 2 grand prix, 4 time trial, 6/8 multiplayer, 9 tutorial
+0xfb8ae66c g_SelectedRacer     # index into the char select roster (k0 maps it to a racer id)

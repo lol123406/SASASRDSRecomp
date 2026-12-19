@@ -13,18 +13,23 @@
  *   - UI thread: only the wrapped ANativeActivity_onCreate / onWindowFocusChanged callbacks, which
  *     set immersive fullscreen through JNI (window/view calls must happen on the UI thread).
  *
- * ROM: the first *.nds found in the app's external files dir
- *   (/sdcard/Android/data/com.sasr.recomp/files, no permission needed), then /sdcard/games/sasr/.
+ * Game folder (storage.h): <internal storage>/games/sasr/ = the ROM (the *.nds with game code CS3E),
+ *   mods/, saves/ (sasr.sav, sasr.cfg), logs/ (session/crash/device reports, crash_report.h) and the
+ *   optional official APK. Fallback: the same layout in the app's external files dir
+ *   (/sdcard/Android/data/com.sasr.recomp/files). The game starts once the UI thread has storage
+ *   access and a ROM (permission prompt and setup messages: storage.c).
  * Test automation: an input.txt next to the ROM is a frame-timed input script (sasr/inscript.h),
  *   applied on top of the controls; frame 0 = first VBlank.
  * Overrides: system properties debug.sasr.scale (3D = 192*N lines; default: the window height),
  *   debug.sasr.log (0-3),
  *   debug.sasr.audio (0 = no sound), debug.sasr.audiolat (queued sound target in ms, default 40),
  *   debug.sasr.sprof=HZ + sproffrom/sprofto (frames): game-thread sampling profile -> sprof.txt.
+ *   debug.sasr.crashtest=N: deliberate crash at frame N (checks logs/crash-NNN.txt).
  * Sound: OpenSL ES (audio_sles.c) drains the runtime ring; paused with the activity.
- * Save: sasr.sav next to the ROM (raw backup image, emulator-compatible; runtime/src/save.c writes
- *   it in the background after each in-game save and is flushed on pause). debug.sasr.nosave=1:
- *   blank, not persisted. */
+ * Save: saves/sasr.sav (raw backup image, emulator-compatible; runtime/src/save.c writes it in the
+ *   background after each in-game save and is flushed on pause). A save from older builds (next to
+ *   the ROM, or in the app files dir) is copied in once. debug.sasr.nosave=1: blank, not persisted. */
+#include <android/asset_manager.h>
 #include <android/log.h>
 #include <android/window.h>
 #include <android_native_app_glue.h>
@@ -37,6 +42,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/system_properties.h>
 #include <time.h>
 #include <unistd.h>
@@ -46,7 +52,14 @@
 #include "sasr/romfs.h"
 #include "sasr/save.h"
 #include "sasr/sound.h"
+#include "sasr/fidelity.h"
+#include "sasr/apk.h"
+#include "sasr/hq.h"
+#include "sasr/portcfg.h"
+#include "sasr/analog.h"
 #include "audio_sles.h"
+#include "crash_report.h"
+#include "storage.h"
 #include "sprof.h"
 #include "../gl/sasr_gl.h"
 #include "../gl/gl_renderer.h"
@@ -65,6 +78,7 @@ static long s_state_dump_at = -1;   /* debug.sasr.statedump: raw state dump at f
 static int s_sprof_hz;              /* debug.sasr.sprof: game-thread sampling profiler rate (sprof.c) */
 static long s_sprof_from, s_sprof_to; /* debug.sasr.sproffrom / sprofto: sampled frame window */
 static int s_sprof_thread;          /* debug.sasr.sprofthread: 0 game thread, 1 GL glue thread, 2 both */
+static long s_crash_test;           /* debug.sasr.crashtest=N: deliberate null write at frame N (tests crash_report.c) */
 
 static void *gl_getproc(const char *name)
 {
@@ -72,6 +86,8 @@ static void *gl_getproc(const char *name)
     if (!p) p = (void *)eglGetProcAddress(name);
     return p;
 }
+
+static int s_key_log;   /* debug.sasr.keylog=1: log controller keys + the DS keys the game gets */
 
 static int prop_int(const char *name, int def)
 {
@@ -131,7 +147,12 @@ static void surface_create(ANativeWindow *win)
         s_sprof_from = prop_int("debug.sasr.sproffrom", 0);
         s_sprof_to = prop_int("debug.sasr.sprofto", 0);
         s_sprof_thread = prop_int("debug.sasr.sprofthread", 0);
+        s_crash_test = prop_int("debug.sasr.crashtest", 0);
         g_sasr_div_log = prop_int("debug.sasr.divlog", 0);
+        /* Video settings come from sasr.cfg (VIDEO SETTINGS screen); a property > 0 overrides it. */
+        if (prop_int("debug.sasr.fidelity", 0) > 0) sasr_fidelity_set(prop_int("debug.sasr.fidelity", 0));
+        g_sasr_fidelity_log = prop_int("debug.sasr.fidlog", 0);
+        s_key_log = prop_int("debug.sasr.keylog", 0);
         if (prop_int("debug.sasr.fixedrtc", 0)) g_sasr_rtc_fixed = 1767268800u;   /* 2026-01-01 12:00 UTC */
         s_renderer_ready = sasr_glr_init(&cfg);
     }
@@ -159,17 +180,43 @@ static struct timespec s_next;
 static long s_frames;
 static double s_emu_ms, s_wait_ms, s_gl_ms, s_swap_ms;  /* s_gl/s_swap: glue thread, racy read is fine for stats */
 
-static volatile u32 s_btn_keys, s_axis_keys, s_script_keys;  /* glue thread / game thread (script) */
+/* s_btn_keys / s_axis_keys: held controller inputs (SASR_PAD_* bits, glue thread), turned into DS
+ * keys through the player's controller map (sasr/portcfg.h); s_script_keys: DS keys (game thread).
+ * s_btn_tap: buttons pressed since the game last took its keys, so a tap released within one frame
+ * (the Shield's Back key sends down + up together) is still seen for a frame. */
+static volatile u32 s_btn_keys, s_axis_keys, s_script_keys, s_btn_tap;
+/* digital-only triggers (L2/R2 sent as keys, no axis): count as fully pressed analog triggers.
+ * Pads that send both (a key past some pull plus the axis) use the axis once it has been seen. */
+static volatile int s_lt_key, s_rt_key, s_trig_axis;
+static volatile float s_lt_axis, s_rt_axis;
+
+static s16 analog_s16(float v)
+{
+    if (v > 1.0f) v = 1.0f;
+    if (v < -1.0f) v = -1.0f;
+    return (s16)(v * 4096.0f);
+}
+
+static void analog_triggers(void)
+{
+    g_sasr_analog.lt = analog_s16(s_lt_key && !s_trig_axis ? 1.0f : s_lt_axis);
+    g_sasr_analog.rt = analog_s16(s_rt_key && !s_trig_axis ? 1.0f : s_rt_axis);
+}
 static int s_script_touch;
 
-/* Game thread, once per VBlank: scripted input on top of the live controls. */
-static void apply_script(void)
+/* Game thread, once per VBlank: the live controls (taps since the last frame included, then
+ * dropped) and scripted input on top. */
+static void frame_input(void)
 {
     u32 keys = 0;
     int touch = 0, tx = 0, ty = 0;
-    sasr_inscript_apply(s_frames, &keys, &touch, &tx, &ty);
+    int script = sasr_inscript_count() > 0;
+    if (script) sasr_inscript_apply(s_frames, &keys, &touch, &tx, &ty);
     s_script_keys = keys;
-    g_sasr_keys = s_btn_keys | s_axis_keys | keys;
+    u32 tap = __atomic_exchange_n(&s_btn_tap, 0u, __ATOMIC_ACQ_REL);
+    g_sasr_keys = sasr_portcfg_pad_keys(s_btn_keys | s_axis_keys | tap) | keys;
+    if (s_key_log && tap) SLOG_I("keys: frame %ld pad taps %08X -> DS %08X", s_frames, tap, g_sasr_keys);
+    if (!script) return;
     if (touch) { g_sasr_touch_x = tx; g_sasr_touch_y = ty; g_sasr_touch_down = 1; }
     else if (s_script_touch) g_sasr_touch_down = 0;
     s_script_touch = touch;
@@ -189,6 +236,10 @@ static void game_vblank(void *user)
     double t0 = now_ms();
     long frame = ++s_frames;            /* frame N = the Nth VBlank, as on the host */
     if (s_hash_every > 0 && frame % s_hash_every == 0) sasr_state_hash_log(frame);
+    if (s_crash_test > 0 && frame == s_crash_test) {
+        SLOG_W("debug.sasr.crashtest: crashing on purpose at frame %ld", frame);
+        *(volatile int *)(uintptr_t)16 = 1;
+    }
     if (frame == s_state_dump_at) {
         char path[512];
         snprintf(path, sizeof path, "%s/state.bin", s_app->activity->externalDataPath);
@@ -220,7 +271,7 @@ static void game_vblank(void *user)
     else clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &s_next, NULL);
     t_last = now_ms();
     s_wait_ms += t_last - t0;
-    if (sasr_inscript_count()) apply_script();
+    frame_input();
     if (frame % 600 == 0) {
         SLOG_I("frame %ld: emulation %.2f ms, handoff+pacing %.2f ms (latch while stopped %.2f ms, GL issue+present+swap %.2f ms) per frame; keys btn %03X axis %03X",
                s_frames, s_emu_ms / 600.0, s_wait_ms / 600.0, s_gl_ms / 600.0, s_swap_ms / 600.0, s_btn_keys, s_axis_keys);
@@ -233,26 +284,148 @@ static void game_vblank(void *user)
 static void *game_main(void *arg)
 {
     (void)arg;
+    sasr_crash_thread();
+    pthread_setname_np(pthread_self(), "sasr-game");
     g_sasr_platform.vblank = game_vblank;
     g_sasr_video_gpu3d = 1;
     clock_gettime(CLOCK_MONOTONIC, &s_next);
     Cpu *c = sasr_boot(s_rom, s_rom_size);
+    sasr_crash_set_guest(c, (const volatile long *)&s_frames);
     sasr_run(c);
     return NULL;
 }
 
-static int load_rom_from_dir(const char *dir)
+/* ------------------------------------------------------------------ built-in port data */
+/* The port's own game-file changes (menus: VIDEO SETTINGS, CONTROLS, EXTRAS, the GP cup grid; built
+ * by scripts/ui/build_fe.py) ship inside the APK as assets/port/<NitroFS path>, listed in
+ * assets/port/index.txt ("stamp <hash>" then one path a line). They are unpacked to
+ * <internal data>/port once per stamp and applied like a mod folder, before the player's own
+ * <files>/mods (which can still replace any of them). debug.sasr.noportdata=1: off. */
+static void rm_tree(const char *path)
 {
-    DIR *d = opendir(dir);
-    if (!d) return 0;
+    DIR *d = opendir(path);
+    if (!d) { unlink(path); return; }
     struct dirent *e;
-    char path[1024] = { 0 };
+    char sub[1024];
     while ((e = readdir(d))) {
-        size_t n = strlen(e->d_name);
-        if (n > 4 && !strcasecmp(e->d_name + n - 4, ".nds")) { snprintf(path, sizeof path, "%s/%s", dir, e->d_name); break; }
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(sub, sizeof sub, "%s/%s", path, e->d_name);
+        rm_tree(sub);
     }
     closedir(d);
-    if (!path[0]) return 0;
+    rmdir(path);
+}
+
+static void mkdirs_for(char *file)
+{
+    for (char *q = file + 1; *q; q++)
+        if (*q == '/') { *q = 0; mkdir(file, 0700); *q = '/'; }
+}
+
+static char *asset_text(AAssetManager *am, const char *name)
+{
+    AAsset *a = AAssetManager_open(am, name, AASSET_MODE_BUFFER);
+    if (!a) return NULL;
+    off_t n = AAsset_getLength(a);
+    char *t = malloc((size_t)n + 1);
+    if (t && AAsset_read(a, t, (size_t)n) == n) t[n] = 0;
+    else { free(t); t = NULL; }
+    AAsset_close(a);
+    return t;
+}
+
+/* -> the unpacked folder (static buffer), NULL when the APK has none or unpacking failed */
+static const char *port_data_dir(void)
+{
+    static char root[512];
+    AAssetManager *am = s_app->activity->assetManager;
+    const char *base = s_app->activity->internalDataPath;
+    if (!am || !base) return NULL;
+    char *index = asset_text(am, "port/index.txt");
+    if (!index) { SLOG_I("port data: none in the APK"); return NULL; }
+    snprintf(root, sizeof root, "%s/port", base);
+    char stamp_path[600], have[128] = { 0 };
+    snprintf(stamp_path, sizeof stamp_path, "%s/port.stamp", base);
+    char *nl = strchr(index, '\n');
+    if (!nl) { free(index); return NULL; }
+    *nl = 0;
+    FILE *f = fopen(stamp_path, "rb");
+    if (f) { if (!fgets(have, sizeof have, f)) have[0] = 0; fclose(f); }
+    if (!strcmp(have, index)) { free(index); return root; }
+    /* new or changed: unpack every listed file again (stamp written last, so an interrupted
+     * unpack is redone next start) */
+    unlink(stamp_path);
+    rm_tree(root);
+    mkdir(base, 0700);
+    mkdir(root, 0700);
+    int n = 0, ok = 1;
+    char *save = NULL;
+    for (char *line = strtok_r(nl + 1, "\r\n", &save); line; line = strtok_r(NULL, "\r\n", &save)) {
+        if (!*line || strstr(line, "..")) continue;
+        char src[600], dst[1024];
+        snprintf(src, sizeof src, "port/%s", line);
+        snprintf(dst, sizeof dst, "%s/%s", root, line);
+        mkdirs_for(dst);
+        AAsset *a = AAssetManager_open(am, src, AASSET_MODE_STREAMING);
+        FILE *o = a ? fopen(dst, "wb") : NULL;
+        if (!a || !o) { SLOG_W("port data: cannot unpack %s", line); ok = 0; if (a) AAsset_close(a); continue; }
+        char buf[16384];
+        int r;
+        while ((r = AAsset_read(a, buf, sizeof buf)) > 0) if (fwrite(buf, 1, (size_t)r, o) != (size_t)r) { ok = 0; break; }
+        fclose(o);
+        AAsset_close(a);
+        n++;
+    }
+    if (ok && (f = fopen(stamp_path, "wb"))) { fputs(index, f); fclose(f); }
+    SLOG_I("port data: unpacked %d file(s) (%s)%s", n, index, ok ? "" : ", with errors");
+    free(index);
+    return ok ? root : NULL;
+}
+
+static int copy_file(const char *src, const char *dst)
+{
+    FILE *i = fopen(src, "rb");
+    if (!i) return 0;
+    char tmp[1100];
+    snprintf(tmp, sizeof tmp, "%s.tmp", dst);
+    FILE *o = fopen(tmp, "wb");
+    int ok = o != NULL;
+    char buf[16384];
+    size_t n;
+    while (ok && (n = fread(buf, 1, sizeof buf, i)) > 0) ok = fwrite(buf, 1, n, o) == n;
+    fclose(i);
+    if (o) { ok = !fflush(o) && !fsync(fileno(o)) && ok; fclose(o); }
+    if (ok) ok = !rename(tmp, dst);
+    if (!ok) unlink(tmp);
+    return ok;
+}
+
+/* Saves and settings of older builds (next to the ROM, or in the app files dir) are copied into
+ * saves/ once, when saves/ has none; the originals stay where they were. */
+static void migrate_saves(const char *dir, const char *saves)
+{
+    static const char *const names[] = { "sasr.sav", "sasr.sav.bak", "sasr.cfg" };
+    const char *from[] = { dir, s_app->activity->externalDataPath };
+    for (int k = 0; k < 3; k++) {
+        char dst[1024], src[1024];
+        snprintf(dst, sizeof dst, "%s/%s", saves, names[k]);
+        if (!access(dst, F_OK)) continue;
+        for (int j = 0; j < 2; j++) {
+            if (!from[j]) continue;
+            snprintf(src, sizeof src, "%s/%s", from[j], names[k]);
+            if (access(src, F_OK)) continue;
+            SLOG_I("saves: %s %s -> %s", copy_file(src, dst) ? "copied" : "FAILED to copy", src, dst);
+            break;
+        }
+    }
+}
+
+static int load_rom_from_dir(const char *dir)
+{
+    char path[1024] = { 0 }, logs[700], saves[700];
+    if (sasr_find_rom(dir, path, sizeof path) <= 0) return 0;
+    snprintf(logs, sizeof logs, "%s/logs", dir);
+    if (sasr_mkdirs(logs)) sasr_crash_set_dir(logs);
     FILE *f = fopen(path, "rb");
     if (!f) { SLOG_W("cannot open %s (%s)", path, strerror(errno)); return 0; }
     fseek(f, 0, SEEK_END);
@@ -263,15 +436,36 @@ static int load_rom_from_dir(const char *dir)
     fclose(f);
     s_rom_size = (size_t)size;
     SLOG_I("ROM %s (%ld bytes)", path, size);
-    /* Mod folder: <files dir>/mods/<NitroFS path> replaces ROM files (debug.sasr.nomods=1: off). */
+    /* Built-in port data (APK assets, see port_data_dir), then the player's mod folder on top:
+     * <files dir>/mods/<NitroFS path> replaces ROM files (debug.sasr.nomods=1: off). */
+    if (!prop_int("debug.sasr.noportdata", 0)) {
+        const char *pd = port_data_dir();
+        if (pd) sasr_romfs_apply_overrides(&s_rom, &s_rom_size, pd);
+    }
     if (!prop_int("debug.sasr.nomods", 0)) {
         snprintf(path, sizeof path, "%s/mods", dir);
         sasr_romfs_apply_overrides(&s_rom, &s_rom_size, path);
     }
+    snprintf(saves, sizeof saves, "%s/saves", dir);
+    if (!sasr_mkdirs(saves)) SLOG_E("saves: cannot create %s (%s)", saves, strerror(errno));
     if (!prop_int("debug.sasr.nosave", 0)) {
-        snprintf(path, sizeof path, "%s/sasr.sav", dir);
+        migrate_saves(dir, saves);
+        snprintf(path, sizeof path, "%s/sasr.sav", saves);
         sasr_save_open(path);
     } else sasr_save_open(NULL);
+    /* Port settings (video, controller map): sasr.cfg next to the save; defaults, not persisted,
+     * with debug.sasr.nosave=1 (scripted runs stay reproducible). */
+    g_sasr_video_apply = sasr_glr_apply_settings;
+    snprintf(path, sizeof path, "%s/sasr.cfg", saves);
+    sasr_portcfg_load(prop_int("debug.sasr.nosave", 0) ? NULL : path);
+    /* Official Android APK next to the ROM (any *.apk; its high quality assets, sasr/hq.h).
+     * debug.sasr.noapk=1: ignore it; debug.sasr.hq=MASK overrides the switches (bit 0 tracks,
+     * 1 racers, 2 audio) until the settings screen has them. */
+    if (!prop_int("debug.sasr.noapk", 0)) sasr_apk_open(dir);
+    int hq_mask = prop_int("debug.sasr.hq", -1);
+    if (hq_mask >= 0)
+        for (int k = 0; k < SASR_HQ_COUNT; k++) sasr_portcfg_set(SASR_CFG_HQ + k, (hq_mask >> k) & 1);
+    sasr_hq_report();
     snprintf(path, sizeof path, "%s/input.txt", dir);
     if ((f = fopen(path, "rb"))) {
         static char script[16384];
@@ -281,16 +475,19 @@ static int load_rom_from_dir(const char *dir)
         sasr_inscript_parse(script);
         SLOG_I("input script %s: %d events", path, sasr_inscript_count());
     }
+    sasr_crash_device_report(logs, sasr_app_version(), sasr_display_hz(), s_win_w, s_win_h, dir, s_rom, (unsigned long)s_rom_size);
     return 1;
 }
 
+/* Glue thread, with the surface (GL current) once storage.c has found the game folder. */
 static void start_game(void)
 {
-    if (s_game_started) return;
-    const char *ext = s_app->activity->externalDataPath;
-    if (!(ext && load_rom_from_dir(ext)) && !load_rom_from_dir("/sdcard/games/sasr") &&
-        !load_rom_from_dir("/storage/emulated/0/games/sasr")) {
-        SLOG_E("no .nds ROM found: adb push it to %s/ or /sdcard/games/sasr/", ext ? ext : "?");
+    if (s_game_started || s_surf == EGL_NO_SURFACE || !s_renderer_ready) return;
+    const char *dir = sasr_storage_game_dir();
+    if (!dir) return;
+    if (!load_rom_from_dir(dir)) {
+        SLOG_E("cannot load the ROM from %s; checking again at the next focus", dir);
+        sasr_storage_retry();
         return;
     }
     s_game_started = 1;
@@ -308,30 +505,48 @@ static void start_game(void)
 }
 
 /* ------------------------------------------------------------------ input */
-/* g_sasr_keys bits: 0 A, 1 B, 2 Select, 3 Start, 4 Right, 5 Left, 6 Up, 7 Down, 8 R, 9 L, 10 X, 11 Y.
- * Face buttons map by position (Xbox/Shield layout -> DS layout): bottom = B, right = A,
- * left = Y, top = X. Sticks and hats drive the D-pad; analog triggers drive L/R. */
+/* Controller -> SASR_PAD_* bits (a standard modern pad, Xbox names: A = bottom face button); the
+ * player's map (CONTROLS screen, sasr/portcfg.h) turns them into DS keys. Sticks, hats and analog
+ * triggers report as their digital directions / buttons, and the sticks and triggers also go to
+ * g_sasr_analog (sasr/analog.h: analog steering, gas and the camera stick). The Back key is the
+ * pad's Back/Select (DS Select by default): the Shield has no Select button. */
 
 static u32 key_bit(int32_t code)
 {
     switch (code) {
-    case AKEYCODE_BUTTON_A: return 1u << 1;
-    case AKEYCODE_BUTTON_B: return 1u << 0;
-    case AKEYCODE_BUTTON_X: return 1u << 11;
-    case AKEYCODE_BUTTON_Y: return 1u << 10;
-    case AKEYCODE_BUTTON_L1: case AKEYCODE_BUTTON_L2: return 1u << 9;
-    case AKEYCODE_BUTTON_R1: case AKEYCODE_BUTTON_R2: return 1u << 8;
-    case AKEYCODE_BUTTON_START: case AKEYCODE_ENTER: return 1u << 3;
-    case AKEYCODE_BUTTON_SELECT: case AKEYCODE_BACK: return 1u << 2;
-    case AKEYCODE_DPAD_RIGHT: return 1u << 4;
-    case AKEYCODE_DPAD_LEFT: return 1u << 5;
-    case AKEYCODE_DPAD_UP: return 1u << 6;
-    case AKEYCODE_DPAD_DOWN: return 1u << 7;
+    case AKEYCODE_BUTTON_A: case AKEYCODE_DPAD_CENTER: return 1u << SASR_PAD_A;
+    case AKEYCODE_BUTTON_B: return 1u << SASR_PAD_B;
+    case AKEYCODE_BUTTON_X: return 1u << SASR_PAD_X;
+    case AKEYCODE_BUTTON_Y: return 1u << SASR_PAD_Y;
+    case AKEYCODE_BUTTON_L1: return 1u << SASR_PAD_LB;
+    case AKEYCODE_BUTTON_R1: return 1u << SASR_PAD_RB;
+    case AKEYCODE_BUTTON_L2: return 1u << SASR_PAD_LT;
+    case AKEYCODE_BUTTON_R2: return 1u << SASR_PAD_RT;
+    case AKEYCODE_BUTTON_THUMBL: return 1u << SASR_PAD_L3;
+    case AKEYCODE_BUTTON_THUMBR: return 1u << SASR_PAD_R3;
+    case AKEYCODE_BUTTON_START: case AKEYCODE_ENTER: return 1u << SASR_PAD_START;
+    case AKEYCODE_BUTTON_SELECT: case AKEYCODE_BACK: return 1u << SASR_PAD_BACK;
+    case AKEYCODE_DPAD_UP: return 1u << SASR_PAD_DUP;
+    case AKEYCODE_DPAD_DOWN: return 1u << SASR_PAD_DDOWN;
+    case AKEYCODE_DPAD_LEFT: return 1u << SASR_PAD_DLEFT;
+    case AKEYCODE_DPAD_RIGHT: return 1u << SASR_PAD_DRIGHT;
     default: return 0;
     }
 }
 
-static void update_keys(void) { g_sasr_keys = s_btn_keys | s_axis_keys | s_script_keys; }
+static u32 axis_dirs(float x, float y, int up, int down, int left, int right)
+{
+    u32 k = 0;
+    if (x > 0.5f) k |= 1u << right;
+    if (x < -0.5f) k |= 1u << left;
+    if (y < -0.5f) k |= 1u << up;
+    if (y > 0.5f) k |= 1u << down;
+    return k;
+}
+
+static float stronger(float a, float b) { return (a < 0 ? -a : a) >= (b < 0 ? -b : b) ? a : b; }
+
+static void update_keys(void) { g_sasr_keys = sasr_portcfg_pad_keys(s_btn_keys | s_axis_keys | s_btn_tap) | s_script_keys; }
 
 static int32_t on_input(struct android_app *app, AInputEvent *ev)
 {
@@ -339,10 +554,16 @@ static int32_t on_input(struct android_app *app, AInputEvent *ev)
     int32_t type = AInputEvent_getType(ev);
     if (type == AINPUT_EVENT_TYPE_KEY) {
         u32 bit = key_bit(AKeyEvent_getKeyCode(ev));
+        if (s_key_log)
+            SLOG_I("keys: code %d action %d source %08X -> pad %08X", AKeyEvent_getKeyCode(ev), AKeyEvent_getAction(ev),
+                   AInputEvent_getSource(ev), bit);
         if (!bit) return 0;
         int32_t act = AKeyEvent_getAction(ev);
-        if (act == AKEY_EVENT_ACTION_DOWN) s_btn_keys |= bit;
+        int down = act == AKEY_EVENT_ACTION_DOWN;
+        if (down) { s_btn_keys |= bit; __atomic_fetch_or(&s_btn_tap, bit, __ATOMIC_ACQ_REL); }
         else if (act == AKEY_EVENT_ACTION_UP) s_btn_keys &= ~bit;
+        if (bit == 1u << SASR_PAD_LT) { s_lt_key = down; analog_triggers(); }
+        if (bit == 1u << SASR_PAD_RT) { s_rt_key = down; analog_triggers(); }
         update_keys();
         return 1;
     }
@@ -351,20 +572,27 @@ static int32_t on_input(struct android_app *app, AInputEvent *ev)
     if ((src & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK || (src & AINPUT_SOURCE_GAMEPAD) == AINPUT_SOURCE_GAMEPAD) {
         float x = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_X, 0);
         float y = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_Y, 0);
+        /* right stick: Z / RZ on the standard mapping, RX / RY on some pads */
+        float rx = stronger(AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_Z, 0), AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_RX, 0));
+        float ry = stronger(AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_RZ, 0), AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_RY, 0));
         float hx = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_HAT_X, 0);
         float hy = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_HAT_Y, 0);
         float lt = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_LTRIGGER, 0);
         float rt = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_RTRIGGER, 0);
         float br = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_BRAKE, 0);
         float gs = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_GAS, 0);
-        u32 k = 0;
-        if (x > 0.5f || hx > 0.5f) k |= 1u << 4;
-        if (x < -0.5f || hx < -0.5f) k |= 1u << 5;
-        if (y < -0.5f || hy < -0.5f) k |= 1u << 6;
-        if (y > 0.5f || hy > 0.5f) k |= 1u << 7;
-        if (lt > 0.5f || br > 0.5f) k |= 1u << 9;
-        if (rt > 0.5f || gs > 0.5f) k |= 1u << 8;
+        u32 k = axis_dirs(x, y, SASR_PAD_LS_UP, SASR_PAD_LS_DOWN, SASR_PAD_LS_LEFT, SASR_PAD_LS_RIGHT)
+              | axis_dirs(rx, ry, SASR_PAD_RS_UP, SASR_PAD_RS_DOWN, SASR_PAD_RS_LEFT, SASR_PAD_RS_RIGHT)
+              | axis_dirs(hx, hy, SASR_PAD_DUP, SASR_PAD_DDOWN, SASR_PAD_DLEFT, SASR_PAD_DRIGHT);
+        if (lt > 0.5f || br > 0.5f) k |= 1u << SASR_PAD_LT;
+        if (rt > 0.5f || gs > 0.5f) k |= 1u << SASR_PAD_RT;
         s_axis_keys = k;
+        g_sasr_analog.lx = analog_s16(x); g_sasr_analog.ly = analog_s16(y);
+        g_sasr_analog.rx = analog_s16(rx); g_sasr_analog.ry = analog_s16(ry);
+        s_lt_axis = lt > br ? lt : br;
+        if (s_lt_axis > 0.05f || s_rt_axis > 0.05f || rt > 0.05f || gs > 0.05f) s_trig_axis = 1;
+        s_rt_axis = rt > gs ? rt : gs;
+        analog_triggers();
         update_keys();
         return 1;
     }
@@ -398,7 +626,8 @@ static void on_cmd(struct android_app *app, int32_t cmd)
     case APP_CMD_PAUSE: s_resumed = 0; sasr_android_audio_pause(1); sasr_save_flush(); break;
     case APP_CMD_STOP: case APP_CMD_DESTROY: sasr_save_flush(); break;
     case APP_CMD_GAINED_FOCUS: s_focused = 1; break;
-    case APP_CMD_LOST_FOCUS: s_focused = 0; s_btn_keys = s_axis_keys = 0; update_keys(); g_sasr_touch_down = 0; break;
+    case APP_CMD_LOST_FOCUS: s_focused = 0; s_btn_keys = s_axis_keys = s_btn_tap = 0; s_lt_key = s_rt_key = 0;
+        s_lt_axis = s_rt_axis = 0; memset((void *)&g_sasr_analog, 0, sizeof g_sasr_analog); update_keys(); g_sasr_touch_down = 0; break;
     default: break;
     }
 }
@@ -438,6 +667,7 @@ static void render_if_pending(void)
 
 void sasr_glue_onCreate(ANativeActivity *activity, void *saved, size_t saved_size);
 static void (*s_glue_focus)(ANativeActivity *, int);
+static void (*s_glue_resume)(ANativeActivity *);
 
 static jobject call_obj(JNIEnv *env, jobject o, const char *name, const char *sig)
 {
@@ -491,13 +721,25 @@ static void on_focus_ui(ANativeActivity *a, int focused)
 {
     if (focused) apply_immersive(a);
     if (s_glue_focus) s_glue_focus(a, focused);
+    if (focused) sasr_storage_on_focus(a);   /* permission prompt / setup messages, then game folder */
+}
+
+static void on_resume_ui(ANativeActivity *a)
+{
+    sasr_storage_on_resume(a);
+    if (s_glue_resume) s_glue_resume(a);
 }
 
 JNIEXPORT void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t saved_size)
 {
+    g_sasr_log_level = prop_int("debug.sasr.log", SASR_LOG_INFO);
+    sasr_storage_on_create(activity);              /* paths, app version (JNI, UI thread) */
+    sasr_crash_install(sasr_app_version());        /* before the glue starts the app thread */
     sasr_glue_onCreate(activity, saved, saved_size);
     s_glue_focus = activity->callbacks->onWindowFocusChanged;
     activity->callbacks->onWindowFocusChanged = on_focus_ui;
+    s_glue_resume = activity->callbacks->onResume;
+    activity->callbacks->onResume = on_resume_ui;
     apply_immersive(activity);
 }
 
@@ -506,14 +748,17 @@ void android_main(struct android_app *app)
     s_app = app;
     app->onAppCmd = on_cmd;
     app->onInputEvent = on_input;
-    g_sasr_log_level = prop_int("debug.sasr.log", SASR_LOG_INFO);
+    sasr_crash_thread();
+    pthread_setname_np(pthread_self(), "sasr-main");
     ANativeActivity_setWindowFlags(app->activity, AWINDOW_FLAG_KEEP_SCREEN_ON | AWINDOW_FLAG_FULLSCREEN, 0);
-    SLOG_I("SASR starting (%s)", sizeof(void *) == 8 ? "arm64" : "armv7");
+    SLOG_I("SASR %s starting (%s)", sasr_app_version(), sizeof(void *) == 8 ? "arm64" : "armv7");
     for (;;) {
         int events;
         struct android_poll_source *src = NULL;
-        int r = ALooper_pollOnce(-1, NULL, &events, (void **)&src);
+        /* Until the game runs, wake up regularly: the UI thread may have found the game folder. */
+        int r = ALooper_pollOnce(s_game_started ? -1 : 100, NULL, &events, (void **)&src);
         if (r >= 0 && src) src->process(app, src);
+        if (!s_game_started) start_game();
         if (app->destroyRequested) {
             SLOG_I("destroy requested: exiting");
             surface_destroy();

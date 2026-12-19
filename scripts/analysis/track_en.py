@@ -1,7 +1,8 @@
 """Dump a SASR track entity file (`/Tracks/<name>/en`, package key `Entities`).
 
 Usage:  python scripts/analysis/track_en.py <en file> [...]      (dump)
-        python scripts/analysis/track_en.py --check                (parse every track, verify layout)
+        python scripts/analysis/track_en.py --check                (parse + rewrite every track, byte-exact)
+Library: parse(bytes) -> (entities, end), build(entities) -> bytes (the inverse), sthash(name).
 
 Format (decoded 2026-12-19, docs/TRACK_IMPORT.md):
   u32 count
@@ -73,6 +74,22 @@ def parse(d):
     return ents, o
 
 
+def build(ents):
+    """Serialize entities (as returned by parse) back to an `en` file."""
+    out = bytearray(struct.pack('<I', len(ents)))
+    for e in ents:
+        out += struct.pack('<IIiiiiIIII', e['type'], e['name'], e['mode'], *e['pos'], *e['rot'],
+                           len(e['props']))
+        for key, kind, v in e['props']:
+            out += struct.pack('<II', key, kind)
+            if kind == 6:
+                b = v.encode('latin1') + b'\0'
+                out += b + b'\0' * (-len(b) % 4)
+            else:
+                out += struct.pack('<I', v & 0xFFFFFFFF)
+    return bytes(out)
+
+
 def main():
     names = build_names()
     nm = lambda h: names.get(h, f'#{h:08x}')
@@ -84,7 +101,7 @@ def main():
             types = {}
             for e in ents:
                 types[nm(e['type'])] = types.get(nm(e['type']), 0) + 1
-            ok = end == len(d)
+            ok = end == len(d) and build(ents) == d
             bad += not ok
             print(f"{'ok ' if ok else 'BAD'} {os.path.basename(os.path.dirname(f)):18s} {len(ents):4d} "
                   + ' '.join(f'{k}:{v}' for k, v in sorted(types.items())))

@@ -28,7 +28,8 @@ void hle_mtx_perspective_w(Cpu *c)
         static u32 last_aspect; static s32 last_wide;
         s32 w = g_sasr_wide_src ? wide : 4096;
         if (c->r[2] != last_aspect || w != last_wide)
-            SLOG_I("camera: projection from %08X aspect %04X wide %d", c->r[14], c->r[2], w);
+            SLOG_I("camera: projection from %08X aspect %04X wide %d near %.2f far %.1f", c->r[14], c->r[2], w,
+                   (s32)c->r[3] / 4096.0, (s32)rd32(c->r[13]) / 4096.0);
         last_aspect = c->r[2]; last_wide = w;
     }
     if (dst != NNS_GLB_PROJ || !g_sasr_wide_src || wide <= 4096) { O_020CD574(c); return; }

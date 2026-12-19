@@ -98,6 +98,7 @@ typedef struct { u8 enable, id; u32 tick, period; u64 when; } Alarm;
 static ExChan s_ch[SND_CHANNELS];
 static Player s_pl[PLAYERS];
 static Track s_tr[TRACKS];
+static s8 s_tr_owner[TRACKS];               /* player whose sequence allocated the track (-1 none) */
 static Alarm s_alarm[ALARMS];
 static u32 s_locked, s_weak_locked;
 static u32 s_shared;                        /* guest SNDSharedWork, 0 until SHARED_WORK */
@@ -1010,7 +1011,7 @@ static void player_seq_main(Player *p)
 {
     int ticks = 0, i;
     while (p->tempoCounter >= TIMER_RATE) { p->tempoCounter -= TIMER_RATE; ticks++; }
-    for (i = 0; i < ticks; i++) if (player_step_ticks(p, 1)) { player_stop(p); break; }
+    for (i = 0; i < ticks; i++) if (player_step_ticks(p, 1)) { player_stop(p); snd_music_stop(p->playerId, 1); break; }
     add_tick_counter(p, (u32)i);
     p->tempoCounter = (u16)(p->tempoCounter + ((p->tempo * p->tempoRatio) >> 8));
 }
@@ -1029,6 +1030,15 @@ static void seq_main(int step)
             }
         }
         if (p->flags & PF_ACTIVE) status |= 1u << i;
+        if (snd_music_replaces(i)) {
+            /* The MP3 takes the level a whole-sequence fade gives: player volume and fader (NNS
+             * SetVolume / fades) plus the first track's fader (track-level NNS volume). */
+            const Track *t0 = player_track(p, 0);
+            int db = db_sq(p->volume) + p->extFader + (t0 ? t0->extFader : 0);
+            /* Held while only prepared (PREPARE_SEQ during a load, START_PREPARED_SEQ later). */
+            int held = !(p->flags & PF_PREPARED) || (p->flags & PF_PAUSED);
+            snd_music_player(i, (p->flags & PF_ACTIVE) != 0, held, db);
+        }
     }
     if (s_shared) wr32(s_shared + 4u, status);
 }
@@ -1044,6 +1054,7 @@ static void prepare_seq(int pi, u32 seq, u32 off, u32 bank)
     track_init(t);
     track_start(t, seq, off);
     p->tracks[0] = (u8)ti;
+    s_tr_owner[ti] = (s8)pi;
     if (rd8(t->cur) == 0xFE) {                          /* allocate tracks: 16-bit mask */
         t->cur++;
         u32 mask = tr_u16(t) >> 1;
@@ -1053,10 +1064,12 @@ static void prepare_seq(int pi, u32 seq, u32 off, u32 bank)
             if (k < 0) break;
             track_init(&s_tr[k]);
             p->tracks[n] = (u8)k;
+            s_tr_owner[k] = (s8)pi;
         }
     }
     p->flags = (u8)((p->flags | PF_ACTIVE) & ~PF_PREPARED);
     if (s_shared) wr32(s_shared + 4u, rd32(s_shared + 4u) | (1u << pi));
+    snd_music_prepare(pi, seq, off);
 }
 
 static void stop_seq(int pi)
@@ -1064,6 +1077,7 @@ static void stop_seq(int pi)
     Player *p = &s_pl[pi];
     if (!(p->flags & PF_ACTIVE)) return;
     player_stop(p);
+    snd_music_stop(pi, 0);
     if (s_shared) wr32(s_shared + 4u, rd32(s_shared + 4u) & ~(1u << pi));
 }
 
@@ -1107,7 +1121,7 @@ static void invalidate_seq(u32 start, u32 end)
         if (!(p->flags & PF_ACTIVE)) continue;
         for (int j = 0; j < TRACKS_PER_PLAYER; j++) {
             Track *t = player_track(p, j);
-            if (t && start <= t->cur && t->cur <= end) { player_stop(p); break; }
+            if (t && start <= t->cur && t->cur <= end) { player_stop(p); snd_music_stop(i, 0); break; }
         }
     }
 }
@@ -1116,7 +1130,7 @@ static void invalidate_bank(u32 start, u32 end)
 {
     for (int i = 0; i < PLAYERS; i++) {
         Player *p = &s_pl[i];
-        if ((p->flags & PF_ACTIVE) && start <= p->bank && p->bank <= end) player_stop(p);
+        if ((p->flags & PF_ACTIVE) && start <= p->bank && p->bank <= end) { player_stop(p); snd_music_stop(i, 0); }
     }
 }
 
@@ -1265,12 +1279,15 @@ static void command(u32 id, u32 a0, u32 a1, u32 a2, u32 a3)
     case 12: start_timer(a0, a1, a2); break;
     case 13: stop_timer(a0, a1, a2, a3); break;
     case 14:                                                                            /* SETUP_CHANNEL_PCM */
+        snd_hw_set_mute(snd_hw_mute() & ~(1u << (a0 & 15u)));                          /* direct use */
         setup_channel_pcm((int)(a0 & 15u), a1 & 0x7FFFFFFu, (int)(a3 >> 24) & 3, (int)(a3 >> 26) & 3, (int)(a3 & 0xFFFFu),
                           (int)(a2 & 0x3FFFFFu), (int)(a2 >> 24) & 0x7F, (int)(a2 >> 22) & 3, (int)(a0 >> 16) & 0xFFFF,
                           (int)(a3 >> 16) & 0x7F);
         break;
-    case 15: setup_channel_psg((int)(a0 & 15u), (int)a3, (int)a1 & 0x7F, (int)(a1 >> 8) & 3, (int)(a2 >> 8) & 0xFFFF, (int)a2 & 0x7F); break;
-    case 16: setup_channel_noise((int)(a0 & 15u), (int)a1 & 0x7F, (int)(a1 >> 8) & 3, (int)(a2 >> 8) & 0xFFFF, (int)a2 & 0x7F); break;
+    case 15: snd_hw_set_mute(snd_hw_mute() & ~(1u << (a0 & 15u)));
+        setup_channel_psg((int)(a0 & 15u), (int)a3, (int)a1 & 0x7F, (int)(a1 >> 8) & 3, (int)(a2 >> 8) & 0xFFFF, (int)a2 & 0x7F); break;
+    case 16: snd_hw_set_mute(snd_hw_mute() & ~(1u << (a0 & 15u)));
+        setup_channel_noise((int)(a0 & 15u), (int)a1 & 0x7F, (int)(a1 >> 8) & 3, (int)(a2 >> 8) & 0xFFFF, (int)a2 & 0x7F); break;
     case 17: sasr_log_once(0x5D110000u, "SND: SETUP_CAPTURE %08X %08X %08X: capture not modelled", a0, a1, a2); break;
     case 18: setup_alarm(a0, a1, a2, a3); break;
     case 19: for (int i = 0; i < SND_CHANNELS; i++) if (a0 & (1u << i)) set_channel_timer(i, (int)a1); break;
@@ -1293,12 +1310,31 @@ static void command(u32 id, u32 a0, u32 a1, u32 a2, u32 a3)
 }
 
 /* ------------------------------------------------------------------ driver thread */
+/* Mute the hardware channels whose music an MP3 replaces (snd_music.c). A channel freed by a
+ * stopped track keeps its mute through the release tail, until something else sets it up. Runs
+ * after the sequencer, so a note started this interval is muted before its channel starts (the
+ * hardware start happens in the next interval's update_ex_channels). */
+static void update_music_mute(void)
+{
+    u32 m = snd_hw_mute();
+    for (int i = 0; i < SND_CHANNELS; i++) {
+        const ExChan *c = &s_ch[i];
+        if (c->cbTrack >= 0) {
+            int pl = s_tr_owner[(int)c->cbTrack];
+            if (pl >= 0 && snd_music_replaces(pl)) m |= 1u << i; else m &= ~(1u << i);
+        } else if (!snd_hw_active(i)) m &= ~(1u << i);
+    }
+    snd_hw_set_mute(m);
+}
+
 static void driver_iteration(int step)
 {
     snd_hw_mix_to(sasr_now());
+    snd_music_update();
     update_ex_channels();
     seq_main(step);
     ex_channel_main(step);
+    update_music_mute();
     update_shared_work();
     calc_random();
 }
@@ -1332,6 +1368,7 @@ void sasr_snd_reset(void)
     memset(s_ch, 0, sizeof s_ch);
     memset(s_pl, 0, sizeof s_pl);
     memset(s_tr, 0, sizeof s_tr);
+    memset(s_tr_owner, -1, sizeof s_tr_owner);
     memset(s_alarm, 0, sizeof s_alarm);
     for (int i = 0; i < SND_CHANNELS; i++) { s_ch[i].id = (u8)i; s_ch[i].cbTrack = -1; s_ch[i].next = -1; }
     for (int i = 0; i < PLAYERS; i++) s_pl[i].playerId = (u8)i;
@@ -1343,6 +1380,7 @@ void sasr_snd_reset(void)
     memset(s_org_vol, 0, sizeof s_org_vol);
     memset(s_org_pan, 0, sizeof s_org_pan);
     snd_hw_reset();
+    snd_music_reset();
     snd_hw_set_master(0x8000u | 0x7Fu);    /* SND_Enable + SND_SetMasterVolume(127) in the SDK thread */
     s_next_frame = sasr_now() + SND_FRAME_CYCLES;
     sasr_sched(EV_SND_FRAME, s_next_frame);

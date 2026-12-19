@@ -72,6 +72,9 @@ typedef struct {
     float map_icon;     /* race, native minimap: icon size (1 = the DS icon to map proportion) */
 } SasrLayoutParams;
 extern SasrLayoutParams g_sasr_layout;      /* defaults set here; platforms and mods may change */
+/* Copies the player's video settings (sasr/portcfg.h) into g_sasr_layout (video_settings.c);
+ * platforms register it as g_sasr_video_apply. */
+void sasr_glr_apply_settings(void);
 int sasr_glr_layout(void);                  /* layout of the last composited frame */
 extern int g_sasr_glr_exp;                  /* debug experiments (see gl_renderer.c) */
 extern int g_sasr_glr_probe;                /* debug: log composite/3D pixel probes every 600 frames */

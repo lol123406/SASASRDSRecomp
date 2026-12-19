@@ -62,13 +62,13 @@ easy/medium/hard + 3 arenas). The APK's `STTrackManager::AddTrackFileMap(name, S
 |---|---|---|
 | Track_texture | `tt` | LZ11, texture bank (names, e.g. `grid3`) |
 | TrackCol | `tc` | LZ11, **collision + nav, decoded 2026-12-19**, see below |
-| Sections | `se` | **decoded**: `u32 nsec; u32 vis_mask[nsec]; u32 nprops; u32 prop_section[nprops]` (`STTrack::SetVisibleSection`) |
+| Sections | `se` | **decoded**: `u32 nsec; u32 vis_mask[nsec]; u32 nprops; u32 prop_section[nprops]` (`STTrack::SetVisibleSection`). Section s = chunk `Track(s+1)`; the camera's section (collision `surf` low byte under it) draws the chunks in its mask, props by their section; `lN` = low-detail stand-in drawn while chunk N is hidden. Runtime notes: `runtime/src/hle/fidelity.c`. An imported track can use one section (always drawn) |
 | Entities | `en` | **decoded**, see below |
 | TrackN / TrackN_remap | `tNd` / `tNm` | LZ11 **precompiled GX display lists** + remap table (texture/palette name → patch offsets in the list). The same idea as an NSBMD polygon block. |
 | PropN (+_remap/_anim/_texanim) | `pNd/pNm/pNa/pNt` | props with animation |
 | distantobjects | `do_d/do_t` | far scenery |
 | sky | `skyd/skym/skyt` | sky dome |
-| lN | `lNd/lNm` | further model chunks on some tracks |
+| lN | `lNd/lNm` | low-detail stand-in for chunk N (draw distance 0.5), see Sections |
 
 ### Collision + nav `tc` (decoded 2026-12-19; tool `scripts/analysis/track_tc.py`)
 `--check` parses **and rebuilds all 29 tracks byte-identical**; `<track> --nav` lists nav points, `--obj` exports
@@ -95,12 +95,53 @@ line centred on the road with the width matching the road.
     branch) and merge (last of a branch → point). **The same graph shape as MKDS EPAT/CPAT.**
 - Hooks into the game: `STTrack::GetNearestNavPoint(OnRoute)`, `Get{Next,Prev}NavPoint`, `GetTrackDirection`.
 
-### Track registry
-`F_02033E9C` (= `STTrackManager::STTrackManager`) registers every track with `F_02033E7C`
-(`AddTrackFileMap(name, stage, level)`). The ARM9 name table at 0x02106888 is just its list of string arguments. The map is
-**sorted by case-folded STHash of the name** (12-byte records, binary search in `F_020344D8`), so expansion tracks
-are new named entries added in an override of the constructor, not a fixed-size array. File paths are
-`Tracks/%s/Track.pkg` by name, so mod-folder packs need no path changes.
+### Track registry (decoded 2026-12-19; override `runtime/src/hle/track_registry.c`)
+`F_02033E9C` (= `STTrackManager::STTrackManager`, object at `*0x027E0094`) registers the 24 tracks (stage 0-7 x level 0-2,
+track index 0-23) and 3 arenas (stages 8/10/9, index -1, arena flag) with `F_02033E7C` (fill a record) + `F_020344D8`
+(insert). The ARM9 name table at 0x02106888 is just its list of string arguments. Manager layout:
+`+0` current record index, `+4/+8/+0xC` record array count/capacity/pointer, `+0x10/+0x14/+0x18` name array
+count/capacity/pointer. **Both arrays are allocated with capacity 32 (`F_020341F8`, `F_0203421C`) and never grow.**
+- Record (0x28, sorted by `+0`): `+0` key = `stage << 16 | level`, `+4` name[0x14] (folder of `Tracks/%s/Track.pkg`),
+  `+0x18` stage = world (minimap `BG/<world>/`, world-specific code paths, a per-world table at 0x02106708),
+  `+0x1C` level (minimap `MAP_BG*_<level>`; a few level-specific checks), `+0x20` track index (records, ghosts),
+  `+0x24` arena flag.
+- Name entry (12 bytes, sorted unsigned by `+0`): case-folded STHash of the name (`F_0203B034`), stage, level.
+- `F_020343C8(mgr, name)`: name hash → (stage, level) → key → record index into `+0`. The race setup (`F_02030384`)
+  uses it when `Race_SetTrack(name, slot)` (smos native 8:2 = `F_0204D2D0`, stores the name at setup `+0xB84` and the
+  slot at `+0xBD8`) set a name, in Grand Prix too (`GP_TrackOfRace` → slot → the same table); otherwise
+  `F_02034340(mgr, stage, level)`. The slot also indexes a per-slot array at setup `+0x1FC` (u16 each).
+- The game also opens **`Audio/tracks/<registry name>.xml`** (the track's sound list: e.g. Turbine Loop's robot and
+  lightning sounds). A missing one does not crash, but those sounds are not loaded and the race plays out differently.
+- **The key only has to be unique; nothing checks it against a record's stage/level fields.** That is how expansions
+  are added (next section).
+
+### Expansion packs (working 2026-12-19, host-verified)
+- **Registry**: `hle_track_mgr_ctor` runs the original constructor, then inserts every `/Expansions/<name>.trk`
+  (`base <registry name>` line) as a copy of the base record with its own name and key `base stage << 16 | 0x100 + n`,
+  plus a name entry with that key. World, level, track index and arena flag stay the base track's, so the minimap,
+  world code and records behave as on the base track, and only the folder differs. The two array constructors are
+  overridden to add the number of expansions to their capacity of 32. API `sasr/track_registry.h`.
+- **New files from the mod folder** (`runtime/src/romfs.c`): a mod file whose path the ROM lacks is added. NitroFS
+  numbers a folder's files consecutively, so a folder that gains files moves to a fresh id range after the last FAT
+  entry (its own files keep their data and order; overlays are untouched), new folders get new ranges, and the
+  rebuilt FNT/FAT go to the end of the image. `SASR_LOG_READS=1` logs every file the game opens (good for
+  finding the paths a pack must supply).
+- **Pack tool** `scripts/trackpack/xp_pack.py <mods> <name> --base <track> [--own en,tc,...] [--slot N]`: writes the
+  `.trk`, `Tracks/<name>/Track.pkg` (full paths, so only owned files are copied and repointed), the
+  `Audio/tracks/<name>.xml` copy, and with `--slot` points course-select slot N at the expansion
+  (`SetupInGameData` k1, via `smos.py`). `track_en.py` now has `build()` (byte-exact inverse of `parse()`, checked on all 29).
+- **Tests** (Turbine Loop, `build/turbine_input.txt` = GP, slot 6, host `-fixedrtc -nosave -hash 60`, 14600 frames):
+  1. *Alias*: `xp_test` = ff_easy with no own files, slot 6 → `xp_test`. The game opens `Tracks/xp_test/Track.pkg` and
+     `Audio/tracks/xp_test.xml`; **vram/pal/oam/io/wram hashes identical to the unmodded run on all 243 samples**, same
+     file sequence. (Without the audio xml: diverges at 9900. That is how the xml was found.)
+  2. *Item boxes*: own `en` with the first race row of 4 Pickups moved from z=8477 to z=6000 (start straight). Identical to
+     the unmodded run until frame 10440, then the player drives through them and holds an item at 10560-10620
+     (unmodded: no item until the original row). **Mode filter:** that row is `mode=10` and is *not* spawned in this GP
+     race; the test boxes had to be `mode=-1`. So 10 is not "race" in general (single race or time trial: to check);
+     converters should write `-1` for race items.
+- Limits: an expansion shares its base track's time records, ghost, minimap picture and Grand Prix (stage, level) key;
+  slots ≥ 27 would index past the per-slot array at setup `+0x1FC`, so a page 2 should reuse slot numbers or override
+  that too. Registry names are at most 19 characters.
 
 ### Entity file `en` (decoded 2026-12-19; tool `scripts/analysis/track_en.py`, `--check` parses all 29 tracks byte-exactly)
 `u32 count`, then per entity `u32 type, u32 name, s32 mode, fx32 x,y,z, u32 rot[3], u32 nprops`,
@@ -158,12 +199,28 @@ Donor object mapping (user direction 2026-12-19):
 Tracks likely to work early: static layouts (Figure-8, the SNES/GBA retro tracks and similar). Need entity work:
 clock_course, pinball_course, airship_course (cannon), rainbow_course (loops), ridge_course (traffic).
 
+### Geometry budget and detail for ported tracks (from the high fidelity research, AGENT_LOG "Next up 0")
+- The DS draws a track as chunks `Track1..N` gated by sections (`se`): the camera's section (collision `surf` low byte
+  under it) picks a chunk mask, and `lN` stand-ins replace hidden chunks. A converted track can start with **one section,
+  always drawn**. Measured peaks: SASR tracks 1600-1900 polygons per list at level 0, 2461-3532 with every section
+  drawn (fidelity level 1, gx budget x3). MKDS draws its whole course inside the same DS limit (2048 polygons), so a
+  converted MKDS course drawn whole should fit, but SASR's racers and props cost more than MKDS's (to measure; M&M
+  meshes are unknown).
+- If it does not fit, the converter can **split a donor course into sections by nav distance** (the nav `dist` field
+  orders it) with a mask table that draws the current, next and previous chunks; fidelity level 1 draws everything
+  anyway, and level 0 (DS budget) keeps working. `lN` stand-ins are optional (simplified hulls or none).
+- Object draw cuts (item boxes, pads, props) are 1600-3800 world units in SASR vs ~9300 for the track; racer LODs switch
+  at 90/290. Pick the per-pack world scale (Plan step 4) so donor objects land in those ranges, or ported item boxes
+  pop in late.
+- The hooks that implement level 1 (`runtime/src/hle/fidelity.c`) work on any registered track, expansions included.
+
 ## Menus: room for a page 2 (checked 2026-12-19)
 
 The front end is **compiled Sumo scripts**: `FrontEnd/FrontEndScripts.sbn` (`smospkg2`, 79 `smosbin` modules, one per
 screen: `FE_Track_select_new`, `FE_char_select`, `FE_Grand_Prix*`, `FE_Shop_Stages`, ...). The VM is DS-only (the
 Android port has a different front end), started by `F_0204B6FC("front_main")` on the context at 0x02117CB0 and stepped by
-`F_02049354`. Identifiers in the bytecode are 32-bit hashes, not the STHash of plain names. The opcode set is **not decoded**.
+`F_02049354`. Identifiers in the bytecode are lookup2 hashes (seed 0x04C11DB7), not the STHash of plain names. **The VM is decoded
+(2026-12-19): `docs/SMOS_FORMAT.md`, `scripts/ui/smos.py` (disassemble, edit, rebuild; byte-exact round trip).**
 - **Track select**: Siff scene `TrackSel` = a fixed 6x4 grid (24 icon slots, lock overlay per slot, 24 cursor keyframes
   `PULSE_01..24`). The script holds the slot list (`SeasideHill_Easy` ... `Jetset_Hard`), the picture prefixes
   (`tracksel_trackimage_topscrn_`, `Topbox_TrackMap_`) and `g_SelectedTrackIndex`.
@@ -173,12 +230,13 @@ Android port has a different front end), started by `F_0204B6FC("front_main")` o
   1. **Native page (recommended, no VM work):** the renderer already tracks these screens' cursors (the picture the
      script loads on each cursor move, `pick` rules) and draws native panels over them (`ui_panels.c`). A page toggle
      (L/R, or a tab drawn in the 16:9 side space) draws page 2's icons over the same 24 slots. On confirm, the chosen slot
-     is remapped to an expansion track at the registry (`F_02033E9C`/`F_020344D8`), so the race loads
+     calls the race setup with the expansion's registry name (`Race_SetTrack`, see "Expansion packs"), so the race loads
      `Tracks/<pack>/Track.pkg`. Lock state, time records and the course map panel would come from our own data.
      For racers it is the same idea, once characters exist.
-  2. **Script-level:** decode the smos bytecode (VM loop still to locate), then add slots/pages to the scripts and new
-     Siff scenes (`siff.py pack`). This is more native-looking, but a much larger RE job. It is only worth it if other menus need it too.
-- Grand Prix cups: the scripts `FE_Grand_Prix*` own the cup ladders. Expansion cups fit the native-page approach too
+  2. **Script-level:** the bytecode is now decoded and editable (`smos.py`), so slot lists, the slot → registry
+     table (`SetupInGameData` k1) and button targets can be changed in the scripts. More slots still need new Siff
+     grid objects (`siff.py pack`) and script code for a page switch.
+- Grand Prix cups: `FE_Grand_Prix` reads the 4 courses per cup from SSRT `GPCups` (`FrontEnd/FrontEndParams.dat`). Expansion cups fit the native-page approach too
   (a cup = 4 registry names).
 
 ## Characters
@@ -203,9 +261,9 @@ Work needed: `stdl`/`STANIM2` format decoding, roster table extension, menu entr
    frames at 10300/11400/13000 (main RAM differs because it holds the file's bytes). Control: the same mesh raised 40 units
    diverges at frame 9900, so the game does load the mod file. Normals: recomputing them changes 492/2193 by up to 34/4096
    (Sumo computed them before the >>3 quantization) and the race diverges at 10680. **Take normals from the most precise
-   source (KCL face normals, M&M floats), not the quantized mesh.** Next writer test: an edited `en` (moved item box).
-3. **Registry override** of `F_02033E9C`: add names read from a pack manifest in `mods/`.
-   Test by launching an expansion name with a copied SASR track.
+   source (KCL face normals, M&M floats), not the quantized mesh.**
+3. ~~**Registry override** + edited `en` (item boxes)~~ **done 2026-12-19**: see "Expansion packs" (alias hash-identical,
+   moved item boxes collected in race).
 4. **Converter `scripts/trackpack/`**: M&M first (float meshes, waypoints → nav, control lines → widths), then MKDS
    (KCL → tc, EPOI/EPAT → nav + links, OBJI → Pickup/Trap, KTPC → JumpLauncher, NSBMD → tNd/tNm/tt).
    A per-pack world scale is needed (calibrate on kart size and jump arcs).

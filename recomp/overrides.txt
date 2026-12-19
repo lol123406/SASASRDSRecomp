@@ -23,3 +23,24 @@
 0x0200D004  hle_minimap_update   # minimap per-frame update (this)
 0x0200CEA4  hle_minimap_dtor     # minimap destructor (vtable [0])
 0x0200CF10  hle_minimap_dtor_delete   # minimap deleting destructor (vtable [1])
+# --- Racer drop shadow (runtime/src/hle/shadow.c): its polygons are tagged GXP_DROP_SHADOW for the
+#     renderer's projected decal; the game's code runs unchanged.
+0x0203C608  hle_drop_shadow      # draw one racer's drop shadow quad (shadow object)
+# --- High fidelity mode (runtime/src/hle/fidelity.c, sasr/fidelity.h): whole track, LOD 0, looser
+#     culling, longer draw distances. Level 0 (default) leaves the game's results unchanged.
+0x02039C84  hle_camera_update       # race camera update (calls STTrack::SetVisibleSection 0x02033168)
+0x01FFF010  hle_scene_render        # scene render loop (ITCM): bins, section/frustum/distance culling
+0x01FFEDD4  hle_inst_bounds         # scene instance vtable [5]: bounding sphere + draw-distance scale
+0x020395E0  hle_inst_draw           # scene instance vtable [2]: draw at a distance (LOD pick, anim)
+# --- Front-end script natives (runtime/src/hle/fe_natives.c): library 12 = port settings
+#     (sasr/portcfg.h) for the menu scripts; libraries 0..11 go to the original dispatcher.
+0x02054450  hle_fe_native           # FE VM native dispatcher (vm, call record)
+# --- Track expansion packs (runtime/src/hle/track_registry.c, sasr/track_registry.h): extra registry
+#     entries from /Expansions/<name>.trk; the game's own registration runs unchanged.
+0x02033E9C  hle_track_mgr_ctor          # STTrackManager ctor (registers the 24 tracks + 3 arenas)
+0x020341F8  hle_track_rec_array_init    # record array ctor (this, capacity 32)
+0x0203421C  hle_track_name_array_init   # name-hash array ctor (this, capacity 32)
+# --- Analog controls (runtime/src/hle/analog.c, sasr/analog.h): the human racer's steering and gas
+#     from the sticks/triggers, the right stick turns the race camera; every other call runs unchanged.
+0x02027294  hle_racer_set_controls      # racer controls setter (racer, &steer fx32, flag bytes..)
+0x020CD078  hle_mtx_lookat              # MTX_LookAt (pos, up, target, mtx): the scene view's eye orbits by the right stick

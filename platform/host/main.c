@@ -1,7 +1,9 @@
 /* Host (desktop) bring-up driver: boots the recompiled ARM9 code headless and reports progress.
  * Usage: sasr_host <rom.nds> [-v] [-regs] [-frames N] [-dump F1,F2,... | -dumpevery N] [-dumpdir DIR]
  *        [-input F:KEY[:DUR],...] [-window | -glhidden] [-scale N | -lines N] [-nothrottle] [-hide E:MASK] [-clearbd E]
- *        [-wav FILE] [-noaudio] [-nointerp] [-snddump N]
+ *        [-wav FILE] [-noaudio] [-nointerp] [-snddump N] [-apk PATH | -noapk] [-hq MASK]
+ * -apk: the official Android APK (file or folder; default: the ROM's folder) for its high quality
+ * assets (sasr/hq.h); -hq MASK overrides the asset switches (bit 0 tracks, 1 racers, 2 audio).
  * -wav writes the mixed sound to a 16-bit stereo WAV (48 kHz); -window plays it live (waveOut) unless -noaudio.
  * -window opens the GL preview (keys in win_gl.c); -glhidden renders GL offscreen so dumps also
  * write frame_N_gl.bmp (the GPU composite).
@@ -11,12 +13,16 @@
 #include <string.h>
 #include <time.h>
 #include <stdint.h>
+#include "sasr/portcfg.h"
 #include "sasr/runtime.h"
 #include "sasr/video.h"
 #include "sasr/gx.h"
+#include "sasr/fidelity.h"
 #include "sasr/inscript.h"
 #include "sasr/romfs.h"
 #include "sasr/save.h"
+#include "sasr/apk.h"
+#include "sasr/hq.h"
 #include "win_gl.h"
 #include "audio_win.h"
 #include "sasr/sound.h"
@@ -145,10 +151,17 @@ static volatile long s_wd_frames;     /* hang watchdog (Windows) */
 static long s_snd_dump_at = -1;       /* -snddump N: sound channel state at frame N */
 static long s_hash_every, s_state_dump_at = -1, s_oam_log_at = -1;
 
+static long s_hq_flip_at = -1;
+
 static void on_vblank(void *user)
 {
     (void)user;
     s_frames++;
+    if (s_frames == s_hq_flip_at) {       /* debug: flip the APK music switch mid-run */
+        int id = SASR_CFG_HQ + SASR_HQ_AUDIO;
+        sasr_portcfg_set(id, !sasr_portcfg_get(id));
+        SLOG_I("frame %ld: APK music switch -> %d", s_frames, sasr_portcfg_get(id));
+    }
 #ifdef _WIN32
     s_wd_frames = s_frames;
 #endif
@@ -171,7 +184,7 @@ static void on_vblank(void *user)
                (unsigned long long)sasr_gx_stat_commands(), (unsigned long long)sasr_gx_stat_swaps());
         sasr_prof_report(5, 1);
         extern u32 g_sasr_gx_stat[5];
-        SLOG_I("  3D: last list %u polys; since last report submitted %u, far-drop %u, clipped %u, culled %u, vtx-cap drops %u",
+        SLOG_I("  3D: last list %u polys; since last report submitted %u, far-drop %u, clipped %u, culled %u, RAM-full drops %u",
                sasr_gx_render_frame()->npoly, g_sasr_gx_stat[0], g_sasr_gx_stat[1], g_sasr_gx_stat[2], g_sasr_gx_stat[3], g_sasr_gx_stat[4]);
         memset(g_sasr_gx_stat, 0, sizeof g_sasr_gx_stat);
     }
@@ -285,8 +298,8 @@ int main(int argc, char **argv)
     signal(SIGSEGV, on_crash);
     signal(SIGILL, on_crash);
     signal(SIGFPE, on_crash);
-    const char *path = NULL, *wav = NULL, *mods = NULL, *save = NULL;
-    int audio = 1;
+    const char *path = NULL, *wav = NULL, *mods = NULL, *portdata = NULL, *save = NULL, *cfg = NULL, *apk = NULL;
+    int audio = 1, hq_mask = -1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-v")) g_sasr_log_level = SASR_LOG_DEBUG;
         else if (!strcmp(argv[i], "-regs")) s_dump_regs = 1;
@@ -298,6 +311,17 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-dump3d")) s_dump3d = 1;
         else if (!strcmp(argv[i], "-exp") && i + 1 < argc) g_sasr_glr_exp = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-nowidesrc")) g_sasr_wide_src = 0;
+        else if (!strcmp(argv[i], "-fidelity") && i + 1 < argc) sasr_fidelity_set(atoi(argv[++i]));   /* 1 = high fidelity scene */
+        else if (!strcmp(argv[i], "-fidlog") && i + 1 < argc) g_sasr_fidelity_log = atoi(argv[++i]);  /* scene culling stats every N frames */
+        else if (!strcmp(argv[i], "-fidparts") && i + 1 < argc) {   /* level 1 with only some parts: 1 sections 2 LOD 4 radius 8 distance 16 budget */
+            int m = atoi(argv[++i]);
+            sasr_fidelity_set(1);
+            if (!(m & 1)) g_sasr_fidelity.all_sections = 0;
+            if (!(m & 2)) g_sasr_fidelity.max_lod = 0;
+            if (!(m & 4)) g_sasr_fidelity.radius_grow = 4096;
+            if (!(m & 8)) g_sasr_fidelity.draw_dist = 4096;
+            if (!(m & 16)) g_sasr_fidelity.geom_budget = 1;
+        }
         else if (!strcmp(argv[i], "-mmlog") && i + 1 < argc) { extern int g_sasr_minimap_log; g_sasr_minimap_log = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "-cardlog")) { extern int g_sasr_card_log; g_sasr_card_log = 1; }
         else if (!strcmp(argv[i], "-dumppolys") && i + 1 < argc) { s_dump3d = 1; s_dump_polys = atoi(argv[++i]); }
@@ -325,8 +349,16 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-frames") && i + 1 < argc) s_max_frames = atol(argv[++i]);
         else if (!strcmp(argv[i], "-mods") && i + 1 < argc) mods = argv[++i];
         else if (!strcmp(argv[i], "-nomods")) mods = "";
+        else if (!strcmp(argv[i], "-portdata") && i + 1 < argc) portdata = argv[++i];
+        else if (!strcmp(argv[i], "-noportdata")) portdata = "";
         else if (!strcmp(argv[i], "-save") && i + 1 < argc) save = argv[++i];
         else if (!strcmp(argv[i], "-nosave")) save = "";
+        else if (!strcmp(argv[i], "-cfg") && i + 1 < argc) cfg = argv[++i];   /* port settings file */
+        else if (!strcmp(argv[i], "-nocfg")) cfg = "";
+        else if (!strcmp(argv[i], "-apk") && i + 1 < argc) apk = argv[++i];
+        else if (!strcmp(argv[i], "-noapk")) apk = "";
+        else if (!strcmp(argv[i], "-hq") && i + 1 < argc) hq_mask = (int)strtol(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "-hqflip") && i + 1 < argc) s_hq_flip_at = atol(argv[++i]);   /* flip APK music at frame F */
         else if (!strcmp(argv[i], "-ds2dref")) g_sasr_video_ref = 1;
         else if (!strcmp(argv[i], "-wav") && i + 1 < argc) wav = argv[++i];
         else if (!strcmp(argv[i], "-noaudio")) audio = 0;
@@ -354,8 +386,23 @@ int main(int argc, char **argv)
         snprintf(mods_default, sizeof mods_default, "%.*smods", slash ? (int)(slash - path + 1) : 0, path);
         mods = mods_default;
     }
+    /* Built-in port data (the port's menus, scripts/ui/build_fe.py --out build/portdata; the APK
+     * carries the same files): -portdata DIR, -noportdata; default <exe folder>/../portdata in a
+     * visible window only, so headless input scripts keep the original menus. Applied first, the
+     * mod folder goes on top. */
+    char portdata_default[1024];
+    if (!portdata) {
+        portdata = "";
+        if (s_gl && s_gl_visible) {
+            const char *slash = strrchr(argv[0], '/'), *bs = strrchr(argv[0], '\\');
+            if (bs > slash) slash = bs;
+            snprintf(portdata_default, sizeof portdata_default, "%.*s../portdata", slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
+            portdata = portdata_default;
+        }
+    }
     {
         size_t rsize = (size_t)size;
+        if (*portdata) sasr_romfs_apply_overrides(&rom, &rsize, portdata);
         sasr_romfs_apply_overrides(&rom, &rsize, mods);
         size = (long)rsize;
     }
@@ -375,6 +422,33 @@ int main(int argc, char **argv)
         }
     }
     if (sasr_save_open(save)) atexit(sasr_save_flush);
+    /* Port settings (video, controller map; sasr/portcfg.h): -cfg FILE, -nocfg; default <ROM name>.cfg
+     * next to the ROM in a visible window, defaults (not persisted) in headless runs. */
+    char cfg_default[1024];
+    if (!cfg) {
+        cfg = "";
+        if (s_gl && s_gl_visible) {
+            const char *dot = strrchr(path, '.'), *slash = strrchr(path, '/'), *bs = strrchr(path, '\\');
+            if (bs > slash) slash = bs;
+            int n = dot && dot > slash ? (int)(dot - path) : (int)strlen(path);
+            snprintf(cfg_default, sizeof cfg_default, "%.*s.cfg", n, path);
+            cfg = cfg_default;
+        }
+    }
+    g_sasr_video_apply = sasr_glr_apply_settings;
+    if (cfg[0]) sasr_portcfg_load(cfg);
+    /* Official Android APK (high quality assets): -apk PATH, -noapk; default the ROM's folder. */
+    char apk_default[1024];
+    if (!apk) {
+        const char *slash = strrchr(path, '/'), *bs = strrchr(path, '\\');
+        if (bs > slash) slash = bs;
+        snprintf(apk_default, sizeof apk_default, "%.*s", slash ? (int)(slash - path) : 1, slash ? path : ".");
+        apk = apk_default;
+    }
+    if (apk[0]) sasr_apk_open(apk);
+    if (hq_mask >= 0)
+        for (int k = 0; k < SASR_HQ_COUNT; k++) sasr_portcfg_set(SASR_CFG_HQ + k, (hq_mask >> k) & 1);
+    sasr_hq_report();
 
     if (s_gl) {
         if (!sasr_win_open(1280, 720, s_gl_visible, s_gl_scale, s_gl_lines)) { fprintf(stderr, "GL window failed\n"); return 1; }

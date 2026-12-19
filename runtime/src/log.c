@@ -8,9 +8,18 @@
 #endif
 
 int g_sasr_log_level = SASR_LOG_INFO;
+void (*g_sasr_log_sink)(int level, const char *line);
 
 static void vlog(int level, const char *fmt, va_list ap)
 {
+    if (g_sasr_log_sink) {
+        char line[1024];
+        va_list cp;
+        va_copy(cp, ap);
+        vsnprintf(line, sizeof line, fmt, cp);
+        va_end(cp);
+        g_sasr_log_sink(level, line);
+    }
 #ifdef __ANDROID__
     static const int prio[] = { ANDROID_LOG_ERROR, ANDROID_LOG_WARN, ANDROID_LOG_INFO, ANDROID_LOG_DEBUG };
     __android_log_vprint(prio[level & 3], "sasr", fmt, ap);
