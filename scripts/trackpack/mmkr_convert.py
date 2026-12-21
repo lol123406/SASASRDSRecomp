@@ -35,6 +35,23 @@ import xp_pack  # noqa: E402
 MM = os.path.join(ROOT, 'extract', 'donor', 'mmkr', 'data', 'tracks')
 FX = 4096
 
+# M&M has no sky models or images: each track's init (YMZE ARM9, decompressed; 0x02025C4C forest ..
+# 0x0202F164 collos, in the order of the name table at 0x020615F4) sets a clear colour and a fog of
+# the same colour over a linear table, G3X_SetFog(on, colour+alpha, shift 7, offset 0x12C), with
+# W-buffered depth (SwapBuffers 2), so the far scenery fades into the clear colour. collos instead
+# has sky textures in its mesh, and no fog. Values: (clear BGR555, fog BGR555, fog on).
+MM_SKY = {
+    'forest': (0x28A0, 0x28A0, 1), 'choco': (0x6739, 0x6739, 1), 'city': (0x1400, 0x1400, 1),
+    'arctic': (0x7D29, 0x7D29, 1), 'alien': (0x2842, 0x2842, 1), 'farm': (0x17FF, 0x17FF, 1),
+    'vulcanoes': (0x0D51, 0x0D51, 1), 'nascar': (0x7D6B, 0x7D6B, 1), 'alien_c': (0x7C21, 0x7C2A, 1),
+    'abstract': (0x635D, 0x635D, 1), 'collos': (0x12D9, 0x12D9, 0),
+}
+MM_FOG_SHIFT, MM_FOG_OFFSET = 7, 0x12C
+
+# Base track prefix -> its world's minimap folder (BG/<world>/MAP_BG*_<level>.pkg).
+BASE_WORLD = {'bh': 'BILLYH', 'cp': 'CP', 'ff': 'FINALF', 'hotd': 'HOTD', 'jsrf': 'JSRF', 'sda': 'SDA',
+              'smb': 'SMB', 'ssh': 'SSH'}
+
 # ----------------------------------------------------------------------------- M&M data
 
 
@@ -323,6 +340,160 @@ def write_tt(texs, pals, xtex=True):
 # ----------------------------------------------------------------------------- main
 
 
+SKY_DOME_SRC = 'BH_easy'           # dome mesh: t = 0 at the zenith, 64 at the horizon; white vertices, no fog
+
+
+def write_sky(out_dir, name, clear):
+    """Skydome files for Track.pkg: the base game's clear colour is set with alpha 1 (FUN_02038FF8),
+    so open sky shows the black backdrop unless a dome covers it. M&M's sky is its clear colour
+    (MM_SKY): a dome of that colour at the horizon, slightly deeper towards the zenith."""
+    from tc_build import lz11_compress
+    src = os.path.join(ROOT, 'extract', 'files', 'Tracks', SKY_DOME_SRC)
+    tex, pal = b'XPSKY', b'XPSKY_pl'
+    m = bytearray(open(os.path.join(src, 'skym'), 'rb').read())
+    m[0:16] = tex.ljust(16, b'\0')
+    m[0x18:0x28] = pal.ljust(16, b'\0')
+    rgb = [(clear >> k) & 31 for k in (0, 5, 10)]
+    cols = []
+    for r in range(64):
+        f = 1.0 - 0.22 * ((63 - r) / 63) ** 1.5
+        c = [max(0, min(31, round(v * f))) for v in rgb]
+        cols.append(c[0] | c[1] << 5 | c[2] << 10)
+    texels = bytes(r for r in range(64) for _ in range(64))            # row r -> colour r
+    param = 0x31B00000                                                   # 64x64, 8bpp (format 4), as BH's
+    tt = struct.pack('<5I', 0xE1000001, 1, 1, 0xFFFFFFFF, 0xFFFFFFFF)
+    tt += tex.ljust(16, b'\0') + struct.pack('<II', len(texels), param) + texels
+    pd = struct.pack('<64H', *cols)
+    tt += pal.ljust(16, b'\0') + struct.pack('<II', len(pd), 0) + pd
+    open(os.path.join(out_dir, 'skyd'), 'wb').write(open(os.path.join(src, 'skyd'), 'rb').read())
+    open(os.path.join(out_dir, 'skym'), 'wb').write(bytes(m))
+    open(os.path.join(out_dir, 'skyt'), 'wb').write(lz11_compress(tt))
+    return [f'skydome\tTracks/{name}/skyd', f'skydome_remap\tTracks/{name}/skym',
+            f'skydome_texture\tTracks/{name}/skyt']
+
+
+def set_props(e, H, values):
+    """Set (name, kind, value) properties on entity e, replacing same-named ones."""
+    for nm, kind, v in values:
+        k = H(nm)
+        for i, (key, _, _) in enumerate(e['props']):
+            if key == k:
+                e['props'][i] = (k, kind, v)
+                break
+        else:
+            e['props'].append((k, kind, v))
+
+
+# ----------------------------------------------------------------------------- minimap
+# SASR course maps (BG/<world>/MAP_BGMap_<level>.pkg): a 256x256 affine BG, 8bpp tiles in a
+# "Merged" NCGR that also holds the bottom-screen frame (chars 0-29; char 30 is blank) used by
+# MAP_BGFrame/MAP_BGTile, palette BG/Common_BG_Pal.NCLR. Style: white line (index 18), navy outline
+# and drop shadow (91), chequered start (1 = black). MAP_INFO_<level>.pkg -> 5 s32: scale x/y
+# (world units per map pixel, 20.12), offX, offY (pixels), angle (20.12 degrees); a world point maps
+# to u = x/scale - offX + 130, v = z/scale + offY + 96 (runtime/src/hle/minimap.c). M&M's own maps
+# (data/maps/map<i+1>, i = the track's index) are illustrated full-screen pictures, so the SASR map
+# is drawn from the track's route instead, in the same orientation (x right, z down).
+MAP_WHITE, MAP_NAVY, MAP_BLACK = 18, 91, 1
+MAP_BOX = (8, 28, 248, 164)               # where the course goes (inside the DS view, like the originals)
+MAP_FRAME_CHARS = 31
+
+
+def _nitro(magic, blocks):
+    body = b''.join(blocks)
+    return magic + struct.pack('<HHIHH', 0xFEFF, 0x0101 if magic == b'RGCN' else 0x0100, 16 + len(body), 16,
+                               len(blocks)) + body
+
+
+def _draw_map(pts, s, offx, offy):
+    from PIL import Image, ImageDraw
+    img = Image.new('P', (256, 256), 0)
+    d = ImageDraw.Draw(img)
+    uv = [(x / s - offx + 130, z / s + offy + 96) for x, z in pts]
+    loop = uv + uv[:1]
+
+    def stroke(dx, dy, w, col):
+        q = [(u + dx, v + dy) for u, v in loop]
+        d.line(q, fill=col, width=w, joint='curve')
+        for u, v in q:
+            d.ellipse((u - w / 2 + 0.5, v - w / 2 + 0.5, u + w / 2 - 0.5, v + w / 2 - 0.5), fill=col)
+    stroke(1, 2, 7, MAP_NAVY)
+    stroke(0, 0, 7, MAP_NAVY)
+    stroke(0, 0, 5, MAP_WHITE)
+    u0, v0 = uv[0]                          # start: 8x8 chequer (2 px squares) with a navy rim
+    x0, y0 = round(u0) - 4, round(v0) - 4
+    d.rectangle((x0 - 1, y0 - 1, x0 + 8, y0 + 8), fill=MAP_NAVY)
+    for j in range(4):
+        for i in range(4):
+            d.rectangle((x0 + 2 * i, y0 + 2 * j, x0 + 2 * i + 1, y0 + 2 * j + 1),
+                        fill=MAP_BLACK if (i + j) & 1 else MAP_WHITE)
+    return img
+
+
+def write_minimap(mods, name, base, pts_xyz):
+    """Write BG/<name>/ (map image, info, frame) for a course whose route is pts_xyz (world units)."""
+    world = BASE_WORLD.get(base.lower().split('_')[0])
+    if not world:
+        return 'no minimap (base world unknown)'
+    src = os.path.join(ROOT, 'extract', 'files', 'BG', world)
+    pkg0 = open(os.path.join(src, 'MAP_BGMap_0.pkg'), 'rb').read().decode('latin1')
+    paths = dict(ln.split(None, 1) for ln in pkg0.replace('\r', '').split('\n') if ln.strip())
+    base_ncgr = open(os.path.join(ROOT, 'extract', 'files', paths['CharInfo'].strip()), 'rb').read()
+    frame_tiles = base_ncgr[0x30:0x30 + 64 * MAP_FRAME_CHARS]
+    pts = [(p[0], p[2]) for p in pts_xyz]
+    for _ in range(3):                       # the route (control-line midpoints) wobbles: smooth the loop
+        m = len(pts)
+        pts = [tuple(sum(pts[(i + k) % m][j] for k in (-2, -1, 0, 1, 2)) / 5 for j in (0, 1)) for i in range(m)]
+    xs, zs = [p[0] for p in pts], [p[1] for p in pts]
+    cx, cz = (min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2
+    bw, bh = MAP_BOX[2] - MAP_BOX[0], MAP_BOX[3] - MAP_BOX[1]
+    s = max((max(xs) - min(xs)) / bw, (max(zs) - min(zs)) / bh)
+    while True:                              # shrink until the tiles fit the 256 chars an affine BG reaches
+        sfx = max(1, math.ceil(s * FX))
+        s = sfx / FX
+        offx = round(cx / s - (MAP_BOX[0] + MAP_BOX[2]) / 2 + 130)
+        offy = round((MAP_BOX[1] + MAP_BOX[3]) / 2 - 96 - cz / s)
+        img = _draw_map(pts, s, offx, offy).tobytes()
+        tiles, screen = {}, bytearray()
+        for ty in range(32):
+            for tx in range(32):
+                t = bytes(img[(ty * 8 + y) * 256 + tx * 8 + x] for y in range(8) for x in range(8))
+                if not any(t):
+                    screen.append(MAP_FRAME_CHARS - 1)
+                    continue
+                screen.append(tiles.setdefault(t, MAP_FRAME_CHARS + len(tiles)))
+        if MAP_FRAME_CHARS + len(tiles) <= 256:
+            break
+        s *= 1.08
+    chars = frame_tiles + b''.join(tiles)
+    n = len(chars) // 64
+    w = 16
+    h = -(-n // w)
+    chars += bytes(64 * (w * h - n))
+    rahc = b'RAHC' + struct.pack('<IHHIIIII', 0x20 + len(chars), h, w, 4, 0, 0, len(chars), 0x18) + chars
+    sopc = b'SOPC' + struct.pack('<IIHH', 0x10, 0, w, h)
+    nrcs = b'NRCS' + struct.pack('<IHHHHI', 0x14 + len(screen), 256, 256, 1, 1, len(screen)) + bytes(screen)
+    out = os.path.join(mods, 'BG', name)
+    os.makedirs(out, exist_ok=True)
+    open(os.path.join(out, 'Map.NSCR'), 'wb').write(_nitro(b'RCSN', [nrcs]))
+    open(os.path.join(out, 'Merged.NCGR'), 'wb').write(_nitro(b'RGCN', [rahc, sopc]))
+    open(os.path.join(out, 'Map.info'), 'wb').write(struct.pack('<5i', sfx, sfx, offx, offy, 0))
+    crlf = lambda lines: ('\r\n'.join(lines) + '\r\n').encode()
+    merged = f'BG/{name}/Merged.NCGR'
+    pal = paths['Palette'].strip()
+    for lv in range(3):                      # every level index: the record keeps the base track's
+        bp = {}
+        for kind in ('BGFrame', 'BGTile'):
+            t = open(os.path.join(src, f'MAP_{kind}_0.pkg'), 'rb').read().decode('latin1')
+            bp[kind] = dict(ln.split(None, 1) for ln in t.replace('\r', '').split('\n') if ln.strip())
+        open(os.path.join(out, f'MAP_BGMap_{lv}.pkg'), 'wb').write(
+            crlf([f'ScreenInfo\tBG/{name}/Map.NSCR', f'CharInfo\t{merged}', f'Palette\t\t{pal}']))
+        for kind in ('BGFrame', 'BGTile'):
+            open(os.path.join(out, f'MAP_{kind}_{lv}.pkg'), 'wb').write(
+                crlf([f'ScreenInfo\t{bp[kind]["ScreenInfo"].strip()}', f'CharInfo\t{merged}', f'Palette\t\t{pal}']))
+        open(os.path.join(out, f'MAP_INFO_{lv}.pkg'), 'wb').write(crlf([f'MAPItemTransforms\tBG/{name}/Map.info']))
+    return f'{len(tiles)} map tiles, {s:.1f} world units per pixel'
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('track')
@@ -468,6 +639,8 @@ def main():
         open(os.path.join(out_dir, f't{k + 1}d'), 'wb').write(tc_build.lz11_compress(tnd))
         open(os.path.join(out_dir, f't{k + 1}m'), 'wb').write(tnm)
         pkg += [f'Track{k + 1}\tTracks/{name}/t{k + 1}d', f'Track{k + 1}_remap\tTracks/{name}/t{k + 1}m']
+    if a.track in MM_SKY:
+        pkg += write_sky(out_dir, name, MM_SKY[a.track][0])
     tt = write_tt(bank_tex, bank_pal)
     open(os.path.join(out_dir, 'tt'), 'wb').write(tc_build.lz11_compress(tt))
 
@@ -502,7 +675,15 @@ def main():
         pos = (p[0] + side[0] * width * 0.9, p[1] + 180, p[2] + side[2] * width * 0.9)
         props = [intro_prop] if (intro_prop and i in (0, 4, 8)) else []
         ents.append(ent('ReplayCamera', f'{name}_cam{i}', pos, props))
+    sky = MM_SKY.get(a.track)
+    if sky and ents:                                         # the track's own sky (see MM_SKY)
+        clear, fog, fog_on = sky
+        set_props(ents[0], H, [('FogEnabled', 5, fog_on), ('FogColour', 3, fog), ('BackgroundColour', 3, clear),
+                               ('FogOffset', 0, round(MM_FOG_OFFSET * S)),
+                               ('FogSlope', 0, max(0, min(10, round(MM_FOG_SHIFT - math.log2(S)))))])
     open(os.path.join(out_dir, 'en'), 'wb').write(track_en.build(ents))
+    mpx = write_minimap(a.mods, name, a.base, [p for p, _, _ in navp])
+    print(f'minimap: BG/{name}, {mpx}')
 
     open(os.path.join(out_dir, 'Track.pkg'), 'wb').write(('\r\n'.join(pkg) + '\r\n').encode())
     xp_pack.register(a.mods, name, a.base)

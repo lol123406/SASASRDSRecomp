@@ -22,6 +22,7 @@
 #include <string.h>
 #include "sasr/runtime.h"
 #include "sasr/minimap.h"
+#include "sasr/romfs.h"
 
 #define MM_LIST_PTR   0x02113E40u
 #define TRACK_GLOBALS 0x027E0094u
@@ -50,7 +51,21 @@ void hle_minimap_ctor(Cpu *c)
     char folder[32];
     rd_str(c->r[1], folder, sizeof folder);
     u32 g = rd32(TRACK_GLOBALS);
-    u32 idx = rd32(rd32(g + 0xCu) + rd32(g) * 0x28u + 0x1Cu);
+    u32 rec = rd32(g + 0xCu) + rd32(g) * 0x28u;
+    u32 idx = rd32(rec + 0x1Cu);
+    /* A track expansion (record key level >= 0x100, track_registry.c) keeps its base track's world,
+     * so the game would show the base course's map. When the expansion ships its own
+     * "BG/<name>/MAP_BGMap_<level>.pkg" (scripts/trackpack), the folder argument becomes the
+     * record's own name (a guest string at record +4, live as long as the registry). */
+    if ((rd32(rec) & 0xFFFFu) >= 0x100u) {
+        char name[24], pkg[64];
+        rd_str(rec + 4u, name, sizeof name);
+        snprintf(pkg, sizeof pkg, "/BG/%s/MAP_BGMap_%u.pkg", name, idx);
+        if (name[0] && sasr_romfs_file(pkg, NULL)) {
+            c->r[1] = rec + 4u;
+            snprintf(folder, sizeof folder, "%s", name);
+        }
+    }
     snprintf(s_map_pkg, sizeof s_map_pkg, "/BG/%s/MAP_BGMap_%u.pkg", folder, idx);
     SLOG_I("minimap: %s", s_map_pkg);
     u32 self = c->r[0];

@@ -61,8 +61,18 @@ linked or recompiled from MKDS. ai-tdd-labs/mkds-decomp is EUR-only and ~7% done
 - Collision: `<t>_vertices.dat` (u32 count + float xyz) / `<t>_faces.dat` (u32 count + u16
   indices); separate `_boosts`, `_jumps`, `_slides`, `_slowdowns` vertex/face pairs; `_coll_data.dat`.
 - AI: `<t>_waypoints_1..4.dat` (float), checkpoints `<t>_control_lines.dat` (float segments).
-- Minimap `data/maps/mapN.*` (Nitro BG). Sound `data/sound/ingame.sdat`. Item placement not yet
-  found (not in the track files; possibly in ARM9 or derived from waypoints).
+- Minimap `data/maps/map<i+1>.*` (Nitro BG, 256x192 4bpp illustrated pictures, route drawn in), i = the track's
+  index in the ARM9 name table at 0x020615F4: forest, choco, city, arctic, alien, farm, vulcanoes, nascar, alien_c,
+  abstract, collos. Menu previews `data/menu/_ss_<t>` (8bpp, extended palette slot = NSCR bits 12-15, palette
+  `_ss_palette_upper`). Sound `data/sound/ingame.sdat`. Item placement not yet found (not in the track files;
+  possibly in ARM9 or derived from waypoints).
+- ARM9 is BLZ-compressed (module params at 0x02000BBC: compressed end 0x0203D5D4); decompress before searching.
+- **Sky: there are no sky models or images.** Each track's init (0x02025C4C forest .. 0x0202F164 collos, one per
+  track, same order) calls G3X_SetFog(on, mode 0, shift 7, offset 0x12C), sets FOG_COLOR = the clear colour
+  (alpha 31), loads a linear fog table (0..124) and G3X_SetClearColor(colour, 31, 0x7FFF, 63, 0). Depth is
+  W-buffered (SwapBuffers 2), so the far scenery fades into a flat sky colour. collos: no fog, sky textures in its
+  mesh. Colours (BGR555): forest 28A0, choco 6739, city 1400, arctic 7D29, alien 2842, farm 17FF, vulcanoes 0D51,
+  nascar 7D6B, alien_c 7C21 (fog 7C2A), abstract 635D, collos 12D9 (`MM_SKY` in the converter).
 
 ## SASR track format (what is known)
 
@@ -202,7 +212,30 @@ writes `<mods>/Tracks/xp_mm_<track>/` (Track.pkg, tt, t1..N d/m, tc, se, en) and
   - Lighting is baked into the vertex colours (M&M uses normals); texcoords are scaled by the material's texture scale.
   - 4x4 textures are re-encoded to palettes: 16 colours = 126 KB on nascar, 256 = 244 KB (too big).
 - **Entities:**
-  - LevelProperties come from the base track.
+  - LevelProperties: the base track's entity with M&M's sky. BackgroundColour = the clear colour,
+    FogColour/FogEnabled as M&M, FogOffset = 0x12C x scale, FogSlope = 7 - log2(scale) (both games W-buffer, so
+    fog depth is linear in world units, and ours are M&M's x scale). SASR applies them as G3X_SetFog(on, 0,
+    slope, offset) (wrapper 0x02039010, slope clamped 0-10). **Neither port renderer draws fog yet** (vanilla
+    tracks included), so only the colours show today.
+- **Sky (2026-12-21):** SASR sets its clear colour with **alpha 1** (FUN_02038FF8 -> G3X_SetClearColor(c, 1, ...)),
+  so open sky shows the black backdrop; SASR tracks cover it with a skydome. The converter writes one
+  (`write_sky`): BH_easy's dome mesh (`skyd`; t = 0 at the zenith, 64 at the horizon, white vertices, no fog bit),
+  its own `skym` naming `XPSKY`, and a `skyt` bank with a 64x64 8bpp gradient: M&M's clear colour at the horizon,
+  22% darker at the zenith. Host: nascar's blue sky in software and GL.
+- **Minimap (2026-12-21):** M&M's maps are pictures, so the converter draws a SASR-style map from the smoothed nav
+  route (`write_minimap`), in M&M's orientation (x right, z down: city and nascar fit their M&M maps that way).
+  - World map files: `MAP_BGMap_<lv>` (affine 256x256 BG: u8 screen, NSCR format 1), `MAP_BGFrame_<lv>` and
+    `MAP_BGTile_<lv>` (bottom-screen frame and chequer, text BGs with u8 entries) all share one "Merged" NCGR:
+    chars 0-29 frame, 30 blank, map chars from 31 (<= 256 in all). Palette `BG/Common_BG_Pal.NCLR`; map style:
+    white 18 (5 px), navy 91 (1 px outline + 2 px drop shadow), chequered start (1/18). `MAP_INFO_<lv>` ->
+    `.info` = 5 s32 {scale x, scale y (world units per pixel, 20.12), offX, offY, angle (20.12 deg)}.
+  - Output `BG/<name>/`: `Map.NSCR`, `Merged.NCGR` (the base world's chars 0-30 + the map's), `Map.info`, and
+    `MAP_*_{0,1,2}.pkg` (Frame/Tile reuse the base world's screens). The map fits x 8-248, y 28-164; the scale
+    grows until the tiles fit the 256 chars.
+  - Runtime: `hle_minimap_ctor` (minimap.c) uses the record's own name (+4, a live guest string) as the folder
+    when the record is an expansion (key level >= 0x100) and `BG/<name>/MAP_BGMap_<level>.pkg` exists; otherwise
+    the base world's map as before. The DS view and the native map both load it.
+  - Host (nascar): racer icons sit on the line in both the native map and the DS bottom screen.
   - Synthetic item rows at 15/45/75% of the lap, since M&M item positions are unknown.
   - BoostPads at `_boosts` clusters; 12 ReplayCameras (IntroCam on 0/4/8).
 - **Result (nascar, `--slot 6 --colours 16`, host):**
@@ -249,7 +282,9 @@ writes `<mods>/Tracks/xp_mm_<track>/` (Track.pkg, tt, t1..N d/m, tc, se, en) and
     That heap has only a few hundred bytes free, so about 70+ added files made the allocator spin forever at 0x0203809E.
     The override `hle_fs_load_table` (romfs.c) skips the cache once the mod folder added files. Unmodded = unchanged.
 - **Open:**
-  - Native minimap still shows the base track; one replay camera sits inside scenery.
+  - One replay camera sits inside scenery. Converted geometry has small holes (black wedge beside the nascar
+    track) and M&M's extra models (props in `<t>_track.bin`) are dropped.
+  - Fog is not drawn by the port renderers (any track).
   - Texture translation is ignored; jumps/slides/slowdowns are plain floor.
   - The start line is assumed at control line 0 (check per track).
   - Polygon count at fidelity 0 is not measured.
