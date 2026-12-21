@@ -8,6 +8,9 @@
  *
  * Material state follows SuRenderMaterial::Set (docs/APK_FOREST_FORMAT.md): opaque, alpha test
  * >= 0.5, blend, multiply, additive; blended modes do not write depth; two-sided = no culling.
+ * Animated branches (SasrFoPrim.node): the static buffer keeps the default pose; their primitives
+ * get u_mvp = delta(node) x the scene matrix, delta posed once per animation tick
+ * (sasr_forest_pose), and are culled/sorted at their moved centre.
  * Lighting is not applied yet (colour = vertex colour x material colour x texture). Opaque pixels
  * write alpha 1 (the 3D target's alpha is the layer's coverage for the 2D compositing); blended
  * ones leave the target's alpha alone. */
@@ -48,6 +51,10 @@ static int s_ntex;
 static int s_abs;            /* indices rebased to the whole buffer (model < 65536 vertices) */
 static u16 *s_order;         /* primitive draw list */
 static float *s_key;
+static float *s_delta;       /* 12 per node: pose of s_pose_ticks */
+static float *s_node_mvp;    /* 16 per node, valid where s_node_stamp == s_stamp */
+static u32 *s_node_stamp, s_stamp, s_pose_ticks;
+static int s_posed;
 
 int hqd_init(HqdLinkFn link)
 {
@@ -81,7 +88,9 @@ static void drop_gl(void)
     if (s_ntex) p_glDeleteTextures(s_ntex, s_tex);
     s_vbo = s_ibo = 0;
     free(s_tex); free(s_tex_wrap); free(s_order); free(s_key);
+    free(s_delta); free(s_node_mvp); free(s_node_stamp);
     s_tex = NULL; s_tex_wrap = NULL; s_order = NULL; s_key = NULL;
+    s_delta = NULL; s_node_mvp = NULL; s_node_stamp = NULL; s_posed = 0;
     s_ntex = 0;
 }
 
@@ -120,6 +129,15 @@ static void upload(SasrForestModel *m)
     s_tex_wrap = calloc((size_t)(s_ntex ? s_ntex : 1), 1);
     s_order = malloc(sizeof(u16) * (size_t)m->nprim);
     s_key = malloc(sizeof(float) * (size_t)m->nprim);
+    if (m->nnode) {
+        s_delta = calloc((size_t)m->nnode * 12u, sizeof(float));
+        s_node_mvp = malloc(sizeof(float) * 16u * (size_t)m->nnode);
+        s_node_stamp = calloc((size_t)m->nnode, sizeof(u32));
+        if (!s_delta || !s_node_mvp || !s_node_stamp) {
+            free(s_delta); free(s_node_mvp); free(s_node_stamp);
+            s_delta = NULL; s_node_mvp = NULL; s_node_stamp = NULL;
+        }
+    }
     if (s_ntex) p_glGenTextures(s_ntex, s_tex);
     p_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     u32 texels = 0;
@@ -168,6 +186,18 @@ static void mat_mul(const float *a, const float *b, float *o)     /* row-major o
             o[i * 4 + j] = a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + a[i * 4 + 3] * b[12 + j];
 }
 
+/* Scene matrix of a moved node: rows of delta^T (row vectors) times mvp. */
+static const float *node_mvp(int node, const float *mvp)
+{
+    float *o = s_node_mvp + 16 * node;
+    if (s_node_stamp[node] == s_stamp) return o;
+    const float *d = s_delta + 12 * node;
+    float dt[16] = { d[0], d[4], d[8], 0.0f, d[1], d[5], d[9], 0.0f, d[2], d[6], d[10], 0.0f, d[3], d[7], d[11], 1.0f };
+    mat_mul(dt, mvp, o);
+    s_node_stamp[node] = s_stamp;
+    return o;
+}
+
 /* Camera position in world: view = p * W (rows 0-2 = linear part, row 3 = translation). */
 static void camera_pos(const float *W, float out[3])
 {
@@ -206,6 +236,12 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin)
     }
     float cam[3];
     camera_pos(n->world_to_view, cam);
+    int anim = m->nnode && s_delta;
+    if (anim && (!s_posed || n->anim_ticks != s_pose_ticks)) {
+        sasr_forest_pose(m, n->anim_ticks, 0.0f, s_delta);
+        s_pose_ticks = n->anim_ticks; s_posed = 1;
+    }
+    if (anim && !++s_stamp) { memset(s_node_stamp, 0, sizeof(u32) * (size_t)m->nnode); s_stamp = 1; }
     /* LOD picks: entry i while the camera is closer than dist[i]. */
     u8 pick[256];
     for (int l = 0; l < m->nlod && l < 256; l++) {
@@ -224,16 +260,27 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin)
         if ((g_sasr_glr_exp & 0x100000) && blended) continue;           /* debug: no blended parts */
         if ((g_sasr_glr_exp & 0x200000) && P->radius > 8000.0f) continue; /* debug: no sky / sea */
         if (P->lod >= 0 && (P->lod >= 256 || pick[P->lod] != P->lod_entry)) continue;
+        float c[3] = { P->centre[0], P->centre[1], P->centre[2] }, rad = P->radius;
+        if (P->node >= 0 && anim) {             /* moved: centre through delta, radius by its largest scale */
+            const float *d = s_delta + 12 * P->node;
+            float sc = 0.0f;
+            for (int r = 0; r < 3; r++) {
+                c[r] = d[4 * r] * P->centre[0] + d[4 * r + 1] * P->centre[1] + d[4 * r + 2] * P->centre[2] + d[4 * r + 3];
+                float l = d[r] * d[r] + d[4 + r] * d[4 + r] + d[8 + r] * d[8 + r];
+                if (l > sc) sc = l;
+            }
+            rad *= sqrtf(sc);
+        }
         int out = 0;
         for (int k = 0; k < 6 && !out; k++)
-            out = pl[k][0] * P->centre[0] + pl[k][1] * P->centre[1] + pl[k][2] * P->centre[2] + pl[k][3] < -P->radius;
+            out = pl[k][0] * c[0] + pl[k][1] * c[1] + pl[k][2] * c[2] + pl[k][3] < -rad;
         if (out) continue;
         {
             /* Blended: back to front by centre. Opaque: front to back by the far side of the
              * bounding sphere, so early depth rejects hidden pixels and the sky dome comes last. */
-            float dx = P->centre[0] - cam[0], dy = P->centre[1] - cam[1], dz = P->centre[2] - cam[2];
+            float dx = c[0] - cam[0], dy = c[1] - cam[1], dz = c[2] - cam[2];
             float d2 = dx * dx + dy * dy + dz * dz;
-            s_key[i] = translucent ? d2 : sqrtf(d2) + P->radius;
+            s_key[i] = translucent ? d2 : sqrtf(d2) + rad;
         }
         s_order[cnt++] = (u16)i;
     }
@@ -253,7 +300,7 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin)
     p_glFrontFace(GL_CCW);
     p_glCullFace(GL_BACK);
     p_glDepthFunc(GL_LESS);
-    int cull = -1, mode = -1;
+    int cull = -1, mode = -1, cur_node = -1;
     float cfg_x = -2.0f, cfg_y = -2.0f;
     u32 rgba = 0;
     int have_rgba = 0;
@@ -304,6 +351,11 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin)
             p_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(SasrFoVtx), base);
             p_glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(SasrFoVtx), base + 12);
             p_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(SasrFoVtx), base + 16);
+        }
+        int want_node = anim ? P->node : -1;
+        if (want_node != cur_node) {
+            p_glUniformMatrix4fv(u_mvp, 1, GL_FALSE, want_node >= 0 ? node_mvp(want_node, mvp) : mvp);
+            cur_node = want_node;
         }
         p_glDrawElements(GL_TRIANGLES, (GLsizei)P->nidx, GL_UNSIGNED_SHORT, (const void *)(size_t)(P->ifirst * 2u));
     }

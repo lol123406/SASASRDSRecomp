@@ -24,6 +24,9 @@
 #define TRK_CHUNK   0x054u
 #define TRK_LOW     0x0D4u
 #define TRK_NSEC    0x154u
+#define STEP_COUNT  0x021141E8u      /* logic steps run (frame tick 0x02016788: [0x021141D4 + 0x14]++) */
+#define RACE_PTR    0x027E006Cu      /* race object: +0x78C != 0 = paused (or a hint box up) */
+#define RACE_PAUSED 0x78Cu
 #define NNS_GLB_CAM 0x027E00F0u      /* NNS_G3dGlb camera matrix (MtxFx43, glb + 0x54; checked: unit rows,
                                        camera ~300 units behind the start line in BH_easy) */
 
@@ -48,6 +51,7 @@ static volatile u32 s_model_gen;
 static int s_marker_done;
 static u32 s_scene;                     /* scenes drawn (prop retry spacing) */
 static u32 s_apk_gen;
+static u32 s_anim_ticks, s_last_step;   /* APK tree animation clock */
 
 static int ieq(const char *a, const char *b)
 {
@@ -72,6 +76,8 @@ static void set_model(SasrForestModel *m)
     __atomic_store_n(&s_model, m, __ATOMIC_RELEASE);
     __atomic_store_n(&s_model_gen, m ? m->gen : 0, __ATOMIC_RELEASE);
     sasr_forest_release(old);
+    s_anim_ticks = 0;                   /* the APK starts the track animators at load (VisManager::CreateInstances) */
+    s_last_step = rd32(STEP_COUNT);
 }
 
 /* Loads (or drops) the model for the folder last read, when the class is in use. */
@@ -116,6 +122,11 @@ void sasr_hqtrack_scene_begin(void)
 {
     s_marker_done = 0;
     s_scene++;
+    /* Tree animations advance one frame per logic step run while the race is not paused, as the
+     * APK passes the unpaused update count to STTrack::PreRenderTrack -> VisManager::UpdateInstances. */
+    u32 step = rd32(STEP_COUNT), d = step - s_last_step, race = rd32(RACE_PTR);
+    s_last_step = step;
+    if (d <= 8 && !(race && rd8(race + RACE_PAUSED))) s_anim_ticks += d;
 }
 
 /* ------------------------------------------------------------------ instance classes */
@@ -157,6 +168,9 @@ static int inst_kind(u32 inst, u32 *owner)
  *    within a quarter of the prop's size;
  *  - DS props named like an APK branch (the DS hashes its model node names with STHash; the APK
  *    kept many props under the same name: SNOWY1-4, DS_BALL1-10, ring1-20, chand1-6, ...);
+ *  - animated props the remake modelled anew (Turbine Loop's robot arms and Eggman hologram, Lava
+ *    Lair's jaw): on the APK's static surfaces or inside the boxes its animated objects sweep
+ *    (SasrFoObject.slo/shi, from the tree animations);
  *  - the track's distant scenery, and props bigger than a course (sky): replaced when the APK
  *    model has a backdrop of its own (a primitive at least a quarter of their size: sky dome,
  *    mountain ring).
@@ -169,6 +183,9 @@ static int inst_kind(u32 inst, u32 *owner)
 #define COVER_REL    0.25f      /* cutout props: tolerance, fraction of the prop's size, */
 #define COVER_REL_MAX 96.0f     /* at most this (world units) */
 #define COVER_NEED   0.45f      /* fraction of vertices matched (wrong-model tests: at most 8%) */
+#define MOVING_PAD   16.0f      /* world units around an animated APK object's swept box */
+#define MOVING_NEED  0.60f      /* points on the APK surface or in such a box (true duplicates 0.62-0.99, wrong-model tests at most 0.20) */
+#define MOVING_MIN   0.25f      /* of which at least this many in the boxes */
 #define OBJECT_NEED  0.35f      /* animated props: box overlap with the APK objects there (wrong-model tests: at most 0.30) */
 #define BACKDROP_SIZE 20000.0f  /* world units: DS courses span 9000-15000 */
 
@@ -182,6 +199,7 @@ static int s_nprops;
 static u32 s_props_gen;
 static float s_cap[CAP_VERTS * 3];
 static float s_pts[COVER_PTS][3];
+static u8 s_hit[COVER_PTS];             /* cover_surface: points on the APK surface */
 static int s_cur_kind;
 static PropState s_cur;
 static u32 s_cur_poly;
@@ -281,8 +299,8 @@ static int prim_skip(const SasrFoPrim *P, const float lo[3], const float hi[3], 
 static float cover_surface(const SasrForestModel *m, const PtSet *S)
 {
     const float tol = COVER_TOL, tol2 = tol * tol;
-    u8 hit[COVER_PTS];
-    memset(hit, 0, sizeof hit);
+    u8 *hit = s_hit;
+    memset(hit, 0, sizeof s_hit);
     int nhit = 0;
     for (int pi = 0; pi < m->nprim && nhit < S->n; pi++) {
         const SasrFoPrim *P = &m->prim[pi];
@@ -376,6 +394,29 @@ static int named_in_model(const SasrForestModel *m, u32 dsmodel)
     return 0;
 }
 
+/* Animated props whose DS model differs from the remake's (Turbine Loop's robot arms, Eggman
+ * hologram): the APK draws them as animated objects, so the DS points either lie on its static
+ * surfaces (cover_surface's hits) or inside the boxes its animated objects sweep. Returns the
+ * fraction explained either way; *in_moving = the fraction inside the boxes. */
+static float cover_moving(const SasrForestModel *m, const PtSet *S, float *in_moving)
+{
+    int n_in = 0, n_any = 0;
+    for (int k = 0; k < S->n; k++) {
+        const float *p = s_pts[k];
+        int in = 0;
+        for (int i = 0; i < m->nobj && !in; i++) {
+            const SasrFoObject *O = &m->obj[i];
+            if (!O->moving) continue;
+            in = 1;
+            for (int c = 0; c < 3 && in; c++) in = p[c] >= O->slo[c] - MOVING_PAD && p[c] <= O->shi[c] + MOVING_PAD;
+        }
+        n_in += in;
+        n_any += in || s_hit[k];
+    }
+    *in_moving = S->n ? (float)n_in / (float)S->n : 0.0f;
+    return S->n ? (float)n_any / (float)S->n : 0.0f;
+}
+
 /* Animated props (turrets, wheels, chandeliers: the DS pose is not the APK's default pose): the
  * APK's named objects centred inside the prop's box, together, fill about the same box. Returns
  * the overlap (intersection / union of the two boxes, each at least a tenth of the prop's size
@@ -467,6 +508,7 @@ static void add_marker(void)
     memset(&n, 0, sizeof n);
     n.kind = SASR_GXN_TRACK;
     n.arg = s_model->gen;
+    n.anim_ticks = s_anim_ticks;
     /* view = (world / 8) * camera matrix: rows 0-2 rotation (20.12), row 3 translation. */
     for (int r = 0; r < 4; r++) {
         for (int c = 0; c < 3; c++) {
@@ -499,7 +541,13 @@ void sasr_hqtrack_inst_end(void)
         float ob = cover_object(s_model, &S);
         if (ob >= OBJECT_NEED) { cov = ob; object = 1; }
     }
-    s_cur.state = cov >= COVER_NEED || object ? 2 : 1;
+    int moving = 0;
+    float mv = 0.0f, mv_in = 0.0f;
+    if (!named && !scenery && !object && cov < COVER_NEED && s_model->nnode) {
+        mv = cover_moving(s_model, &S, &mv_in);
+        if (mv >= MOVING_NEED && mv_in >= MOVING_MIN) { cov = mv; moving = 1; }
+    }
+    s_cur.state = cov >= COVER_NEED || object || moving ? 2 : 1;
     s_cur.tries++;
     s_cur.next = s_scene + PROP_RETRY;
     if (s_cur.state == 2) sasr_gx_retag(s_cur_poly, GXP_REPLACED_PROP);
@@ -507,7 +555,7 @@ void sasr_hqtrack_inst_end(void)
     else if (s_nprops < PROP_MAX) s_props[s_nprops++] = s_cur;
     if (s_cur_idx >= 0 && s_cur.state != 2) return;     /* log a retry only when it changes the decision */
     SLOG_I("hq tracks: %s at (%.0f %.0f %.0f), %d vertices, %.0f units: %.0f%% in the APK model -> %s (%.2f ms)",
-           scenery ? "distant scenery" : named ? "prop (named)" : object ? "prop (APK object)" : cutout ? "cutout prop" : "prop", S.c[0], S.c[1], S.c[2], total, S.extent,
+           scenery ? "distant scenery" : named ? "prop (named)" : object ? "prop (APK object)" : moving ? "prop (animated APK object)" : cutout ? "cutout prop" : "prop", S.c[0], S.c[1], S.c[2], total, S.extent,
            cov * 100.0f, s_cur.state == 2 ? "hidden" : "kept", now_ms() - t0);
 }
 

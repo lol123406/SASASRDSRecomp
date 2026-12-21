@@ -102,12 +102,34 @@ static Aff aff_mul(const Aff *a, const Aff *b)
     return o;
 }
 
+static Aff aff_inv(const Aff *a)
+{
+    const float (*m)[4] = a->m;
+    double c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1], c01 = m[1][2] * m[2][0] - m[1][0] * m[2][2], c02 = m[1][0] * m[2][1] - m[1][1] * m[2][0];
+    double det = m[0][0] * c00 + m[0][1] * c01 + m[0][2] * c02;
+    Aff o;
+    memset(&o, 0, sizeof o);
+    if (fabs(det) < 1e-20) { o.m[0][0] = o.m[1][1] = o.m[2][2] = 1.0f; return o; }
+    double id = 1.0 / det;
+    double r[3][3] = {
+        { c00 * id, (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * id, (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * id },
+        { c01 * id, (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * id, (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * id },
+        { c02 * id, (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * id, (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * id },
+    };
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) o.m[i][j] = (float)r[i][j];
+        o.m[i][3] = (float)-(r[i][0] * m[0][3] + r[i][1] * m[1][3] + r[i][2] * m[2][3]);
+    }
+    return o;
+}
+
 /* ------------------------------------------------------------------ parse */
 typedef struct {
     Rd r;
     SasrForestModel *M;
-    Arr tex, vtx, idx, prim, lod, names, obj;
+    Arr tex, vtx, idx, prim, lod, names, obj, node, anim;
     s16 cur_obj;             /* object of the branch being flattened */
+    s16 cur_node;            /* moving node of the branch being flattened, -1 = static */
     u32 *tex_off;            /* resource offset of each texture (forest-relative, this forest only) */
     int tex_base;            /* first texture of this forest */
     int tree;
@@ -209,6 +231,7 @@ static void add_prim(Ctx *c, u32 po, const Aff *W, s16 lod, u8 entry, const char
     P->tree = (u8)c->tree;
     P->branch = branch;
     P->object = c->cur_obj;
+    P->node = c->cur_node;
 }
 
 static void add_mesh(Ctx *c, u32 mo, const Aff *W, s16 lod, u8 entry, const char *branch)
@@ -228,6 +251,88 @@ static int container_name(const char *n)
     if (!d || !*d) return d != NULL;
     for (; *d; d++) if (*d < '0' || *d > '9') return 0;
     return 1;
+}
+
+/* ------------------------------------------------------------------ animation
+ * SuCubicAnimation16 (type 1) and SuCubicAnimation16Reduced2 (type 4), the only two the tracks use
+ * (reference decoder scripts/apkgfx/anim.py, format docs/APK_FOREST_FORMAT.md "Animation"). */
+#define ANIM_DEFAULT 0xF7050A5Bu
+
+/* Checks one channel stream (u16 loop, u16 n, u16 keys[n]) and its coefficients; returns the
+ * stream size in bytes (0 = bad) and the coefficient size in *csz. */
+static u32 chan_check(Rd *r, u32 so, u32 co, u8 type, int comp, u32 *csz)
+{
+    u32 n = r16(r, so + 2);
+    if (r->bad || !n || n > 4096) return 0;
+    u32 prev = 0;
+    for (u32 k = 0; k < n; k++) {               /* keys ascend (the segment search relies on it) */
+        u32 kf = r16(r, so + 4 + 2 * k);
+        if (kf < prev) return 0;
+        prev = kf;
+    }
+    *csz = comp ? (type == 1 ? n * (u32)comp * 16u : (3u * n + 1u) * (u32)comp * 4u) : 0;
+    if (*csz) r32(r, co + *csz - 4);            /* last coefficient readable */
+    return r->bad ? 0 : 4 + 2 * n;
+}
+
+/* The tree's default animation, if it moves any branch: one node per branch, channel offsets
+ * resolved and bounds-checked. Returns the first node index, -1 = static tree. */
+static int parse_anim(Ctx *c, u32 to, u32 nb, const Aff *W, u32 T, u32 R, u32 S)
+{
+    Rd *r = &c->r;
+    u32 na = r32(r, to + 0x4C), al = r32(r, to + 0x50), tp = r32(r, to + 0x54);
+    u32 ao = 0;
+    for (u32 k = 0; k < na && k < 64 && !r->bad; k++)
+        if (r32(r, al + 12 * k + 8) == ANIM_DEFAULT) { ao = r32(r, al + 12 * k); break; }
+    if (r->bad || !ao) { r->bad = 0; return -1; }
+    Rd a = *r;                                  /* errors in the animation only drop the animation */
+    u32 type = r32(&a, ao), nframes = r32(&a, ao + 4), anb = r32(&a, ao + 8), ntex = r32(&a, ao + 0xC), coef = r32(&a, ao + 0x14);
+    if (a.bad || (type != 1 && type != 4) || anb != nb || !nframes || ntex > 1024 || tp > 65536) return -1;
+    u32 flag0 = ao + 0x18 + (type == 1 ? nb * 8 : 0);
+    u32 stream0 = flag0 + ((tp + (ntex + nb) * 4 + 31) / 32) * 4;
+    int moving = 0;
+    for (u32 b = 0; b < nb; b++) if ((r32(&a, flag0 + (b >> 3) * 4) >> ((b & 7) * 4)) & 7) moving = 1;
+    if (a.bad || !moving) return -1;
+    int first = (int)c->node.n;
+    SasrFoNode *N = arr_add(&c->node, nb);
+    SasrFoAnim *A = arr_add(&c->anim, 1);
+    if (!N || !A || c->node.n > 0x7FFF) { r->bad = 1; return -1; }
+    N = (SasrFoNode *)c->node.p + first;
+    A->type = (u8)type; A->nframes = nframes; A->node0 = first; A->nnode = (int)nb;
+    u32 bl = r32(&a, to + 0xC), s = stream0, co = coef;
+    for (u32 b = 0; b < nb && !a.bad; b++) {
+        SasrFoNode *n = &N[b];
+        memset(n, 0, sizeof *n);
+        u32 bo = r32(&a, bl + 4 * b);
+        u16 parent = r16(&a, bo);
+        n->parent = parent != 0xFFFF && parent < b ? (s16)(first + parent) : -1;
+        n->anim = (u16)(c->anim.n - 1);
+        for (int k = 0; k < 3; k++) { n->t[k] = rf(&a, T + 16 * b + 4 * k); n->s[k] = rf(&a, S + 16 * b + 4 * k); }
+        for (int k = 0; k < 4; k++) n->q[k] = rf(&a, R + 16 * b + 4 * k);
+        memcpy(n->w, W[b].m, sizeof n->w);
+        Aff inv = aff_inv(&W[b]);
+        memcpy(n->inv, inv.m, sizeof n->inv);
+        u32 fl = (r32(&a, flag0 + (b >> 3) * 4) >> ((b & 7) * 4)) & 15;
+        n->chan = (u8)(fl & 7);
+        n->dyn = n->chan || (n->parent >= 0 && N[n->parent - first].dyn);
+        if (type == 1) {                        /* per-bone table: stream offset, coefficient index */
+            s = stream0 + r32(&a, ao + 0x18 + 8 * b);
+            co = coef + 16 * r32(&a, ao + 0x18 + 8 * b + 4);
+        }
+        for (int k = 0; k < 4 && !a.bad; k++) {
+            if (!(fl & (1u << k))) continue;
+            u32 csz, ssz = chan_check(&a, s, co, (u8)type, k == 3 ? 0 : k == 1 ? 4 : 3, &csz);
+            if (!ssz) { a.bad = 1; break; }
+            if (k < 3) { n->str[k] = a.b + s; n->coef[k] = a.b + co; }
+            s += ssz; co += csz;
+        }
+    }
+    if (a.bad) {                                /* drop the animation, keep the model */
+        c->node.n = (u32)first; c->anim.n--;
+        SLOG_W("forest %s: tree animation unreadable, drawn static", c->M->name);
+        return -1;
+    }
+    return first;
 }
 
 static void parse_tree(Ctx *c, u32 to)
@@ -261,6 +366,17 @@ static void parse_tree(Ctx *c, u32 to)
             if (child < nb) { pick[2 * child] = lod_of[i]; pick[2 * child + 1] = (s16)k; }
         }
     }
+    /* Default world transforms first: the animation needs them before the primitives are added. */
+    for (u32 i = 0; i < nb && !r->bad; i++) {
+        u32 bo = r32(r, bl + 4 * i);
+        u16 parent = r16(r, bo);
+        float t[3] = { rf(r, T + 16 * i), rf(r, T + 16 * i + 4), rf(r, T + 16 * i + 8) };
+        float q[4] = { rf(r, R + 16 * i), rf(r, R + 16 * i + 4), rf(r, R + 16 * i + 8), rf(r, R + 16 * i + 12) };
+        float s[3] = { rf(r, S + 16 * i), rf(r, S + 16 * i + 4), rf(r, S + 16 * i + 8) };
+        Aff L = trs(t, q, s);
+        W[i] = parent != 0xFFFF && parent < i ? aff_mul(&W[parent], &L) : L;
+    }
+    int node0 = r->bad ? -1 : parse_anim(c, to, nb, W, T, R, S);
     u32 *nprim = calloc(nb ? nb : 1, sizeof(u32));     /* primitives flattened per branch subtree */
     s16 *obj = malloc(sizeof(s16) * (nb ? nb : 1));    /* object per branch */
     if (!nprim || !obj) { free(nprim); free(obj); free(W); free(cl); free(pick); free(lod_of); r->bad = 1; return; }
@@ -268,15 +384,8 @@ static void parse_tree(Ctx *c, u32 to)
         u32 bo = r32(r, bl + 4 * i);
         u16 parent = r16(r, bo), flags = r16(r, bo + 6);
         u32 before = c->prim.n;
-        float t[3] = { rf(r, T + 16 * i), rf(r, T + 16 * i + 4), rf(r, T + 16 * i + 8) };
-        float q[4] = { rf(r, R + 16 * i), rf(r, R + 16 * i + 4), rf(r, R + 16 * i + 8), rf(r, R + 16 * i + 12) };
-        float s[3] = { rf(r, S + 16 * i), rf(r, S + 16 * i + 4), rf(r, S + 16 * i + 8) };
-        Aff L = trs(t, q, s);
         s16 lod = -1, entry = 0, hidden = 0;
-        if (parent != 0xFFFF && parent < i) {
-            W[i] = aff_mul(&W[parent], &L);
-            lod = cl[3 * parent]; entry = cl[3 * parent + 1]; hidden = cl[3 * parent + 2];
-        } else W[i] = L;
+        if (parent != 0xFFFF && parent < i) { lod = cl[3 * parent]; entry = cl[3 * parent + 1]; hidden = cl[3 * parent + 2]; }
         if (flags & 0x20) {                   /* LOD subtree root: only where a switch picks it */
             if (pick[2 * i] >= 0) { lod = pick[2 * i]; entry = pick[2 * i + 1]; }
             else hidden = 1;
@@ -287,11 +396,13 @@ static void parse_tree(Ctx *c, u32 to)
         if (!container_name(name) && c->obj.n < 0x7FFF) {
             SasrFoObject *O = arr_add(&c->obj, 1);
             if (O) {
+                memset(O, 0, sizeof *O);
                 for (int k = 0; k < 3; k++) { O->lo[k] = 1e30f; O->hi[k] = -1e30f; }
                 obj[i] = (s16)(c->obj.n - 1);
             }
         }
         c->cur_obj = obj[i];
+        c->cur_node = node0 >= 0 && ((SasrFoNode *)c->node.p)[node0 + (int)i].dyn ? (s16)(node0 + (int)i) : -1;
         if (hidden) continue;
         if (flags & 8) add_mesh(c, r32(r, bo + 0x14), &W[i], lod, (u8)entry, name);
         else if ((flags & 0x10) && lod_of[i] >= 0) {
@@ -351,6 +462,7 @@ static void parse_forest(Ctx *c)
     for (u32 i = 0; i < ntr && !r->bad; i++) { c->tree = (int)i; parse_tree(c, r32(r, trl + 4 * i)); }
 }
 
+static void sweep_objects(SasrForestModel *M);
 static u32 le32(const u8 *p) { return p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24; }
 
 SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size, const char *name)
@@ -368,6 +480,7 @@ SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size,
     memset(&c, 0, sizeof c);
     c.M = M;
     c.tex.esz = sizeof(SasrFoTex); c.vtx.esz = sizeof(SasrFoVtx); c.idx.esz = 2; c.prim.esz = sizeof(SasrFoPrim); c.lod.esz = sizeof(SasrFoLod); c.names.esz = 4; c.obj.esz = sizeof(SasrFoObject);
+    c.node.esz = sizeof(SasrFoNode); c.anim.esz = sizeof(SasrFoAnim);
     /* Siff chunks: FORE payload = {count; {hash, names*, forest*, sig_off}[count]} (payload-relative). */
     int ok = 0;
     for (u32 o = 0; o + 16 <= sif_size;) {
@@ -395,6 +508,8 @@ SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size,
     M->lod = c.lod.p; M->nlod = (int)c.lod.n;
     M->names = c.names.p; M->nnames = (int)c.names.n;
     M->obj = c.obj.p; M->nobj = (int)c.obj.n;
+    M->node = c.node.p; M->nnode = (int)c.node.n;
+    M->anim = c.anim.p; M->nanim = (int)c.anim.n;
     if (!ok || !M->nprim) {
         SLOG_W("forest %s: not a usable Forest file", name);
         M->refs = 1;
@@ -411,6 +526,7 @@ SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size,
             for (int k = 0; k < 3; k++) { if (p[k] < O->lo[k]) O->lo[k] = p[k]; if (p[k] > O->hi[k]) O->hi[k] = p[k]; }
         }
     }
+    sweep_objects(M);
     /* LOD switch centres: the middle of everything they switch. */
     for (int l = 0; l < M->nlod; l++) {
         float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
@@ -424,8 +540,10 @@ SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size,
         }
         for (int k = 0; k < 3; k++) M->lod[l].centre[k] = lo[k] <= hi[k] ? 0.5f * (lo[k] + hi[k]) : 0.0f;
     }
-    SLOG_I("forest %s: %d textures, %u vertices, %u triangles, %d primitives, %d LOD switches%s",
-           name, M->ntex, M->nvtx, M->nidx / 3, M->nprim, M->nlod, M->nskipped ? " (skinned primitives skipped)" : "");
+    int moving = 0;
+    for (int i = 0; i < M->nprim; i++) moving += M->prim[i].node >= 0;
+    SLOG_I("forest %s: %d textures, %u vertices, %u triangles, %d primitives (%d animated, %d tree animations), %d LOD switches%s",
+           name, M->ntex, M->nvtx, M->nidx / 3, M->nprim, moving, M->nanim, M->nlod, M->nskipped ? " (skinned primitives skipped)" : "");
     return M;
 }
 
@@ -449,6 +567,122 @@ SasrForestModel *sasr_forest_load_apk(const char *base)
     return sasr_forest_parse(sif, na, sig, nb, base);
 }
 
+/* ------------------------------------------------------------------ pose */
+static float lef(const u8 *p) { float f; memcpy(&f, p, 4); return f; }    /* file and targets are LE */
+static u32 le16(const u8 *p) { return (u32)(p[0] | p[1] << 8); }
+
+/* Channel value at time (frames into the animation): CommonFindFrameIndex picks the first key
+ * after the frame, then the segment's cubic (SuCubicAnimation16::GetBoneTranslation/Rotation,
+ * SuCubicAnimation16Reduced2::GetBoneTranslation/Rotation). */
+static void chan_eval(const u8 *sif, u8 type, u32 so, u32 co, int comp, u32 fi, float frac, float *out)
+{
+    const u8 *st = sif + so;
+    u32 loop = le16(st), n = le16(st + 2), f = loop ? fi % loop : 0, i = 0;
+    while (i + 1 < n && f >= le16(st + 4 + 2 * i)) i++;
+    u32 prev = i ? le16(st + 4 + 2 * (i - 1)) : 0, span = le16(st + 4 + 2 * i) - prev;
+    float u = span ? ((float)(s32)(f - prev) + frac) / (float)span : 0.0f, u2 = u * u, u3 = u2 * u;
+    if (type == 1) {
+        const u8 *k = sif + co + i * (u32)comp * 16u;
+        for (int j = 0; j < comp; j++, k += 16)
+            out[j] = lef(k) * u3 + lef(k + 4) * u2 + lef(k + 8) * u + lef(k + 12);
+    } else {
+        const u8 *k = sif + co + i * 3u * (u32)comp * 4u;
+        for (int j = 0; j < comp; j++) {
+            float d = lef(k + 4 * j), cc = lef(k + 4 * (comp + j)), b = lef(k + 4 * (2 * comp + j)), nx = lef(k + 4 * (3 * comp + j));
+            out[j] = d + cc * u + b * u2 + (nx - d - cc - b) * u3;
+        }
+    }
+    if (comp == 4) {                            /* SuQuaternion::Normalise */
+        float l = sqrtf(out[0] * out[0] + out[1] * out[1] + out[2] * out[2] + out[3] * out[3]);
+        if (l > 0.0f) for (int j = 0; j < 4; j++) out[j] /= l;
+        else { out[0] = out[1] = out[2] = 0.0f; out[3] = 1.0f; }
+    }
+}
+
+/* Nodes [first, end): world per node = animated local pose under the parent's world (static
+ * nodes keep the default world, so their moving children still hang from it). */
+static void pose_nodes(const SasrForestModel *m, int first, int end, u32 ticks, float frac, Aff *world, float *delta)
+{
+    for (int i = first; i < end; i++) {
+        const SasrFoNode *n = &m->node[i];
+        if (!n->dyn) { memcpy(world[i].m, n->w, sizeof n->w); continue; }
+        const SasrFoAnim *A = &m->anim[n->anim];
+        u32 fi = ticks % A->nframes;            /* SuInstanceAnimator::Update wraps at numFrames */
+        float t[3], q[4], s[3];
+        memcpy(t, n->t, sizeof t); memcpy(q, n->q, sizeof q); memcpy(s, n->s, sizeof s);
+        if (n->chan & 1) chan_eval(m->sif, A->type, n->str[0], n->coef[0], 3, fi, frac, t);
+        if (n->chan & 2) chan_eval(m->sif, A->type, n->str[1], n->coef[1], 4, fi, frac, q);
+        if (n->chan & 4) chan_eval(m->sif, A->type, n->str[2], n->coef[2], 3, fi, frac, s);
+        Aff L = trs(t, q, s);
+        world[i] = n->parent >= 0 ? aff_mul(&world[n->parent], &L) : L;
+        Aff inv, d;
+        memcpy(inv.m, n->inv, sizeof inv.m);
+        d = aff_mul(&world[i], &inv);
+        memcpy(delta + 12 * i, d.m, sizeof d.m);
+    }
+}
+
+void sasr_forest_pose(const SasrForestModel *m, u32 ticks, float frac, float *delta)
+{
+    Aff *world = m->nnode ? malloc(sizeof(Aff) * (size_t)m->nnode) : NULL;
+    if (!world) return;
+    pose_nodes(m, 0, m->nnode, ticks, frac, world, delta);
+    free(world);
+}
+
+/* Swept bounds of the moving objects: their primitives' boxes through the pose every 4 frames of
+ * their tree's animation (the prop test in hle/hq_track.c compares DS props with them). */
+static void sweep_objects(SasrForestModel *M)
+{
+    for (int i = 0; i < M->nobj; i++) {
+        SasrFoObject *O = &M->obj[i];
+        memcpy(O->slo, O->lo, sizeof O->lo); memcpy(O->shi, O->hi, sizeof O->hi);
+    }
+    if (!M->nnode) return;
+    Aff *world = malloc(sizeof(Aff) * (size_t)M->nnode);
+    float *delta = malloc(sizeof(float) * 12u * (size_t)M->nnode), (*box)[6] = malloc(sizeof(float) * 6u * (size_t)M->nprim);
+    if (!world || !delta || !box) { free(world); free(delta); free(box); return; }
+    for (int i = 0; i < M->nprim; i++) {
+        const SasrFoPrim *P = &M->prim[i];
+        if (P->node < 0 || P->object < 0 || (P->lod >= 0 && P->lod_entry != 0)) continue;
+        for (int k = 0; k < 3; k++) { box[i][k] = 1e30f; box[i][3 + k] = -1e30f; }
+        for (u32 v = 0; v < P->nvtx; v++) {
+            const float *p = &M->vtx[P->vfirst + v].x;
+            for (int k = 0; k < 3; k++) { if (p[k] < box[i][k]) box[i][k] = p[k]; if (p[k] > box[i][3 + k]) box[i][3 + k] = p[k]; }
+        }
+    }
+    for (int a = 0; a < M->nanim; a++) {
+        const SasrFoAnim *A = &M->anim[a];
+        for (u32 t = 0; t < A->nframes; t += 4) {
+            pose_nodes(M, A->node0, A->node0 + A->nnode, t, 0.0f, world, delta);
+            for (int i = 0; i < M->nprim; i++) {
+                const SasrFoPrim *P = &M->prim[i];
+                if (P->node < A->node0 || P->node >= A->node0 + A->nnode || P->object < 0 || (P->lod >= 0 && P->lod_entry != 0)) continue;
+                SasrFoObject *O = &M->obj[P->object];
+                const float *d = delta + 12 * P->node;
+                for (int c = 0; c < 8; c++) {
+                    float p[3] = { box[i][(c & 1) ? 3 : 0], box[i][(c & 2) ? 4 : 1], box[i][(c & 4) ? 5 : 2] };
+                    for (int k = 0; k < 3; k++) {
+                        float w = d[4 * k] * p[0] + d[4 * k + 1] * p[1] + d[4 * k + 2] * p[2] + d[4 * k + 3];
+                        if (w < O->slo[k]) O->slo[k] = w;
+                        if (w > O->shi[k]) O->shi[k] = w;
+                    }
+                }
+            }
+        }
+    }
+    free(world); free(delta); free(box);
+    /* Moving = the sweep grew the box (a tree's animated root often only holds the default pose). */
+    for (int i = 0; i < M->nobj; i++) {
+        SasrFoObject *O = &M->obj[i];
+        if (O->lo[0] > O->hi[0]) continue;
+        for (int k = 0; k < 3; k++) {
+            float tol = fmaxf(1.0f, 0.01f * (O->hi[k] - O->lo[k]));
+            if (O->lo[k] - O->slo[k] > tol || O->shi[k] - O->hi[k] > tol) O->moving = 1;
+        }
+    }
+}
+
 void sasr_forest_ref(SasrForestModel *m)
 {
     if (m) __atomic_add_fetch(&m->refs, 1, __ATOMIC_ACQ_REL);
@@ -458,6 +692,7 @@ void sasr_forest_release(SasrForestModel *m)
 {
     if (!m || __atomic_sub_fetch(&m->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
     free(m->tex); free(m->vtx); free(m->idx); free(m->prim); free(m->lod); free(m->names); free(m->obj);
+    free(m->node); free(m->anim);
     free(m->sif); free(m->sig);
     free(m);
 }

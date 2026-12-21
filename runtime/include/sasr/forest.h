@@ -38,10 +38,32 @@ typedef struct {
     u8 tree;
     const char *branch;     /* branch name (inside the sif buffer), "" when none */
     s16 object;             /* SasrForestModel.obj index, -1 = scene geometry */
+    s16 node;               /* SasrForestModel.node moving it (its branch or one above animates), -1 = static */
 } SasrFoPrim;
+
+/* Animated branches. The APK plays each track tree's default animation (name hash 0xF7050A5B) in a
+ * loop, one frame per 60 Hz logic tick (docs/APK_FOREST_FORMAT.md "Animation"). Every branch of
+ * such a tree is a node; vertices stay baked in the default pose, and a moving node's primitives
+ * are drawn through delta = animated world * default world^-1. */
+typedef struct {
+    s16 parent;             /* node index, -1 = tree root */
+    u8 chan;                /* animated channels: bit 0 translation, 1 rotation, 2 scale */
+    u8 dyn;                 /* this node or one above it animates */
+    u16 anim;               /* SasrForestModel.anim index */
+    float t[3], q[4], s[3]; /* default local pose (q = x y z w) */
+    float w[12];            /* default world (3x4 row-major, column vectors) */
+    float inv[12];          /* its inverse */
+    u32 str[3], coef[3];    /* T R S: stream and coefficient offsets in SasrForestModel.sif */
+} SasrFoNode;
+typedef struct {
+    u8 type;                /* 1 SuCubicAnimation16, 4 SuCubicAnimation16Reduced2 */
+    u32 nframes;
+    int node0, nnode;       /* its tree's nodes */
+} SasrFoAnim;
 /* A named object: a branch with its own name below the exporter's scene containers (g_*, lodGroup#,
- * lod#, group#), e.g. TURRET1, chand2, Anim_Tree_552, SNOWY3; its primitives' world bounds. */
-typedef struct { float lo[3], hi[3]; } SasrFoObject;
+ * lod#, group#), e.g. TURRET1, chand2, Anim_Tree_552, SNOWY3; its primitives' world bounds, in the
+ * default pose and swept over its animation (= lo/hi when it does not move). */
+typedef struct { float lo[3], hi[3], slo[3], shi[3]; u8 moving; } SasrFoObject;
 
 #define SASR_FO_MAX_LOD 8
 typedef struct {
@@ -66,6 +88,8 @@ typedef struct SasrForestModel {
                                the DS game hashes its model node names the same way, so a DS prop
                                the APK kept under its name matches exactly (hle/hq_track.c) */
     float bmin[3], bmax[3];
+    SasrFoNode *node; int nnode;
+    SasrFoAnim *anim; int nanim;
 } SasrForestModel;
 
 /* Parses a .sif/.sig pair already in memory; takes ownership of both malloc'ed buffers (also on
@@ -73,6 +97,11 @@ typedef struct SasrForestModel {
 SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size, const char *name);
 /* Loads "<base>.sif" + "<base>.sig" from the APK's packres ("tracks/samba_jumpparade"). */
 SasrForestModel *sasr_forest_load_apk(const char *base);
+
+/* Pose at animation time ticks + frac (60 Hz logic ticks since the track was loaded, pauses not
+ * counted): writes 12 floats per node (delta matrix, 3x4 row-major, column vectors), only for nodes
+ * with dyn set. */
+void sasr_forest_pose(const SasrForestModel *m, u32 ticks, float frac, float *delta);
 
 void sasr_forest_ref(SasrForestModel *m);
 /* The DS game's STHash (names of entities, model nodes, textures; scripts/analysis/track_en.py). */

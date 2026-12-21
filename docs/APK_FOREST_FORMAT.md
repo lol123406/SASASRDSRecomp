@@ -35,8 +35,33 @@ Tools:
   (quaternion xyzw), `+0x18` S[] (one vec4 each per branch); local = T·R·S, world = parent·local.
 - Animation and attachments: `+0x1C` nTexTransforms · `+0x20/+0x24` collision meshes · `+0x28/+0x2C` lights ·
   `+0x30` u16 cameras, `+0x32` u16 flags (1 = has LODs), `+0x34` cameras · `+0x38/+0x3C` emitters ·
-  `+0x40/+0x44` curves · `+0x48` texture transforms · `+0x4C/+0x50` anims {anim*, ptr, ?} ·
-  `+0x54/+0x58` float properties.
+  `+0x40/+0x44` curves · `+0x48` texture transforms · `+0x4C/+0x50` anims {anim* (forest-relative), ptr,
+  name hash} · `+0x54/+0x58` float properties (count P, used by the anim flag area below).
+
+## Animation (decoded 2026-12-21; reference `scripts/apkgfx/anim.py`, runtime `forest.c`)
+- Who plays what: `VisManager::CreateInstances` gives every tree that has an anim with hash **0xF7050A5B** an
+  `SuInstanceAnimator` playing it at speed 1, looping. `SuInstanceAnimator::Update(dt)`: time += dt·speed,
+  time -= numFrames when past the end. dt = the unpaused logic updates since the last render
+  (`update()` → `SuApplication::PreRender` → `STRacing::PreRender` → `STTrack::PreRenderTrack` →
+  `VisManager::UpdateInstances`); logic runs at a fixed **60 Hz** (`calcLogicUpdateFraction`: 60.0). So: one anim
+  frame per 60 Hz logic tick, pauses not counted, from track load.
+- Track trees use only type **1 SuCubicAnimation16** (130 anims) and **4 SuCubicAnimation16Reduced2** (76).
+  Header (the file memory is the object; word 0 = type until the ctor writes the vtable): `+4` numFrames,
+  `+8` nBones (= branch count), `+0xC` nTex (animated texture transforms), `+0x14` coefficient block
+  (forest-relative). Many type-1 anims move no bone, only texture transforms (UV scrolling: not decoded yet).
+- Flags: one nibble per bone, bit 0 T, 1 R, 2 S, 3 a stream without coefficients (type 4 only, not used for the
+  pose). Flag words: type 1 after a per-bone table {u32 stream offset, u32 coefficient index (16-byte units)} at
+  `+0x18`; type 4 directly at `+0x18`. Streams follow the flag area of `(P + (nTex + nBones)·4 + 31) / 32` words.
+- Stream: u16 loop length, u16 n, u16 keys[n] (segment end frames). Frame f = int(time) mod loop; segment i =
+  first key > f (else n-1) (`CommonFindFrameIndex<u16>`), prev = key[i-1] or 0,
+  u = (f - prev + frac(time)) / (key[i] - prev).
+- Type 1: per segment and component 4 floats a b c d, v = a·u³ + b·u² + c·u + d; T and S 48 bytes per segment,
+  R 64. A bone's channels are consecutive (T, R, S) in both the streams and the coefficients.
+- Type 4: no table, bones packed in order. Per channel n segments of [d, c, b] plus one end point:
+  v = d + c·u + b·u² + (next d - d - c - b)·u³ (T/S 3 floats each = n·36+12 bytes, R 4 = (3n+1)·16 bytes).
+- Rotations are quaternions (xyzw), normalised after evaluation (`SuQuaternion::Normalise`). Unanimated channels
+  take the tree's default pose. Checked: every channel continuous across its keys (one deliberate jump in Whale
+  Lagoon's splash at the loop end); C and Python poses agree to float precision.
 
 **SuBranch:** u16 parent (0xFFFF = root), first child, next sibling, flags · `+8` hash · `+0xC` name* · `+0x10` blind.
 - **Flag 8 = mesh branch**, with `+0x14` mesh*.
@@ -141,11 +166,18 @@ same cells; `STTrack::Create`, `TrackCollisionFixup`) and a third blob. Blob ord
      hash is a different function: hash the name string;
    - distant scenery (`do_d`, owned by STTrack) and props >= 20000 units (Turbine Loop's sky): the APK has a backdrop;
    - geometry: surface distance (solid), yaw-free match against blended APK geometry (DS billboards face the camera,
-     APK ones are fixed quads), or box overlap with APK named objects (animated props).
+     APK ones are fixed quads), or box overlap with APK named objects (animated props);
+   - animated props the remake modelled anew (Turbine Loop's robot arms, Eggman hologram, turrets; Lava Lair's jaw):
+     >= 60% of the points on the APK's static surfaces or inside the boxes its moving objects sweep over their
+     animation (and >= 25% in those boxes). True duplicates 0.62-0.99, wrong-model tests at most 0.20.
    Branch names: `g_*`, `lodGroup#`, `lod#`, `group#` are exporter containers; any other name is an object
-   (Anim_Tree_#, TURRET#, CLAW_#, chand#, ...). Kept: props the APK lacks (flames, light quads) and animated
-   machinery whose APK copy is in another pose (needs APK animation).
+   (Anim_Tree_#, TURRET#, CLAW_#, chand#, ...). Kept: props the APK lacks (flames, light quads) and tiny props.
 4. Materials: modes above (done). Still open: the lit path's light setup (`SetupHWLights`) vs the DS light vectors;
-   texture matrices; branch animation (`SuAnimation::CreateFromFileInMemory`: types 0 Simple, 1 Cubic16,
-   2 Cubic8, 3/4 Cubic16Reduced(2), 6-10 others; evaluated per bone = branch, 0x30 bytes each).
+   texture matrices and their animation (the anims' nTex channels).
+4b. Branch animation (done, see Animation): `forest.c` keeps one node per branch of each animated tree (default local
+   pose, default world and its inverse, channel offsets checked at load); prims under a moving branch carry its node.
+   `sasr_forest_pose(ticks)` gives delta = animated world · default world⁻¹ per node; `hq_draw.c` draws those prims
+   with delta × the scene matrix (static VBO untouched) and culls/sorts at the moved centre. Clock: `hq_track.c`
+   counts the DS logic steps (frame tick counter 0x021141E8, also a fixed 60 Hz step) while the race object's
+   pause byte (+0x78C) is clear, from model load; the marker carries it (`SasrGxNative.anim_ticks`).
 5. Racers: skinning + mapping the DS racer's pose/animation onto the APK skeleton (bone names Pelvis/Spine/…).
