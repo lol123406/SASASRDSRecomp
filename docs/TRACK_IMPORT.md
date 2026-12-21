@@ -21,6 +21,14 @@ Wishlist source: `observations.txt` ("see how compatible mario kart DS tracks ar
 ## Donor inventory (extract with `scripts/research/nds_extract.py <rom> extract/donor/<name> --narc`)
 
 ### Mario Kart DS (AMCE, `extract/donor/mkds`)
+**Decompilation (checked 2026-12-21):** [SMarioMan/mkds](https://github.com/SMarioMan/mkds) (MIT, fork of RonyxDumb/mkds),
+a byte-matching C decomp built with ds-decomp (dsd, the toolkit this project already uses). It targets USA `AMCE` SHA-1
+691e00d9…48785, **the same dump as `Game/Mario Kart DS.nds`**, and reports 11,498/11,498 functions matched (99.83% of bytes,
+2026-11). It has `config/usa/arm9/symbols.txt` plus overlays (`src/00`, `01`, `03`). Few gameplay files have names yet
+(`Course/MapObjectModel.c`, `Kart/KartAiCallbacks.c`, `Race/RaceCellTables.c`, ...), so most behaviour is matched C under
+address names. Use it to read map object behaviour (Thwomp, Tick-Tock gears, snowballs, Shroom Ridge cars) and CPU
+pathing instead of disassembling it ourselves. Their code is MIT, but every port is written natively here; nothing is
+linked or recompiled from MKDS. ai-tdd-labs/mkds-decomp is EUR-only and ~7% done.
 - `data/Course/<name>.carc` (LZ77 NARC): `course_model.nsbmd` (track), `course_model_V.nsbmd`
   (+ `.nsbta`, sky), `course_collision.kcl`, `course_map.nkm`, `MapObj/` (scenery models).
   `<name>Tex.carc`: `course_model.nsbtx`, `course_model_V.nsbtx`, `Map2D/` (minimap).

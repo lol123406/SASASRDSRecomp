@@ -63,9 +63,12 @@ u32 sasr_video_bright(int engine);
  * then renders frames with 3D on BG0 in "split" form, all RGBA8 at 256x192:
  *   back      2D seen where the 3D is transparent (stretchable: backdrop/BG behind the 3D);
  *   fx        colour effects applied to the 3D layer itself (BLDY fades), stretchable;
+ *   scr       screen effects over the 3D (OBJ groups covering most of the screen, e.g. the rainbow
+ *             blind; only with anchor_objs), alpha = blend weight, stretchable like fx;
  *   front[a]  2D above the 3D (alpha = coverage or blend weight), one layer per anchor. Without
  *             anchoring everything is in front[SASR_ANCHOR_CENTER].
- * Final = mix(mix(mix(back, 3D, 3D.a), fx, fx.a), front.., front.a), then master brightness.
+ * Final = mix(mix(mix(mix(back, 3D, 3D.a), fx, fx.a), scr, scr.a), front.., front.a), then master
+ * brightness. With a screen effect on, sasr_video_frame of split lines leaves the effect out.
  * Frames that are not split (no 3D BG, VRAM display, capture) are complete in sasr_video_frame. */
 extern int g_sasr_video_gpu3d;
 
@@ -109,8 +112,10 @@ extern int g_sasr_video_oam_log;
 enum { SASR_VSRC_3D = -1 };     /* vsrc: live 3D; 0-3 = VRAM bank A-D */
 enum { SASR_VALPHA_3D, SASR_VALPHA_BINARY, SASR_VALPHA_OPAQUE };
 typedef struct {
-    const u32 *back, *fx, *front[SASR_ANCHORS];
-    u32 used;               /* layers with any visible pixel: bit a = front[a], bit 3 = fx, bit 4 = back */
+    const u32 *back, *fx, *scr, *front[SASR_ANCHORS];
+    u32 used;               /* layers with any visible pixel: bit a = front[a], bit 3 = fx, bit 4 = back,
+                               bit 5 = scr */
+    s16 anc_y0[SASR_ANCHORS], anc_y1[SASR_ANCHORS];   /* rows of front[a] with pixels (y0 >= y1: none) */
     int split;
     u32 bright;
     int vsrc;               /* SASR_VSRC_3D or the GPU-owned bank shown as V */

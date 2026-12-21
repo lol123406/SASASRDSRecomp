@@ -26,11 +26,18 @@ typedef struct {
     u8 line_bd[256];            /* composited pixel shows the backdrop (layout clear_backdrop) */
     u8 objanc[256];             /* anchor of the OBJ that owns obj[x] */
     u8 obj_anchor[128];         /* per OBJ, grouped once per frame (layout anchor_objs) */
+    /* Screen-effect OBJs (ANCHOR_SCREEN groups, e.g. the rainbow blind): drawn into their own line
+     * buffer, so HUD OBJs in front of them neither take their pixels nor leave holes in them. */
+    int has_screen;             /* this frame has a screen-effect group */
+    u32 sobj[256];
+    u8 sobjprio[256], sobjflag[256];
     u32 frame[SASR_SCREEN_W * SASR_SCREEN_H];
     /* GPU split output (engine A only), RGBA8, see sasr/video.h. */
     u32 front[SASR_ANCHORS][SASR_SCREEN_W * SASR_SCREEN_H];
+    u32 scr[SASR_SCREEN_W * SASR_SCREEN_H];   /* screen-effect layer (used bit 5) */
     u32 fx[SASR_SCREEN_W * SASR_SCREEN_H], back[SASR_SCREEN_W * SASR_SCREEN_H];
     u32 used;                   /* split layers with visible pixels this frame */
+    s16 anc_y0[SASR_ANCHORS], anc_y1[SASR_ANCHORS];   /* rows holding anchored OBJ pixels (y1 excl.) */
     int split_lines;            /* lines of the current frame rendered in split mode */
     int prev_split;             /* the previous frame was split */
     u32 bright_reg;             /* MASTER_BRIGHT at the last split line */
@@ -83,6 +90,7 @@ static int gpu_bank_ok(int b, u32 off)
 }
 
 enum { OF_SEMI = 1, OF_BITMAP = 2 };
+#define ANCHOR_SCREEN 3         /* obj_anchor value of screen-effect OBJs (not a front layer) */
 
 /* ------------------------------------------------------------------ helpers */
 static inline u32 c15_to_c18(u32 c)
@@ -298,6 +306,7 @@ static int render_objs(Engine *E, int y, int allow_v)
     int vbank = -1;
     memset(E->obj, 0, sizeof E->obj);
     memset(E->objwin, 0, sizeof E->objwin);
+    if (E->has_screen) memset(E->sobj, 0, sizeof E->sobj);
     if (!(dispcnt & 0x1000u) && !(dispcnt & 0x8000u)) return -1;
     u32 live = 0;
     if (allow_v)
@@ -379,6 +388,13 @@ static int render_objs(Engine *E, int y, int allow_v)
                 }
             }
             if (mode == 2) { E->objwin[x] = 1; continue; }
+            if (E->obj_anchor[i] == ANCHOR_SCREEN) {
+                if ((E->sobj[x] & OPAQUE) && E->sobjprio[x] <= prio) continue;
+                E->sobj[x] = c15_to_c18(col) | OPAQUE;
+                E->sobjprio[x] = (u8)prio;
+                E->sobjflag[x] = (u8)(mode == 1 ? OF_SEMI : 0);
+                continue;
+            }
             if ((E->obj[x] & OPAQUE) && E->objprio[x] <= prio) continue;
             E->obj[x] = c15_to_c18(col) | OPAQUE | (mode == 3 ? (alpha << 18) : 0);
             E->objprio[x] = (u8)prio;
@@ -430,8 +446,9 @@ static void group_objs(Engine *E)
             if (a != b) parent[a > b ? a : b] = (u8)(a < b ? a : b);
         }
     }
-    s16 gx0[128], gx1[128];
-    for (int i = 0; i < 128; i++) { gx0[i] = 256; gx1[i] = -256; }
+    s16 gx0[128], gx1[128], gy0[128], gy1[128];
+    u8 gsemi[128];
+    for (int i = 0; i < 128; i++) { gx0[i] = gy0[i] = 256; gx1[i] = gy1[i] = -256; gsemi[i] = 1; }
     for (int i = 0; i < 128; i++) {
         if (!vis[i]) continue;
         int r = i;
@@ -439,10 +456,23 @@ static void group_objs(Engine *E)
         parent[i] = (u8)r;
         if (bx0[i] < gx0[r]) gx0[r] = bx0[i];
         if (bx1[i] > gx1[r]) gx1[r] = bx1[i];
+        if (by0[i] < gy0[r]) gy0[r] = by0[i];
+        if (by1[i] > gy1[r]) gy1[r] = by1[i];
+        if (((rd16le(E->oam + i * 8) >> 10) & 3u) != 1u) gsemi[r] = 0;
     }
+    /* Screen effects: a group of semi-transparent OBJs covering most of the screen (the rainbow blind:
+     * 8 double-size affine 64x64 OBJs, x -19..365, y 41..297). They are no HUD element: the
+     * platform stretches them over the whole output (ANCHOR_SCREEN, the scr layer). */
+    E->has_screen = 0;
     for (int i = 0; i < 128; i++) {
         if (!vis[i]) continue;
         int r = parent[i], w = gx1[r] - gx0[r], cx = (gx0[r] + gx1[r]) / 2;
+        int cw = (gx1[r] > 256 ? 256 : gx1[r]) - (gx0[r] < 0 ? 0 : gx0[r]);
+        int ch = (gy1[r] > 192 ? 192 : gy1[r]) - (gy0[r] < 0 ? 0 : gy0[r]);
+        if (gsemi[r] && cw >= 224 && ch >= 128) {
+            E->obj_anchor[i] = ANCHOR_SCREEN;
+            E->has_screen = 1;
+        } else
         E->obj_anchor[i] = (u8)(w > 128 ? SASR_ANCHOR_CENTER : cx < 256 / 3 ? SASR_ANCHOR_LEFT
                                 : cx > 512 / 3 ? SASR_ANCHOR_RIGHT : SASR_ANCHOR_CENTER);
         if (g_sasr_video_oam_log) {
@@ -469,6 +499,24 @@ static inline u32 c18_to_rgb8(u32 c)
     return ((r << 2) | (r >> 4)) | (((g << 2) | (g >> 4)) << 8) | (((b << 2) | (b >> 4)) << 16);
 }
 
+/* Screen-effect layer row (split lines only): the effect OBJs over the GPU layer, alpha = their
+ * blend weight (semi-transparent OBJs blend with the 3D when BG0 is a 2nd target, as on the DS).
+ * OBJs behind BG0 by priority stay hidden. Windows are not applied (the race uses none). */
+static void screen_line(Engine *E, int y, u32 dispcnt, int bg0prio, u32 t2, u32 eva)
+{
+    u32 *s = E->scr + y * 256;
+    int obj_on = (dispcnt & 0x1000u) != 0, bg0_on = (dispcnt & 0x100u) != 0, any = 0;
+    u32 a_semi = (t2 & 1u) ? eva : 16u;
+    for (int x = 0; x < 256; x++) {
+        u32 c = E->sobj[x];
+        if (!obj_on || !(c & OPAQUE) || (bg0_on && E->sobjprio[x] > bg0prio)) { s[x] = 0; continue; }
+        u32 a = (E->sobjflag[x] & OF_SEMI) ? a_semi : 16u;
+        s[x] = c18_to_rgb8(c) | ((a * 255u / 16u) << 24);
+        any = 1;
+    }
+    if (any) E->used |= 32u;
+}
+
 /* vl: the line's GPU layer (BG number, 4 = OBJ) in split mode, -1 for a complete composite. GPU
  * layer pixels carry V3D. */
 static void compose_line(Engine *E, int y, int vl)
@@ -493,6 +541,7 @@ static void compose_line(Engine *E, int y, int vl)
     u32 *fr = E->front[SASR_ANCHOR_RIGHT] + y * 256, *fxl = E->fx + y * 256, *back = E->back + y * 256;
     int anchored = g_sasr_video_layout[E->e].anchor_objs;
     if (split) { E->split_lines++; E->bright_reg = IO16(io + 0x6C); E->used |= 16u; }
+    if (split && E->has_screen) screen_line(E, y, dispcnt, bgprio[0], t2, eva);
     int was_run = E->run_ok[y];
     E->run_ok[y] = 0;
     /* Window masks for the whole line (precedence: WIN0 > WIN1 > OBJ window > outside). */
@@ -655,6 +704,8 @@ static void compose_line(Engine *E, int y, int vl)
                 int an = (anchored && top == 4) ? E->objanc[x] : SASR_ANCHOR_CENTER;
                 E->front[an][y * 256 + x] = c18_to_rgb8(c) | ((a * 255u / 16u) << 24);
                 E->used |= 1u << an;
+                if (y < E->anc_y0[an]) E->anc_y0[an] = (s16)y;
+                if (y >= E->anc_y1[an]) E->anc_y1[an] = (s16)(y + 1);
                 back[x] = c18_to_rgb8(col[2]) | 0xFF000000u;
                 E->line_c18[x] = c;
                 continue;
@@ -842,10 +893,11 @@ void sasr_video_line(int y)
             E->prev_split = E->split_lines > 0;
             E->split_lines = 0;
             E->used = 0;
+            for (int a = 0; a < SASR_ANCHORS; a++) { E->anc_y0[a] = SASR_SCREEN_H; E->anc_y1[a] = 0; }
             E->vsrc = SASR_VSRC_3D;
             E->valpha = SASR_VALPHA_3D;
             if (g_sasr_video_layout[e].anchor_objs) group_objs(E);
-            else memset(E->obj_anchor, SASR_ANCHOR_CENTER, sizeof E->obj_anchor);
+            else { memset(E->obj_anchor, SASR_ANCHOR_CENTER, sizeof E->obj_anchor); E->has_screen = 0; }
         }
         E->bright_line = IO16(E->io + 0x6C);
         latch_affine(E, y);
@@ -936,8 +988,10 @@ int sasr_video_split(int engine, SasrSplitFrame *out)
     Engine *E = &s_eng[engine & 1];
     for (int a = 0; a < SASR_ANCHORS; a++) out->front[a] = E->front[a];
     out->fx = E->fx;
+    out->scr = E->scr;
     out->back = E->back;
     out->used = E->used;
+    for (int a = 0; a < SASR_ANCHORS; a++) { out->anc_y0[a] = E->anc_y0[a]; out->anc_y1[a] = E->anc_y1[a]; }
     out->bright = E->bright_reg;
     out->vsrc = E->vsrc;
     out->valpha = E->valpha;

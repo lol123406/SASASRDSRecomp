@@ -40,6 +40,9 @@
 0x02033E9C  hle_track_mgr_ctor          # STTrackManager ctor (registers the 24 tracks + 3 arenas)
 0x020341F8  hle_track_rec_array_init    # record array ctor (this, capacity 32)
 0x0203421C  hle_track_name_array_init   # name-hash array ctor (this, capacity 32)
+# --- Debug cheats (runtime/src/hle/cheats.c, sasr/cheats.h): off by default.
+0x02034340  hle_track_select_key        # STTrackManager select by (stage, level): -dbgtrack NAME
+0x020343C8  hle_track_select_name       # STTrackManager select by name (Race_SetTrack): -dbgtrack NAME
 # --- Analog controls (runtime/src/hle/analog.c, sasr/analog.h): the human racer's steering and gas
 #     from the sticks/triggers, the right stick turns the race camera; every other call runs unchanged.
 0x02027294  hle_racer_set_controls      # racer controls setter (racer, &steer fx32, flag bytes..)

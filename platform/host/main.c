@@ -18,6 +18,7 @@
 #include "sasr/video.h"
 #include "sasr/gx.h"
 #include "sasr/fidelity.h"
+#include "sasr/cheats.h"
 #include "sasr/inscript.h"
 #include "sasr/touchpad.h"
 #include "sasr/romfs.h"
@@ -42,6 +43,8 @@ static long s_dump_every;
 static const char *s_dump_dir = "build/frames";
 
 static int s_dump3d, s_dump_polys = 6;     /* -dump3d: raw 3D buffer + the first s_dump_polys polygons (-dumppolys N) */
+static float s_cut[4][4];        /* -cutout: simulated display cutouts, window px */
+static int s_ncut;
 static int s_gl, s_gl_visible = 1, s_gl_scale = 3, s_gl_lines, s_throttle = 1, s_win_w = 1280, s_win_h = 720;
 
 static void write_bmp(const char *path, const u32 *px, int w, int h)
@@ -329,6 +332,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-dump3d")) s_dump3d = 1;
         else if (!strcmp(argv[i], "-exp") && i + 1 < argc) g_sasr_glr_exp = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-nowidesrc")) g_sasr_wide_src = 0;
+        else if (!strcmp(argv[i], "-dbgitem") && i + 1 < argc) g_sasr_cheats.item = atoi(argv[++i]);   /* sasr/cheats.h */
+        else if (!strcmp(argv[i], "-dbgrainbow")) g_sasr_cheats.rainbow = 1;
+        else if (!strcmp(argv[i], "-dbgtrack") && i + 1 < argc) snprintf(g_sasr_cheats.track, sizeof g_sasr_cheats.track, "%s", argv[++i]);
         else if (!strcmp(argv[i], "-fidelity") && i + 1 < argc) sasr_fidelity_set(atoi(argv[++i]));   /* 1 = high fidelity scene */
         else if (!strcmp(argv[i], "-fidlog") && i + 1 < argc) g_sasr_fidelity_log = atoi(argv[++i]);  /* scene culling stats every N frames */
         else if (!strcmp(argv[i], "-fidparts") && i + 1 < argc) {   /* level 1 with only some parts: 1 sections 2 LOD 4 radius 8 distance 16 budget */
@@ -365,6 +371,12 @@ int main(int argc, char **argv)
             if (s_win_w < 256 || s_win_h < 192) { s_win_w = 1280; s_win_h = 720; }
         }
         else if (!strcmp(argv[i], "-lines") && i + 1 < argc) s_gl_lines = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-cutout") && i + 1 < argc && s_ncut < 4) {   /* simulated camera hole x0,y0,x1,y1 (window px) */
+            int v[4] = { 0 };
+            if (sscanf(argv[++i], "%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3]) == 4)
+                for (int k = 0; k < 4; k++) s_cut[s_ncut][k] = v[k];
+            s_ncut++;
+        }
         else if (!strcmp(argv[i], "-input") && i + 1 < argc) { if (!sasr_inscript_parse(argv[++i])) return 2; }
         else if (!strcmp(argv[i], "-dumpevery") && i + 1 < argc) s_dump_every = atol(argv[++i]);
         else if (!strcmp(argv[i], "-dumpdir") && i + 1 < argc) s_dump_dir = argv[++i];
@@ -478,6 +490,12 @@ int main(int argc, char **argv)
     if (s_gl) {
         if (!sasr_win_open(s_win_w, s_win_h, s_gl_visible, s_gl_scale, s_gl_lines)) { fprintf(stderr, "GL window failed\n"); return 1; }
         g_sasr_video_gpu3d = 1;
+        if (s_ncut) {
+            float r[4][4];
+            for (int k = 0; k < s_ncut; k++)
+                for (int j = 0; j < 4; j++) r[k][j] = s_cut[k][j] / (float)(j & 1 ? s_win_h : s_win_w);
+            sasr_glr_set_cutouts(&r[0][0], s_ncut);
+        }
     }
     /* Sound: a WAV file (offline, every sample kept) or live playback in the visible window. */
     if (wav) { sasr_audio_config(48000, 0); if (sasr_host_wav_open(wav, 48000)) atexit(sasr_host_wav_close); }

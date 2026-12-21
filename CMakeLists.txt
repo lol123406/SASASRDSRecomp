@@ -84,6 +84,7 @@ add_library(sasr_runtime STATIC
   runtime/src/hle/track_registry.c
   runtime/src/hle/fe_natives.c
   runtime/src/hle/analog.c
+  runtime/src/hle/cheats.c
   runtime/src/touchpad.c
   runtime/src/portcfg.c)
 target_include_directories(sasr_runtime PUBLIC runtime/include)

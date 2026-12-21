@@ -18,6 +18,7 @@
 #include "sasr/analog.h"
 #include "sasr/portcfg.h"
 #include "sasr/touchpad.h"
+#include "sasr/cheats.h"
 
 void O_02027294(Cpu *c);
 void O_020CD078(Cpu *c);
@@ -64,6 +65,7 @@ void hle_racer_set_controls(Cpu *c)
     int touch = sasr_touchpad_steer(&touch_steer);   /* on-screen steering slider (sasr/touchpad.h) */
     sasr_touchpad_player(racer);
     O_02027294(c);
+    sasr_cheats_player(c, racer);
     if (touch) wr32(racer + R_STEER, (u32)touch_steer);
     else if (s != 0.0f) wr32(racer + R_STEER, (u32)(s32)lrintf(s * 4096.0f));
 }

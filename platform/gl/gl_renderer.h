@@ -37,6 +37,10 @@ void sasr_glr_read(u32 *rgba, int w, int h);
 /* Screen rectangles of the last layout, in window pixels, top-left origin: [0] top, [1] bottom
  * (w = 0: the screen has no area of its own in this layout). */
 void sasr_glr_screen_rect(int which, int *x, int *y, int *w, int *h);
+/* Display cutouts (camera holes, notches): n rectangles x0, y0, x1, y1 as fractions of the window
+ * (top-left origin). Race HUD elements on the left / right edges that would overlap one move
+ * inward; n = 0: none. Call on the GL thread (or before frames are drawn). */
+void sasr_glr_set_cutouts(const float *rects, int n);
 /* Window point (top-left origin) -> touch-screen coordinates for the last layout (through moved
  * and anchored UI elements). Returns 0 when the point is not on the touch screen. */
 int sasr_glr_touch(float px, float py, int *tx, int *ty);

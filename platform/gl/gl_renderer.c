@@ -25,7 +25,10 @@
  *         logo then. Touches anywhere still reach the touch screen (skip).
  *   dual  everything else: the DS screens side by side, bottom (touch) screen on the left.
  * Depth: z/w, or w for w-buffered frames (see build_3d).
- * Not yet: fog, edge marking, shadow polygons, wireframe, polygon-ID translucency rules. */
+ * Polygon-ID translucency rule (a translucent pixel is not drawn over a translucent pixel of the
+ * same polygon ID, so a mesh's overlapping layers blend once): stencil = 0x40 | ID where translucent
+ * pixels were drawn, when the 3D target can have a stencil buffer (s_stencil; exp 65536 = off).
+ * Not yet: fog, edge marking, shadow polygons, wireframe. */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -166,7 +169,8 @@ static const char *k_fs_bg =
  * a fraction of the rectangle, y = used u extent of the GPU layer's texture. u_k (fragment): z =
  * master brightness mode (1 up, 2 down), w = its factor. u_m.x = GPU layer alpha rule
  * (SASR_VALPHA_*). back, the GPU layer and fx stretch over the rectangle; the front layers keep the
- * 4:3 pixel aspect, anchored to the left edge, the centre and the right edge. Every texture
+ * 4:3 pixel aspect, anchored to the left edge, the centre and the right edge; u_geo.z / u_geo.w move
+ * the left / right ones inward by that fraction of the rectangle (display cutouts). Every texture
  * coordinate is affine in a_uv, so all of them come from the vertex shader: no dependent texture
  * reads (slow on Tegra-class GPUs). */
 static const char *k_vs_split =
@@ -175,25 +179,27 @@ static const char *k_vs_split =
     "void main() {\n"
     "  gl_Position = vec4(a_pos, 0.0, 1.0); v_uv = a_uv;\n"
     "  v_u3 = vec2(a_uv.x * u_geo.y, 1.0 - a_uv.y);\n"
-    "  v_fl = vec2(a_uv.x / u_geo.x, a_uv.y);\n"
+    "  v_fl = vec2((a_uv.x - u_geo.z) / u_geo.x, a_uv.y);\n"
     "  v_fc = vec2((a_uv.x - 0.5) / u_geo.x + 0.5, a_uv.y);\n"
-    "  v_fr = vec2((a_uv.x - 1.0) / u_geo.x + 1.0, a_uv.y);\n"
+    "  v_fr = vec2((a_uv.x - 1.0 + u_geo.w) / u_geo.x + 1.0, a_uv.y);\n"
     "}\n";
 static const char *k_fs_split =
     "varying HP vec2 v_uv; varying HP vec2 v_u3; varying HP vec2 v_fl; varying HP vec2 v_fc; varying HP vec2 v_fr;\n"
     "uniform sampler2D u_back; uniform sampler2D u_3d; uniform sampler2D u_fx;\n"
-    "uniform sampler2D u_fl; uniform sampler2D u_fc; uniform sampler2D u_fr; uniform vec4 u_k; uniform vec4 u_m;\n"
+    "uniform sampler2D u_fl; uniform sampler2D u_fc; uniform sampler2D u_fr; uniform sampler2D u_sc; uniform vec4 u_k; uniform vec4 u_m;\n"
     "void main() {\n"
     "  vec3 c = texture2D(u_back, v_uv).rgb;\n"
     "  vec4 t = texture2D(u_3d, v_u3);\n"
     "  vec4 f = texture2D(u_fx, v_uv);\n"
+    "  vec4 s = texture2D(u_sc, v_uv);\n"
     "  vec4 l = texture2D(u_fl, v_fl);\n"
     "  vec4 m = texture2D(u_fc, v_fc);\n"
     "  vec4 r = texture2D(u_fr, v_fr);\n"
     "  if (u_m.x > 1.5) t.a = 1.0; else if (u_m.x > 0.5) t.a = step(0.004, t.a);\n"
     "  c = mix(c, t.rgb, t.a);\n"
     "  c = mix(c, f.rgb, f.a);\n"
-    "  l.a *= step(v_fl.x, 1.0); m.a *= step(0.0, v_fc.x) * step(v_fc.x, 1.0); r.a *= step(0.0, v_fr.x);\n"
+    "  c = mix(c, s.rgb, s.a);\n"
+    "  l.a *= step(0.0, v_fl.x) * step(v_fl.x, 1.0); m.a *= step(0.0, v_fc.x) * step(v_fc.x, 1.0); r.a *= step(0.0, v_fr.x) * step(v_fr.x, 1.0);\n"
     "  c = mix(c, l.rgb, l.a); c = mix(c, m.rgb, m.a); c = mix(c, r.rgb, r.a);\n"
     "  if (u_k.z > 0.5 && u_k.z < 1.5) c = mix(c, vec3(1.0), u_k.w);\n"
     "  else if (u_k.z > 1.5) c = mix(c, vec3(0.0), u_k.w);\n"
@@ -273,7 +279,7 @@ typedef struct {
     GlVtx *vtx; u32 nv, cap_v;
     PolyRec *rec; UiPoly *ui; int nrec, cap_r;
 } Snapshot;
-typedef struct { GLuint fbo, tex, depth; int used_w; Snapshot snap; } Target3D;
+typedef struct { GLuint fbo, tex, depth, stencil; int used_w; Snapshot snap; } Target3D;
 static Target3D s_t3d[N_T3D];
 static int s_cur3d;                                 /* target with this frame's 3D */
 static int s_bank_t3d[4] = { -1, -1, -1, -1 };      /* VRAM bank A-D -> target holding its capture */
@@ -284,7 +290,7 @@ static GLuint s_tex_toon, s_tex_clear, s_tex_black, s_tex_white;
 typedef struct { GLuint t[N_RING]; int cur; u32 stamp; const u32 *src; } Ring;
 static u32 s_issue_stamp;          /* one per compose_issue: a layer is uploaded once per frame */
 static Ring s_ring_frame[2];                                         /* complete engine frames */
-static Ring s_ring_back[2], s_ring_fx[2], s_ring_front[2][SASR_ANCHORS];   /* per engine split layers */
+static Ring s_ring_back[2], s_ring_fx[2], s_ring_scr[2], s_ring_front[2][SASR_ANCHORS];   /* per engine split layers */
 /* Present targets, in a ring: composing frame N must not wait for frame N-1's blit to the window,
  * which is queued behind the display swap (that would tie the game thread to vsync). */
 #define N_PRES 3
@@ -446,7 +452,7 @@ static TexEnt *tc_get(u32 tex, u32 pltt)
 
 /* ------------------------------------------------------------------ 3D */
 struct GlVtx { float x, y, z, w; u8 r, g, b, a; float s, t; };
-typedef struct { u32 first, count; TexEnt *tex; u32 wrap, mode, trans, zwrite, zequal; } Batch;
+typedef struct { u32 first, count; TexEnt *tex; u32 wrap, mode, trans, zwrite, zequal, pid; } Batch;
 enum { BATCH_DECAL = 8 };   /* Batch.mode: a drop shadow decal, first = index into s_decal */
 /* Batch.zwrite: 0 = no depth writes, 1 = depth writes, ZW_OPAQUE_PIXELS = a translucent-classified
  * polygon (alpha 31 with an A3I5/A5I3 texture, no translucent depth update) whose fully opaque
@@ -500,6 +506,10 @@ static void p3_batch(const Batch *B, u32 mode, float aref)
     }
 }
 
+/* Stencil buffer on the 3D targets: 0 none, 1 packed depth24+stencil8, 2 separate STENCIL_INDEX8.
+ * s_stencil_live: the polygon-ID rule is active for the batches being drawn (draw_3d only). */
+static int s_stencil, s_stencil_live;
+
 static void draw_batch(const Batch *B, float textured, float mode, float aref)
 {
     p_glDepthFunc(B->zequal ? GL_LEQUAL : GL_LESS);
@@ -507,7 +517,10 @@ static void draw_batch(const Batch *B, float textured, float mode, float aref)
         /* Opaque pixels first, with depth; then the rest without (the opaque ones fail LESS). */
         p_glUniform4f(u3_cfg, textured, mode, aref, 0.996f);
         p_glDepthMask(GL_TRUE);
+        /* An opaque pixel stores its ID without the translucent flag (later same-ID pixels draw). */
+        if (s_stencil_live) p_glStencilFunc(GL_ALWAYS, (GLint)B->pid, 0x7Fu);
         p_glDrawArrays(GL_TRIANGLES, (GLint)B->first, (GLsizei)B->count);
+        if (s_stencil_live) p_glStencilFunc(GL_NOTEQUAL, (GLint)(0x40u | B->pid), 0x7Fu);
         p_glUniform4f(u3_cfg, textured, mode, aref, 0.0f);
         p_glDepthMask(GL_FALSE);
     } else {
@@ -587,14 +600,26 @@ static void upload_toon(void)
 /* (Re)allocate the 3D targets at w x s_base_h (wider than s_base_w for widescreen frames). Each
  * has its own depth buffer (sharing one between framebuffers serialises some drivers). Contents
  * are lost, so bank aliases are dropped. */
+/* Depth (and stencil) storage of a 3D target for the current s_stencil mode. */
+static void target_depth(Target3D *T)
+{
+    p_glBindRenderbuffer(GL_RENDERBUFFER, T->depth);
+    p_glRenderbufferStorage(GL_RENDERBUFFER, s_stencil == 1 ? GL_DEPTH24_STENCIL8
+                          : s_cfg.depth24 ? GL_DEPTH_COMPONENT24 : GL_DEPTH_COMPONENT16, s_w3d, s_h3d);
+    if (s_stencil == 2) {
+        if (!T->stencil) p_glGenRenderbuffers(1, &T->stencil);
+        p_glBindRenderbuffer(GL_RENDERBUFFER, T->stencil);
+        p_glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, s_w3d, s_h3d);
+    }
+}
+
 static int alloc_3d_targets(int w)
 {
     s_w3d = w; s_h3d = s_base_h;
     for (int i = 0; i < N_T3D; i++) {
         Target3D *T = &s_t3d[i];
         if (!T->depth) p_glGenRenderbuffers(1, &T->depth);
-        p_glBindRenderbuffer(GL_RENDERBUFFER, T->depth);
-        p_glRenderbufferStorage(GL_RENDERBUFFER, s_cfg.depth24 ? GL_DEPTH_COMPONENT24 : GL_DEPTH_COMPONENT16, s_w3d, s_h3d);
+        target_depth(T);
         if (!T->fbo) p_glGenFramebuffers(1, &T->fbo);
         p_glBindFramebuffer(GL_FRAMEBUFFER, T->fbo);
         if (T->tex) {
@@ -608,12 +633,23 @@ static int alloc_3d_targets(int w)
         p_glBindFramebuffer(GL_FRAMEBUFFER, T->fbo);
         p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, T->tex, 0);
         p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, T->depth);
+        if (s_stencil)
+            p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, s_stencil == 1 ? T->depth : T->stencil);
+        if (s_stencil && p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            /* No stencil with this depth format here (e.g. Tegra 4 has no packed depth-stencil):
+             * the 3D targets go without it, and so without the polygon-ID rule. */
+            SLOG_W("GL: 3D target with %s stencil incomplete: polygon-ID translucency rule off",
+                   s_stencil == 1 ? "packed" : "separate");
+            p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+            s_stencil = 0;
+            return alloc_3d_targets(w);
+        }
         if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { SLOG_E("GL: 3D framebuffer incomplete"); return 0; }
         p_glClearColor(0, 0, 0, 0);
         p_glClear(GL_COLOR_BUFFER_BIT);
     }
     for (int b = 0; b < 4; b++) s_bank_t3d[b] = -1;
-    SLOG_I("GL: %d 3D targets %dx%d", N_T3D, s_w3d, s_h3d);
+    SLOG_I("GL: %d 3D targets %dx%d, stencil %s", N_T3D, s_w3d, s_h3d, s_stencil == 1 ? "packed" : s_stencil == 2 ? "separate" : "none");
     return 1;
 }
 
@@ -798,7 +834,7 @@ static void build_3d(const SasrGxFrame *F)
         TexEnt *te = (textures_on && fmt) ? tc_get(P->tex, P->pltt) : NULL;
         u32 trans = (P->flags & GXP_TRANSLUCENT) ? 1u : 0u;
         u32 zw = !trans || ((attr >> 11) & 1u) ? 1u : (alpha == 31 && (fmt == 1 || fmt == 6)) ? (u32)ZW_OPAQUE_PIXELS : 0u;
-        Batch cur = { nv, 0, te, (P->tex >> 16) & 15u, mode, trans, zw, (attr >> 14) & 1u };
+        Batch cur = { nv, 0, te, (P->tex >> 16) & 15u, mode, trans, zw, (attr >> 14) & 1u, trans ? (attr >> 24) & 63u : 0u };
         float vw = (float)(P->vp[2] - P->vp[0] + 1), vh = (float)(P->vp[3] - P->vp[1] + 1);
         float sx = vw / 256.0f, ox = (2.0f * P->vp[0] + vw) / 256.0f - 1.0f;
         float sy = vh / 192.0f, oy = (2.0f * P->vp[1] + vh) / 192.0f - 1.0f;
@@ -832,7 +868,7 @@ static void build_3d(const SasrGxFrame *F)
             int r0 = s_ndrange;
             if (decal_setup(D, F, P, pv, sx, ox, sy, oy) && decal_receivers(D, npr, bx)) {
                 D->tex = te;
-                Batch dec = { (u32)s_ndecal++, 0, te, cur.wrap, BATCH_DECAL, 1u, 0u, 0u };
+                Batch dec = { (u32)s_ndecal++, 0, te, cur.wrap, BATCH_DECAL, 1u, 0u, 0u, 0u };
                 s_batch[nb++] = dec;
                 continue;
             }
@@ -862,7 +898,7 @@ static void build_3d(const SasrGxFrame *F)
         }
         Batch *last = nb ? &s_batch[nb - 1] : NULL;
         if (last && last->tex == cur.tex && last->wrap == cur.wrap && last->mode == cur.mode && last->trans == cur.trans &&
-            last->zwrite == cur.zwrite && last->zequal == cur.zequal && last->first + last->count == cur.first)
+            last->zwrite == cur.zwrite && last->zequal == cur.zequal && last->pid == cur.pid && last->first + last->count == cur.first)
             last->count += cur.count;
         else
             s_batch[nb++] = cur;
@@ -919,7 +955,8 @@ static void draw_3d(void)
     p_glClearColor((float)(cc & 31u) / 31.0f, (float)((cc >> 5) & 31u) / 31.0f, (float)((cc >> 10) & 31u) / 31.0f,
                    (float)((cc >> 16) & 31u) / 31.0f);
     p_glDepthMask(GL_TRUE);
-    p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if (s_stencil) { p_glStencilMask(0xFFu); p_glClearStencil(0); }
+    p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | (s_stencil ? GL_STENCIL_BUFFER_BIT : 0u));
     if (!nb) { s_st.ms[T_DRAW3D] += now_ms() - t_built; return; }
 
     s_st.frames3d++; s_st.polys += s_l3.npoly; s_st.batches += (u32)nb;
@@ -934,13 +971,22 @@ static void draw_3d(void)
     p3_begin(0.0f, 0.0f);
     p_glEnable(GL_DEPTH_TEST);
     int blending = (disp3d & 8u) != 0;
+    int idrule = s_stencil && !(g_sasr_glr_exp & 65536);
     for (int b = 0; b < nb; b++) {
         const Batch *B = &s_batch[b];
+        int st = idrule && B->trans && B->mode != BATCH_DECAL;
+        if (st != s_stencil_live) {
+            s_stencil_live = st;
+            if (st) { p_glEnable(GL_STENCIL_TEST); p_glStencilMask(0x7Fu); p_glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE); }
+            else p_glDisable(GL_STENCIL_TEST);
+        }
+        if (st) p_glStencilFunc(GL_NOTEQUAL, (GLint)(0x40u | B->pid), 0x7Fu);
         if (B->mode == BATCH_DECAL) { draw_decal(&s_decal[B->first], blending); continue; }
         u32 mode = B->mode == 2 ? ((disp3d & 2u) ? 3u : 2u) : B->mode;
         if (B->trans && blending) p_glEnable(GL_BLEND); else p_glDisable(GL_BLEND);
         if (!(g_sasr_glr_exp & 2)) p3_batch(B, mode, aref);
     }
+    if (s_stencil_live) { p_glDisable(GL_STENCIL_TEST); s_stencil_live = 0; }
     p_glDisable(GL_BLEND);
     p_glDisable(GL_DEPTH_TEST);
     p_glDepthMask(GL_TRUE);
@@ -996,6 +1042,9 @@ static void rect_ndc(const int r[4], int w, int h, float *x0, float *y0, float *
     *y1 = 1.0f - (float)r[1] / (float)h * 2.0f;
     *y0 = 1.0f - (float)(r[1] + r[3]) / (float)h * 2.0f;
 }
+
+static int cutout_inset(int side, int y0, int y1, int W, int H);   /* display cutouts, below */
+static void cutout_shift(const SasrSplitFrame *sp, const int r[4], int W, int H, float *il, float *ir);
 
 static void set_rect(int which, int x, int y, int w, int h)
 {
@@ -1054,7 +1103,9 @@ static void choose_layout(int race_frame, int ui_ok, u32 top_blank, int W, int H
     if (race) {
         int mh = (int)(L->map_h * (float)H), mw = mh * 4 / 3, m = (int)(L->map_margin * (float)H);
         set_rect(0, 0, 0, W, H);
-        set_rect(1, m, H - mh - m, mw, mh);
+        int my0 = H - mh - m + mh * L->timer_rows / SASR_SCREEN_H;   /* the map part (TIME/BEST go to the top) */
+        int ml = cutout_inset(0, my0, H - m, W, H);
+        set_rect(1, m > ml ? m : ml, H - mh - m, mw, mh);
     } else {
         int w = W / 2, h;
         if (w * 3 > H * 4) w = H * 4 / 3;
@@ -1065,14 +1116,67 @@ static void choose_layout(int race_frame, int ui_ok, u32 top_blank, int W, int H
     }
 }
 
+/* ------------------------------------------------------------------ display cutouts */
+/* Camera holes / notches the platform reports (sasr_glr_set_cutouts), as window fractions. Only the
+ * HUD parts pinned to the left / right edges move: the 3D and backgrounds still fill the screen. */
+#define MAX_CUTOUTS 4
+static float s_cut[MAX_CUTOUTS][4];
+static int s_ncut;
+
+void sasr_glr_set_cutouts(const float *rects, int n)
+{
+    if (n > MAX_CUTOUTS) n = MAX_CUTOUTS;
+    if (n < 0) n = 0;
+    int changed = n != s_ncut || (n && memcmp(s_cut, rects, sizeof(float) * 4u * (size_t)n));
+    if (n) memcpy(s_cut, rects, sizeof(float) * 4u * (size_t)n);
+    s_ncut = n;
+    if (changed) {
+        SLOG_I("display cutouts: %d", n);
+        for (int i = 0; i < n; i++) SLOG_I("  cutout %.3f,%.3f - %.3f,%.3f", s_cut[i][0], s_cut[i][1], s_cut[i][2], s_cut[i][3]);
+    }
+}
+
+/* Pixels a left (side 0) / right (side 1) edge element spanning window rows y0..y1 must move inward
+ * to clear every cutout on that side of the window, plus a small gap. */
+static int cutout_inset(int side, int y0, int y1, int W, int H)
+{
+    int need = 0;
+    for (int i = 0; i < s_ncut; i++) {
+        const float *c = s_cut[i];
+        int cy0 = (int)(c[1] * (float)H), cy1 = (int)(c[3] * (float)H) + 1;
+        if (cy1 <= y0 || cy0 >= y1) continue;
+        int n = side == 0 ? (c[0] < 0.5f ? (int)(c[2] * (float)W) + 1 : 0)
+                          : (c[2] > 0.5f ? W - (int)(c[0] * (float)W) : 0);
+        if (n > 0 && n < W / 3) { n += H / 96; if (n > need) need = n; }
+    }
+    return need;
+}
+
+/* Shift of the left / right anchored front layers of a split frame drawn in r, as a fraction of
+ * r's width: only when the rows they use meet a cutout on that side. */
+static void cutout_shift(const SasrSplitFrame *sp, const int r[4], int W, int H, float *il, float *ir)
+{
+    *il = *ir = 0.0f;
+    if (!s_ncut || r[2] <= 0) return;
+    for (int side = 0; side < 2; side++) {
+        int a = side == 0 ? SASR_ANCHOR_LEFT : SASR_ANCHOR_RIGHT;
+        if (!(sp->used & (1u << a)) || sp->anc_y0[a] >= sp->anc_y1[a]) continue;
+        int y0 = r[1] + sp->anc_y0[a] * r[3] / SASR_SCREEN_H, y1 = r[1] + sp->anc_y1[a] * r[3] / SASR_SCREEN_H;
+        int px = cutout_inset(side, y0, y1, W, H) - (side == 0 ? r[0] : W - r[0] - r[2]);
+        if (px > 0) *(side == 0 ? il : ir) = (float)px / (float)r[2];
+    }
+}
+
 /* Binds the split composite of engine e (program, layers, uniforms) for a w x h rectangle; returns
  * the GPU layer's target (NULL: none). */
-static const Target3D *bind_split(int e, const SasrSplitFrame *sp, int w, int h);
+static const Target3D *bind_split(int e, const SasrSplitFrame *sp, int w, int h, float il, float ir);
 static void draw_split(int e, const SasrSplitFrame *sp, const int r[4], int W, int H)
 {
     float x0, y0, x1, y1;
     rect_ndc(r, W, H, &x0, &y0, &x1, &y1);
-    const Target3D *T = bind_split(e, sp, r[2], r[3]);
+    float il, ir;
+    cutout_shift(sp, r, W, H, &il, &ir);
+    const Target3D *T = bind_split(e, sp, r[2], r[3], il, ir);
     if (!(g_sasr_glr_exp & 4)) draw_quad(x0, y0, x1, y1, 0.0f, 0.0f, 1.0f, 1.0f);
     if (g_sasr_glr_probe && s_frame_counter % 600 == 0 && T) {
         /* Diagnostics: composite centre, GPU layer centre, uniforms, GL error. */
@@ -1087,10 +1191,11 @@ static void draw_split(int e, const SasrSplitFrame *sp, const int r[4], int W, i
     }
 }
 
-static const Target3D *bind_split(int e, const SasrSplitFrame *sp, int w, int h)
+static const Target3D *bind_split(int e, const SasrSplitFrame *sp, int w, int h, float il, float ir)
 {
     GLuint tback = (sp->used & 16u) ? ring_upload(&s_ring_back[e], sp->back) : s_tex_black;
     GLuint tfx = (sp->used & 8u) ? ring_upload(&s_ring_fx[e], sp->fx) : s_tex_clear;
+    GLuint tscr = (sp->used & 32u) ? ring_upload(&s_ring_scr[e], sp->scr) : s_tex_clear;
     GLuint tfront[SASR_ANCHORS];
     for (int a = 0; a < SASR_ANCHORS; a++) tfront[a] = (sp->used & (1u << a)) ? ring_upload(&s_ring_front[e][a], sp->front[a]) : s_tex_clear;
     /* The GPU layer: live 3D, or the capture a GPU-owned bank refers to. */
@@ -1102,12 +1207,13 @@ static const Target3D *bind_split(int e, const SasrSplitFrame *sp, int w, int h)
         p_glActiveTexture(GL_TEXTURE0 + (GLenum)unit_of[a]);
         p_glBindTexture(GL_TEXTURE_2D, tfront[a]);
     }
+    p_glActiveTexture(GL_TEXTURE0 + 6); p_glBindTexture(GL_TEXTURE_2D, tscr);
     p_glActiveTexture(GL_TEXTURE2); p_glBindTexture(GL_TEXTURE_2D, tfx);
     p_glActiveTexture(GL_TEXTURE1); p_glBindTexture(GL_TEXTURE_2D, T ? T->tex : s_tex_clear);
     p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, tback);
     u32 bm = sp->bright >> 14, f = sp->bright & 31u;
     float k43 = (float)h * 4.0f / 3.0f / (float)w;
-    p_glUniform4f(us_geo, k43 > 1.0f ? 1.0f : k43, T ? (float)T->used_w / (float)s_w3d : 1.0f, 0.0f, 0.0f);
+    p_glUniform4f(us_geo, k43 > 1.0f ? 1.0f : k43, T ? (float)T->used_w / (float)s_w3d : 1.0f, il, ir);
     p_glUniform4f(us_k, 0.0f, 0.0f, (float)(bm == 1 || bm == 2 ? bm : 0), (float)(f > 16 ? 16 : f) / 16.0f);
     p_glUniform4f(us_m, (float)sp->valpha, 0.0f, 0.0f, 0.0f);
     return T;
@@ -1138,7 +1244,7 @@ static struct {
     u32 dispcnt[2];
     const u32 *frame[2];
 } s_lc;
-static u32 s_stage[2][SASR_ANCHORS + 3][SASR_SCREEN_W * SASR_SCREEN_H];   /* front[a], fx, back, frame */
+static u32 s_stage[2][SASR_ANCHORS + 4][SASR_SCREEN_W * SASR_SCREEN_H];   /* front[a], fx, back, frame, scr */
 static const u32 *stage(int e, int slot, const u32 *src)
 {
     memcpy(s_stage[e][slot], src, sizeof s_stage[e][slot]);
@@ -1228,7 +1334,7 @@ static void dual_edges(const SasrSplitFrame *sp, const int *split, int top, int 
     };
     for (int scr = 0; scr < 2; scr++) {
         int e = scr == 0 ? top : !top;
-        if (split[e]) bind_split(e, &sp[e], s_rect[scr][2], s_rect[scr][3]);
+        if (split[e]) bind_split(e, &sp[e], s_rect[scr][2], s_rect[scr][3], 0.0f, 0.0f);
         else {
             p_glUseProgram(s_prog2d);
             p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, ring_upload(&s_ring_frame[e], s_lc.frame[e]));
@@ -1612,7 +1718,7 @@ static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
                 ax = 256.0f * X->sx / (float)W; bx = 2.0f * (128.0f * X->sx + X->ox) / (float)W - 1.0f;
                 ay = 192.0f * X->sy / (float)H; by = 1.0f - 2.0f * (96.0f * X->sy + X->oy) / (float)H;
             }
-            Batch cur = { nv, R->count, R->tex, R->wrap, R->mode, R->trans, R->zwrite, R->zequal };
+            Batch cur = { nv, R->count, R->tex, R->wrap, R->mode, R->trans, R->zwrite, R->zequal, 0u };   /* the UI layout draws without the ID rule */
             for (u32 k = 0; k < R->count; k++) {
                 GlVtx v = P->vtx[R->first + k];
                 /* Snap to the DS pixel grid first: the hardware rasterizes from integer screen
@@ -1813,6 +1919,7 @@ static void compose_latch(int W, int H)
             SasrSplitFrame *f = &sp[e];
             if (f->used & 16u) f->back = stage(e, SASR_ANCHORS + 1, f->back);
             if (f->used & 8u) f->fx = stage(e, SASR_ANCHORS, f->fx);
+            if (f->used & 32u) f->scr = stage(e, SASR_ANCHORS + 3, f->scr);
             for (int a = 0; a < SASR_ANCHORS; a++) if (f->used & (1u << a)) f->front[a] = stage(e, a, f->front[a]);
         } else s_lc.frame[e] = stage(e, SASR_ANCHORS + 2, sasr_video_frame(e));
     }
@@ -1959,6 +2066,12 @@ int sasr_glr_init(const SasrGlConfig *cfg)
 {
     s_cfg = *cfg;
     if (s_cfg.scale < 1) s_cfg.scale = 1;
+    {
+        /* Stencil for the polygon-ID rule: packed with the depth buffer where the context has it,
+         * else a separate 8-bit stencil (checked when the targets are made, dropped if incomplete). */
+        const char *ext = (const char *)p_glGetString(GL_EXTENSIONS);
+        s_stencil = !s_cfg.gles || (ext && strstr(ext, "GL_OES_packed_depth_stencil")) ? 1 : 2;
+    }
     s_base_h = s_cfg.lines > 0 ? s_cfg.lines : 192 * s_cfg.scale;
     s_base_w = (s_base_h * 4 + 2) / 3;
     SLOG_I("GL: %s / %s, 3D %dx%d (widened to the output aspect in the race)", (const char *)p_glGetString(GL_VERSION),
@@ -2002,8 +2115,8 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     p_glUseProgram(s_prog2d);
     p_glUniform1i(u2_front, 0);
     p_glUseProgram(s_progsplit);
-    static const char *const samplers[6] = { "u_back", "u_3d", "u_fx", "u_fl", "u_fc", "u_fr" };
-    for (int i = 0; i < 6; i++) p_glUniform1i(p_glGetUniformLocation(s_progsplit, samplers[i]), i);
+    static const char *const samplers[7] = { "u_back", "u_3d", "u_fx", "u_fl", "u_fc", "u_fr", "u_sc" };
+    for (int i = 0; i < 7; i++) p_glUniform1i(p_glGetUniformLocation(s_progsplit, samplers[i]), i);
     p_glGenBuffers(N_VBO, s_vbo);
     p_glGenBuffers(N_VBO, s_vbo_ui);
     ui_layout_init();
@@ -2023,6 +2136,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
         for (int a = 0; a < SASR_ANCHORS; a++) ring_init(&s_ring_front[e][a]);
         ring_init(&s_ring_back[e]);
         ring_init(&s_ring_fx[e]);
+        ring_init(&s_ring_scr[e]);
     }
     static const u32 clear_px = 0, black_px = 0xFF000000u, white_px = 0xFFFFFFFFu;
     s_tex_white = new_texture(1, 1, GL_NEAREST, &white_px);

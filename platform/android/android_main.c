@@ -54,6 +54,7 @@
 #include "sasr/save.h"
 #include "sasr/sound.h"
 #include "sasr/fidelity.h"
+#include "sasr/cheats.h"
 #include "sasr/apk.h"
 #include "sasr/hq.h"
 #include "sasr/portcfg.h"
@@ -154,6 +155,14 @@ static void surface_create(ANativeWindow *win)
         if (prop_int("debug.sasr.fidelity", 0) > 0) sasr_fidelity_set(prop_int("debug.sasr.fidelity", 0));
         g_sasr_fidelity_log = prop_int("debug.sasr.fidlog", 0);
         s_key_log = prop_int("debug.sasr.keylog", 0);
+        g_sasr_cheats.item = prop_int("debug.sasr.item", 0);         /* sasr/cheats.h */
+        g_sasr_cheats.rainbow = prop_int("debug.sasr.rainbow", 0) > 0;
+        {
+            char v[PROP_VALUE_MAX] = { 0 };
+            g_sasr_cheats.track[0] = 0;
+            if (__system_property_get("debug.sasr.track", v) > 1)   /* a leftover "0" = off */
+                snprintf(g_sasr_cheats.track, sizeof g_sasr_cheats.track, "%s", v);
+        }
         if (prop_int("debug.sasr.fixedrtc", 0)) g_sasr_rtc_fixed = 1767268800u;   /* 2026-01-01 12:00 UTC */
         s_renderer_ready = sasr_glr_init(&cfg);
     }
@@ -805,6 +814,60 @@ JNIEXPORT void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, 
     apply_immersive(activity);
 }
 
+/* Display cutouts (API 28+): the camera hole / notch rectangles from DisplayCutout.getBoundingRects,
+ * as fractions of the decor view, for the race HUD (sasr_glr_set_cutouts). Polled about once a
+ * second from this thread: sensorLandscape flips by 180 degrees (the hole changes sides) without a
+ * configuration change or focus event. JNI getters only; this thread stays attached. */
+static JNIEnv *s_main_env;
+static double s_cutout_next;
+
+static void cutout_poll(void)
+{
+    ANativeActivity *a = s_app->activity;
+    if (a->sdkVersion < 28 || !s_renderer_ready) return;
+    double t = now_ms();
+    if (t < s_cutout_next) return;
+    s_cutout_next = t + 1000.0;
+    if (!s_main_env && (*a->vm)->AttachCurrentThread(a->vm, &s_main_env, NULL) != 0) { s_main_env = NULL; return; }
+    JNIEnv *env = s_main_env;
+    if ((*env)->PushLocalFrame(env, 32) != 0) { (*env)->ExceptionClear(env); return; }
+    float rects[4][4];
+    int n = 0, ok = 0;
+    jobject win = call_obj(env, a->clazz, "getWindow", "()Landroid/view/Window;");
+    jobject decor = win ? call_obj(env, win, "getDecorView", "()Landroid/view/View;") : NULL;
+    jobject ins = decor ? call_obj(env, decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;") : NULL;
+    if (decor && !(*env)->ExceptionCheck(env)) {
+        jclass vc = (*env)->GetObjectClass(env, decor);
+        jmethodID gw = (*env)->GetMethodID(env, vc, "getWidth", "()I"), gh = (*env)->GetMethodID(env, vc, "getHeight", "()I");
+        int vw = gw ? (*env)->CallIntMethod(env, decor, gw) : 0, vh = gh ? (*env)->CallIntMethod(env, decor, gh) : 0;
+        jobject dc = ins ? call_obj(env, ins, "getDisplayCutout", "()Landroid/view/DisplayCutout;") : NULL;
+        ok = ins != NULL && vw > 0 && vh > 0;
+        jobject list = dc ? call_obj(env, dc, "getBoundingRects", "()Ljava/util/List;") : NULL;
+        if (ok && list && !(*env)->ExceptionCheck(env)) {
+            jclass lc = (*env)->FindClass(env, "java/util/List");
+            jclass rc = (*env)->FindClass(env, "android/graphics/Rect");
+            jmethodID size = (*env)->GetMethodID(env, lc, "size", "()I");
+            jmethodID get = (*env)->GetMethodID(env, lc, "get", "(I)Ljava/lang/Object;");
+            jfieldID fl = (*env)->GetFieldID(env, rc, "left", "I"), ft = (*env)->GetFieldID(env, rc, "top", "I");
+            jfieldID fr = (*env)->GetFieldID(env, rc, "right", "I"), fb = (*env)->GetFieldID(env, rc, "bottom", "I");
+            int cnt = (*env)->CallIntMethod(env, list, size);
+            for (int i = 0; i < cnt && n < 4 && !(*env)->ExceptionCheck(env); i++) {
+                jobject r = (*env)->CallObjectMethod(env, list, get, i);
+                if (!r) continue;
+                rects[n][0] = (float)(*env)->GetIntField(env, r, fl) / (float)vw;
+                rects[n][1] = (float)(*env)->GetIntField(env, r, ft) / (float)vh;
+                rects[n][2] = (float)(*env)->GetIntField(env, r, fr) / (float)vw;
+                rects[n][3] = (float)(*env)->GetIntField(env, r, fb) / (float)vh;
+                n++;
+                (*env)->DeleteLocalRef(env, r);
+            }
+        }
+    }
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); ok = 0; }
+    (*env)->PopLocalFrame(env, NULL);
+    if (ok) sasr_glr_set_cutouts(&rects[0][0], n);   /* insets not known yet (not laid out): keep the last */
+}
+
 void android_main(struct android_app *app)
 {
     s_app = app;
@@ -827,5 +890,6 @@ void android_main(struct android_app *app)
             exit(0);
         }
         render_if_pending();
+        cutout_poll();
     }
 }

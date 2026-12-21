@@ -75,6 +75,14 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
 #define GL_VERSION 0x1F02
 #define GL_RENDERER 0x1F01
 #define GL_EXTENSIONS 0x1F03
+#define GL_STENCIL_BUFFER_BIT 0x00000400
+#define GL_STENCIL_TEST 0x0B90
+#define GL_STENCIL_ATTACHMENT 0x8D20
+#define GL_STENCIL_INDEX8 0x8D48
+#define GL_DEPTH24_STENCIL8 0x88F0       /* = GL_DEPTH24_STENCIL8_OES / _EXT */
+#define GL_NOTEQUAL 0x0205
+#define GL_KEEP 0x1E00
+#define GL_REPLACE 0x1E01
 
 /* X(return type, name, parameter list) */
 #define SASR_GL_FUNCS(X) \
@@ -91,6 +99,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, glClear, (GLbitfield)) \
     X(void, glFinish, (void)) \
     X(void, glClearColor, (GLclampf, GLclampf, GLclampf, GLclampf)) \
+    X(void, glClearStencil, (GLint)) \
     X(void, glColorMask, (GLboolean, GLboolean, GLboolean, GLboolean)) \
     X(void, glCompileShader, (GLuint)) \
     X(GLuint, glCreateProgram, (void)) \
@@ -123,6 +132,9 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, glScissor, (GLint, GLint, GLsizei, GLsizei)) \
     X(void, glRenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei)) \
     X(void, glShaderSource, (GLuint, GLsizei, const GLchar *const *, const GLint *)) \
+    X(void, glStencilFunc, (GLenum, GLint, GLuint)) \
+    X(void, glStencilMask, (GLuint)) \
+    X(void, glStencilOp, (GLenum, GLenum, GLenum)) \
     X(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)) \
     X(void, glTexParameteri, (GLenum, GLenum, GLint)) \
     X(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
