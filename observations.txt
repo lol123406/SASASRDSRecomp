@@ -9,7 +9,36 @@ transparency conflict: having the shield item active and driving on/near transpa
 item bug: the rainbow blind effect is still for the original DS aspect ratio and includes a cutout for the current lap/pos
 ui bug: held items do not take into account device camera cutouts, like the s10+ camera hole
 
+# -- documented base game bugs (web research 2026-12-20, not yet reproduced in the port) --
+# Sources: speedrun.com ssasr_ds "Advanced Techniques and Glitches Glossary (DS)" (DS-specific),
+# sonic.fandom.com "Sonic & Sega All-Stars Racing/Glitches" (fan names, not confirmed by Sega; only its
+# DS-marked entries are used). TCRF checked by the user: no bugs page there, only cut content (see wishlist).
+# Agents: reproduce each one on host before fixing (-fixedrtc + input script); speedrun exploits
+# should become a toggle (default fixed) rather than be removed outright.
+## DS version (the source names the DS version)
+- [checkpoint] Lap Respawn Glitch (speedrun.com DS): trigger a respawn while airborne behind the start line ->
+  respawn on the start line's checkpoint; drive just over the line, turn round, respawn again = another lap counted.
+  Lap counting trusts the respawn checkpoint. Listed for Pinball Highway, Deadly Route, Turbine Loop.
+- [checkpoint] Flash Skip (speedrun.com DS): on Highway Zero and Deadly Route an area where checkpoint 0 and
+  checkpoint 1 intersect counts a lap completion every frame. Overlapping checkpoints in the track data (where SASR
+  keeps its checkpoints is not RE'd yet; probably the tc nav data, see docs/TRACK_IMPORT.md) or a lap-logic fix.
+- "Rear view shrink n' grow" (wiki, DS): holding look-back makes the player's character cycle big -> small ->
+  normal size. Probably a scale or LOD switch keyed to the camera distance. Look-back is racer+0x866 (analog.c);
+  check the LOD distances (90/290, fidelity.c) and the player model's scale while looking back.
+- "Hatcher's tire is missing" (wiki, DS): while drifting right in Billy Hatcher's car the front tire is not drawn.
+  May share a cause with the Shadow bike wheel note above (wheel nodes in the drift pose, or a culled submesh).
+  Check whether it is missing in the model data or culled at runtime.
+- "Icy roads" (wiki, DS): drifting into a fork in the road can leave the car with no sideways momentum, so it hits
+  the wall. Physics/collision at the fork (route/surface switch in the tc data?). Also relevant to the wishlist's
+  "improve drift reliability".
+- Download Play (wiki, DS): the sender's character can lose all its textures. Goes with the multiplayer refactor
+  (download play becomes a host/join flow), likely moot there.
+## Console/PC versions: not tracked. The DS game is a separate engine/codebase, so the fan wiki's console/PC glitches (Ocean Ruin All-Star crash, floor fall-through, disappearing racer, item re-roll) are not leads here.
+## Not a bug
+- DS Opa-Opa's All-Star move only fires missiles (reduced vs. console). Possible enhancement toggle later.
+
 # -- wishlist --
+- cut content (TCRF): add the leftover test maps to the EXTRAS menu. The ROM has /Tracks/TestTrack (full set: geometry t1d/t1m, collision tc, entities en, texture bank tt ~110 KB) and /Tracks/phystest (geometry + collision, 67-byte tt = barely any textures). "TestTrack" is in an ARM9 string list next to SSH_medium/SMB_medium/SDA_medium (find the loader path). Loading works like the track-pack slot alias in docs/TRACK_IMPORT.md. TCRF also lists unused graphics/logos of cut tracks: could be shown in the same extras page.
 - Full single screen integration with no weird stretching or cropping for both menus and race UI
 - support the game's vibration on devices that have haptics
 - native 16:9 support
@@ -25,3 +54,5 @@ ui bug: held items do not take into account device camera cutouts, like the s10+
 - natively port android models, textures and maps, toggleable
 - an achievement style popup for challenge unlocks
 - implement local multiplayer, i have 4 devices in close proximity so why not
+- maybe reimplement the unused rings from the test track in a similar way to mario kart, where collecting them provides a small bost, adding spawn locations for them will probably be complicated. as a toggle
+- long-term side project (for fun): a PSP port. The recompiled C + runtime would need a PSP platform layer (sceGu instead of GL, sceAudio, 480x272 is already 16:9). Main limits: 333 MHz MIPS and 32/64 MB RAM vs. the guest's 4 MB + VRAM mirrors, so it needs the generated code and HLE paths to stay free of desktop-only assumptions. Keeping platform/ separate from runtime/ keeps this possible.
