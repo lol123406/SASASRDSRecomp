@@ -346,9 +346,14 @@ writes `<mods>/Tracks/xp_mm_<track>/` (Track.pkg, tt, t1..N d/m, tc, se, en) and
     City shows black holes in the road (dump 18000).
     - The far plane is not the lever: the track spans ~1100 model units (~22,000 world), M&M's far is 20,000, and
       clamping our projection far 4000 -> 2500 view units changed nothing (identical counts).
-    - A DS holds 2048 polygons, so M&M must pick meshes per camera position on these tracks. Next: find M&M's
-      per-mesh/region visibility in its ARM9 (BLZ-decompressed; per-track init 0x02025C4C..0x0202F164) and convert
-      it into SASR sections. The converter's 8 nav chunks with a 20,000 view distance make every mask all-visible.
+    - **M&M has no mesh visibility (ARM9 read 2026-12-21).** The model is one node with one mesh per material
+      (20 forest, 36 city), each spanning the whole track. CStage1 draw (vtable 0x0206373C, slot 3 = 0x02027E18)
+      sets a global trans/scale/rot and calls NNS_G3dDraw (0x02036C28) once on the whole track. Projection
+      (0x0201E25C): MTX_PerspectiveW(sin 0x800, cos 0xDDB = 60 deg vfov, aspect 4:3, near 0x64, far 100.0).
+      A route sweep with that frustum (before back-face culling) puts p90/max in view at forest 8.6k/10.3k,
+      city 10.3k/14.1k, nascar 2.6k/2.7k: the original overflows the DS's 2048 too and the hardware drops the
+      late-drawn materials. Nothing to convert into sections; intact = a larger expansion list cap
+      (city ~17k with our camera; `SASR_GX_MAX_BUDGET`, gx.h) or a converter-side reduction.
   - Texture translation is ignored; jumps/slides/slowdowns are plain floor.
   - The start line is assumed at control line 0 (check per track).
   - Polygon count at fidelity 0 is not measured.
