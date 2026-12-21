@@ -39,6 +39,7 @@ typedef struct {
     const char *branch;     /* branch name (inside the sif buffer), "" when none */
     s16 object;             /* SasrForestModel.obj index, -1 = scene geometry */
     s16 node;               /* SasrForestModel.node moving it (its branch or one above animates), -1 = static */
+    s16 uvx;                /* SasrForestModel.uvx transforming its texture coordinates, -1 = none */
 } SasrFoPrim;
 
 /* Animated branches. The APK plays each track tree's default animation (name hash 0xF7050A5B) in a
@@ -58,8 +59,19 @@ typedef struct {
 typedef struct {
     u8 type;                /* 1 SuCubicAnimation16, 4 SuCubicAnimation16Reduced2 */
     u32 nframes;
-    int node0, nnode;       /* its tree's nodes */
+    int node0, nnode;       /* its tree's nodes (nnode 0: it animates only texture transforms) */
 } SasrFoAnim;
+/* Texture transforms (SuTextureTransform; tree +0x1C count, +0x48 defaults): a primitive's
+ * PrimitiveProperties byte 0 picks one of its tree's (0xFF = none), which becomes its GL texture
+ * matrix (SuRenderTree::CalculateTextureTransforms). The tree's default animation can animate them:
+ * UV scrolling (water, lava, screens) and stepped atlas flipbooks. Only transforms that are not the
+ * identity or that animate are kept. */
+typedef struct {
+    float def[5];           /* u, v offset, angle (radians), u, v scale */
+    u8 chan;                /* animated channels: bit 0 offset, 1 angle, 2 scale */
+    u16 anim;               /* SasrForestModel.anim index when chan */
+    u32 str[3], coef[3];    /* stream and coefficient offsets in SasrForestModel.sif */
+} SasrFoUvx;
 /* A named object: a branch with its own name below the exporter's scene containers (g_*, lodGroup#,
  * lod#, group#), e.g. TURRET1, chand2, Anim_Tree_552, SNOWY3; its primitives' world bounds, in the
  * default pose and swept over its animation (= lo/hi when it does not move). */
@@ -90,6 +102,8 @@ typedef struct SasrForestModel {
     float bmin[3], bmax[3];
     SasrFoNode *node; int nnode;
     SasrFoAnim *anim; int nanim;
+    SasrFoUvx *uvx; int nuvx;
+    int uvx_anim;           /* some uvx animates */
 } SasrForestModel;
 
 /* Parses a .sif/.sig pair already in memory; takes ownership of both malloc'ed buffers (also on
@@ -102,6 +116,9 @@ SasrForestModel *sasr_forest_load_apk(const char *base);
  * counted): writes 12 floats per node (delta matrix, 3x4 row-major, column vectors), only for nodes
  * with dyn set. */
 void sasr_forest_pose(const SasrForestModel *m, u32 ticks, float frac, float *delta);
+/* Texture matrices at the same time: 6 floats per uvx, u' = o[0] u + o[1] v + o[2],
+ * v' = o[3] u + o[4] v + o[5]. */
+void sasr_forest_uv(const SasrForestModel *m, u32 ticks, float frac, float *mtx);
 
 void sasr_forest_ref(SasrForestModel *m);
 /* The DS game's STHash (names of entities, model nodes, textures; scripts/analysis/track_en.py). */

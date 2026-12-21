@@ -35,7 +35,7 @@ Tools:
   (quaternion xyzw), `+0x18` S[] (one vec4 each per branch); local = T·R·S, world = parent·local.
 - Animation and attachments: `+0x1C` nTexTransforms · `+0x20/+0x24` collision meshes · `+0x28/+0x2C` lights ·
   `+0x30` u16 cameras, `+0x32` u16 flags (1 = has LODs), `+0x34` cameras · `+0x38/+0x3C` emitters ·
-  `+0x40/+0x44` curves · `+0x48` texture transforms · `+0x4C/+0x50` anims {anim* (forest-relative), ptr,
+  `+0x40/+0x44` curves · `+0x48` default texture transforms (20 bytes each, see Animation) · `+0x4C/+0x50` anims {anim* (forest-relative), ptr,
   name hash} · `+0x54/+0x58` float properties (count P, used by the anim flag area below).
 
 ## Animation (decoded 2026-12-21; reference `scripts/apkgfx/anim.py`, runtime `forest.c`)
@@ -49,18 +49,32 @@ Tools:
   Header (the file memory is the object; word 0 = type until the ctor writes the vtable): `+4` numFrames,
   `+8` nBones (= branch count), `+0xC` nTex (animated texture transforms), `+0x14` coefficient block
   (forest-relative). Many type-1 anims move no bone, only texture transforms (UV scrolling: not decoded yet).
-- Flags: one nibble per bone, bit 0 T, 1 R, 2 S, 3 a stream without coefficients (type 4 only, not used for the
-  pose). Flag words: type 1 after a per-bone table {u32 stream offset, u32 coefficient index (16-byte units)} at
-  `+0x18`; type 4 directly at `+0x18`. Streams follow the flag area of `(P + (nTex + nBones)·4 + 31) / 32` words.
-- Stream: u16 loop length, u16 n, u16 keys[n] (segment end frames). Frame f = int(time) mod loop; segment i =
-  first key > f (else n-1) (`CommonFindFrameIndex<u16>`), prev = key[i-1] or 0,
+- Flags: one nibble per bone, bit 0 T, 1 R, 2 S, 3 a stream without coefficients (visibility, not used for the
+  pose); then one nibble per texture transform (bit 0 offset, 1 angle, 2 scale). Flag words: type 1 after a per-bone
+  table {u32 stream offset, u32 coefficient index (16-byte units)} at `+0x18`; type 4 directly at `+0x18`. Streams
+  follow the flag area of `(P + (nTex + nBones)·4 + 31) / 32` words.
+- Order (`HandleGetPose`, both types): every bone's streams (T R S V) and coefficients (T R S) in sequence, then every
+  texture transform's (T R S). The type-1 table is for random access and agrees with that walk (checked at load).
+- Stream: u16 loop length, u16 n, u16 keys[n] (segment end frames). Frame f = int(time) mod loop; segment i from
+  `CommonFindFrameIndex<u16>`: n <= 4 the first key > f (else n-1); n > 4 a guess g = f·n / key[n-1], then a scan
+  forward from g (f >= key[g]: first key > f, else n-1) or back (first i <= g, going down, with key[i-1] <= f,
+  else 0). Same as the first key > f when keys ascend, but some texture channels repeat their keys (Turbine Loop:
+  1000 1006 1000 1006 …): only the exact search reads them as the game does. prev = key[i-1] or 0,
   u = (f - prev + frac(time)) / (key[i] - prev).
 - Type 1: per segment and component 4 floats a b c d, v = a·u³ + b·u² + c·u + d; T and S 48 bytes per segment,
   R 64. A bone's channels are consecutive (T, R, S) in both the streams and the coefficients.
 - Type 4: no table, bones packed in order. Per channel n segments of [d, c, b] plus one end point:
   v = d + c·u + b·u² + (next d - d - c - b)·u³ (T/S 3 floats each = n·36+12 bytes, R 4 = (3n+1)·16 bytes).
 - Rotations are quaternions (xyzw), normalised after evaluation (`SuQuaternion::Normalise`). Unanimated channels
-  take the tree's default pose. Checked: every channel continuous across its keys (one deliberate jump in Whale
+  take the tree's default pose.
+- **Texture transforms** (SuTextureTransform, 20 bytes: u, v offset, angle (radians), u, v scale; tree `+0x1C` count,
+  `+0x48` defaults; anim nTex = the tree's count). Channels T = u v (2 floats), R = angle (1), S = u v scale (2);
+  type 1: 32/16/32 bytes per segment, type 4: (3n+1)·8/4/8 bytes. `SuRenderTree::CalculateTextureTransforms` makes a
+  column-major GL texture matrix (c, s = cos, sin angle): m0 = su·c, m1 = -su·s, m4 = sv·s, m5 = sv·c,
+  m12 = 0.5 + c(u-0.5) - s(v-0.5) - sv·s, m13 = 0.5 - s(u-0.5) - c(v-0.5) - sv·c, m10 = m15 = 1 (at rest u' = u + u0,
+  v' = v - v0). `SuRenderMaterial::Set` loads matrix [primitive `+0x60` byte 0] into GL_TEXTURE (0xFF = identity).
+  Instances without an animation use the defaults (some are fixed offsets). Seen: UV scrolling (water, conveyor and
+  screen strips) and stepped atlas flipbooks (Jet Set Radio: v steps of 0.25 held for 20 frames); offset only. Checked: every channel continuous across its keys (one deliberate jump in Whale
   Lagoon's splash at the loop end); C and Python poses agree to float precision.
 
 **SuBranch:** u16 parent (0xFFFF = root), first child, next sibling, flags · `+8` hash · `+0xC` name* · `+0x10` blind.
@@ -100,8 +114,8 @@ inverse bind matrices.
 - `+0x20` nTextures, `+0x24` SuRenderTexture[] `{u8 flags (bits 0-1 S wrap, bits 2-3 T wrap: 0 clamp, 1 repeat;
   seen 0x85 both repeat, 0x84 S clamp + T repeat = road strips, 0x80 both clamp), …, +4 resource*}`.
   Only the first texture is bound (GLES1, one unit).
-- Primitive `+0x60` (PrimitiveProperties) byte 0: texture matrix index into the instance's animated texture
-  matrices (0xFF = identity), used for scrolling water and similar.
+- Primitive `+0x60` (PrimitiveProperties) byte 0: texture matrix index into the instance's texture matrices
+  (0xFF = identity; see Animation, texture transforms).
 - Seen: Icicle Valley 123 opaque, 50 blend, 2 alpha test, 23 two-sided; Sonic's car body is two-sided.
 
 **SuRenderTextureResource (0x14):** {name*, GL id, w/h bitfield, size, DDS* (sig)}.
@@ -172,12 +186,16 @@ same cells; `STTrack::Create`, `TrackCollisionFixup`) and a third blob. Blob ord
      animation (and >= 25% in those boxes). True duplicates 0.62-0.99, wrong-model tests at most 0.20.
    Branch names: `g_*`, `lodGroup#`, `lod#`, `group#` are exporter containers; any other name is an object
    (Anim_Tree_#, TURRET#, CLAW_#, chand#, ...). Kept: props the APK lacks (flames, light quads) and tiny props.
-4. Materials: modes above (done). Still open: the lit path's light setup (`SetupHWLights`) vs the DS light vectors;
-   texture matrices and their animation (the anims' nTex channels).
+4. Materials: modes above (done), texture matrices (done, 4c). Still open: the lit path's light setup
+   (`SetupHWLights`) vs the DS light vectors.
 4b. Branch animation (done, see Animation): `forest.c` keeps one node per branch of each animated tree (default local
    pose, default world and its inverse, channel offsets checked at load); prims under a moving branch carry its node.
    `sasr_forest_pose(ticks)` gives delta = animated world · default world⁻¹ per node; `hq_draw.c` draws those prims
    with delta × the scene matrix (static VBO untouched) and culls/sorts at the moved centre. Clock: `hq_track.c`
    counts the DS logic steps (frame tick counter 0x021141E8, also a fixed 60 Hz step) while the race object's
    pause byte (+0x78C) is clear, from model load; the marker carries it (`SasrGxNative.anim_ticks`).
+4c. Texture transforms (done): `forest.c` keeps a tree's transforms that are not the identity or that animate
+   (`SasrFoUvx`, defaults + channel offsets), primitives carry theirs (`SasrFoPrim.uvx`); `sasr_forest_uv(ticks)`
+   gives a 2x3 UV matrix each, `hq_draw.c` evaluates them once per tick and sets u_uvs/u_uvt per primitive (vertex
+   shader). 16 tracks: 247 primitives, 220 of them animated; C equals the Python decoder (≤ 5e-6).
 5. Racers: skinning + mapping the DS racer's pose/animation onto the APK skeleton (bone names Pelvis/Spine/…).

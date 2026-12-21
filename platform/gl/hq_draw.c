@@ -11,6 +11,9 @@
  * Animated branches (SasrFoPrim.node): the static buffer keeps the default pose; their primitives
  * get u_mvp = delta(node) x the scene matrix, delta posed once per animation tick
  * (sasr_forest_pose), and are culled/sorted at their moved centre.
+ * Texture transforms (SasrFoPrim.uvx: UV scrolling, atlas flipbooks, fixed offsets) are the GL
+ * texture matrix of SuRenderMaterial::Set: u_uvs/u_uvt (two rows of the 2x3 UV matrix,
+ * sasr_forest_uv, evaluated once per animation tick), identity for the other primitives.
  * Lighting is not applied yet (colour = vertex colour x material colour x texture). Opaque pixels
  * write alpha 1 (the 3D target's alpha is the layer's coverage for the 2D compositing); blended
  * ones leave the target's alpha alone. */
@@ -24,12 +27,14 @@
 static const char *k_vs =
     "attribute vec3 a_pos; attribute vec4 a_col; attribute vec2 a_uv;\n"
     "uniform HP mat4 u_mvp; uniform HP vec4 u_vp; uniform HP vec4 u_wb; uniform lowp vec4 u_mat;\n"
+    "uniform HP vec3 u_uvs; uniform HP vec3 u_uvt;\n"
     "varying lowp vec4 v_col; varying HP vec2 v_uv;\n"
     "void main() {\n"
     "  HP vec4 c = u_mvp * vec4(a_pos, 1.0);\n"
     "  HP float z = u_wb.x > 0.0 ? c.w - 2.0 * u_wb.x : c.z;\n"
     "  gl_Position = vec4(c.x * u_vp.x + c.w * u_vp.y, c.y * u_vp.z + c.w * u_vp.w, z, c.w);\n"
-    "  v_col = a_col * u_mat; v_uv = a_uv;\n"
+    "  HP vec3 t = vec3(a_uv, 1.0);\n"
+    "  v_col = a_col * u_mat; v_uv = vec2(dot(u_uvs, t), dot(u_uvt, t));\n"
     "}\n";
 /* u_cfg: x alpha-test threshold, y 1 = write alpha 1 (opaque modes). */
 static const char *k_fs =
@@ -43,7 +48,7 @@ static const char *k_fs =
     "}\n";
 
 static GLuint s_prog, s_white;
-static GLint u_mvp, u_vp, u_wb, u_mat, u_cfg, u_tex;
+static GLint u_mvp, u_vp, u_wb, u_mat, u_cfg, u_tex, u_uvs, u_uvt;
 static SasrForestModel *s_model;
 static GLuint s_vbo, s_ibo, *s_tex;
 static u8 *s_tex_wrap;       /* per texture: the SasrFoPrim.wrap set in GL + 0x10, 0 = unset, 0xFF = fixed (NPOT) */
@@ -55,6 +60,9 @@ static float *s_delta;       /* 12 per node: pose of s_pose_ticks */
 static float *s_node_mvp;    /* 16 per node, valid where s_node_stamp == s_stamp */
 static u32 *s_node_stamp, s_stamp, s_pose_ticks;
 static int s_posed;
+static float *s_uv;          /* 6 per texture transform: at s_uv_ticks */
+static u32 s_uv_ticks;
+static int s_uv_set;
 
 int hqd_init(HqdLinkFn link)
 {
@@ -69,6 +77,8 @@ int hqd_init(HqdLinkFn link)
     u_mat = p_glGetUniformLocation(s_prog, "u_mat");
     u_cfg = p_glGetUniformLocation(s_prog, "u_cfg");
     u_tex = p_glGetUniformLocation(s_prog, "u_tex");
+    u_uvs = p_glGetUniformLocation(s_prog, "u_uvs");
+    u_uvt = p_glGetUniformLocation(s_prog, "u_uvt");
     p_glUseProgram(s_prog);
     p_glUniform1i(u_tex, 0);
     p_glUseProgram(0);
@@ -88,7 +98,8 @@ static void drop_gl(void)
     if (s_ntex) p_glDeleteTextures(s_ntex, s_tex);
     s_vbo = s_ibo = 0;
     free(s_tex); free(s_tex_wrap); free(s_order); free(s_key);
-    free(s_delta); free(s_node_mvp); free(s_node_stamp);
+    free(s_delta); free(s_node_mvp); free(s_node_stamp); free(s_uv);
+    s_uv = NULL; s_uv_set = 0;
     s_tex = NULL; s_tex_wrap = NULL; s_order = NULL; s_key = NULL;
     s_delta = NULL; s_node_mvp = NULL; s_node_stamp = NULL; s_posed = 0;
     s_ntex = 0;
@@ -138,6 +149,7 @@ static void upload(SasrForestModel *m)
             s_delta = NULL; s_node_mvp = NULL; s_node_stamp = NULL;
         }
     }
+    s_uv = m->nuvx ? malloc(sizeof(float) * 6u * (size_t)m->nuvx) : NULL;
     if (s_ntex) p_glGenTextures(s_ntex, s_tex);
     p_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     u32 texels = 0;
@@ -241,6 +253,10 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin)
         sasr_forest_pose(m, n->anim_ticks, 0.0f, s_delta);
         s_pose_ticks = n->anim_ticks; s_posed = 1;
     }
+    if (s_uv && (!s_uv_set || (m->uvx_anim && n->anim_ticks != s_uv_ticks))) {
+        sasr_forest_uv(m, n->anim_ticks, 0.0f, s_uv);
+        s_uv_ticks = n->anim_ticks; s_uv_set = 1;
+    }
     if (anim && !++s_stamp) { memset(s_node_stamp, 0, sizeof(u32) * (size_t)m->nnode); s_stamp = 1; }
     /* LOD picks: entry i while the camera is closer than dist[i]. */
     u8 pick[256];
@@ -300,7 +316,9 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin)
     p_glFrontFace(GL_CCW);
     p_glCullFace(GL_BACK);
     p_glDepthFunc(GL_LESS);
-    int cull = -1, mode = -1, cur_node = -1;
+    int cull = -1, mode = -1, cur_node = -1, cur_uvx = -1;
+    p_glUniform3f(u_uvs, 1.0f, 0.0f, 0.0f);
+    p_glUniform3f(u_uvt, 0.0f, 1.0f, 0.0f);
     float cfg_x = -2.0f, cfg_y = -2.0f;
     u32 rgba = 0;
     int have_rgba = 0;
@@ -356,6 +374,14 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin)
         if (want_node != cur_node) {
             p_glUniformMatrix4fv(u_mvp, 1, GL_FALSE, want_node >= 0 ? node_mvp(want_node, mvp) : mvp);
             cur_node = want_node;
+        }
+        int want_uvx = s_uv && !(g_sasr_glr_exp & 0x2000000) ? P->uvx : -1;   /* debug: no texture transforms */
+        if (want_uvx != cur_uvx) {
+            static const float ident[6] = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+            const float *u = want_uvx >= 0 ? s_uv + 6 * want_uvx : ident;
+            p_glUniform3f(u_uvs, u[0], u[1], u[2]);
+            p_glUniform3f(u_uvt, u[3], u[4], u[5]);
+            cur_uvx = want_uvx;
         }
         p_glDrawElements(GL_TRIANGLES, (GLsizei)P->nidx, GL_UNSIGNED_SHORT, (const void *)(size_t)(P->ifirst * 2u));
     }

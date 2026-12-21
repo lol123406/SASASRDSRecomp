@@ -153,6 +153,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, glTexParameteri, (GLenum, GLenum, GLint)) \
     X(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
     X(void, glUniform1i, (GLint, GLint)) \
+    X(void, glUniform3f, (GLint, GLfloat, GLfloat, GLfloat)) \
     X(void, glUniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) \
     X(void, glUniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat *)) \
     X(void, glUseProgram, (GLuint)) \
