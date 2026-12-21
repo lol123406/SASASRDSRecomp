@@ -1,7 +1,8 @@
-// CONTROLS screen (replaces the game's CONFIG A/B/C picture screen): the DS race layout and
-// rumble (the game's own settings, saved to the DS save), the analog controls (steering, gas on
-// a trigger, camera stick: sasr/analog.h), then every input of a standard controller mapped to a
-// DS button (port settings, script native library 12, sasr/portcfg.h).
+// CONTROLS screen (replaces the game's CONFIG A/B/C picture screen): the on-screen touch
+// controls for devices without buttons (sasr/touchpad.h; first, so they are found by touch), the
+// DS race layout and rumble (the game's own settings, saved to the DS save), the analog controls
+// (steering, gas on a trigger, camera stick: sasr/analog.h), then every input of a standard
+// controller mapped to a DS button (port settings, script native library 12, sasr/portcfg.h).
 // Button changes take effect when the screen is left, so the screen itself never changes under
 // the player; leaving is refused while A, B or a direction has no button.
 // Build: scripts/ui/build_fe.py. Language: scripts/ui/smosc.py.
@@ -43,45 +44,59 @@ SPEED. ITS BUTTON ROW IS UNUSED."],
                  ["THE RIGHT STICK ONLY PRESSES
 ITS BUTTON ROWS.", "THE RIGHT STICK TURNS THE RACE
 CAMERA. DOWN LOOKS BEHIND."]];
-// rows: 0 race layout, 1 rumble, 2..4 analog, 5.. inputs, last = reset
-const AN_ROW = 2;
-const FIXED = 5;
+// touch rows: port settings SASR_CFG_TOUCH + SASR_TC_ENABLED / _SIZE
+const TC_FIRST = 13;
+const TC_NAMES = ["TOUCH BUTTONS", "TOUCH SIZE"];
+const TC_VALUES = [["OFF", "ON"], ["SMALL", "MEDIUM", "LARGE"]];
+const TC_HELP = [["NO BUTTONS ON THE SCREEN.
+FOR CONTROLLERS.", "STEER, GAS, BRAKE, ITEMS AND
+PAUSE ON THE SCREEN IN RACES."],
+                 ["SIZE OF THE ON-SCREEN BUTTONS.", "SIZE OF THE ON-SCREEN BUTTONS.", "SIZE OF THE ON-SCREEN BUTTONS."]];
+// rows: 0..1 touch, 2 race layout, 3 rumble, 4..6 analog, 7.. inputs, last = reset
+const LAYOUT_ROW = 2;
+const AN_ROW = 4;
+const FIXED = 7;
 
-var layout, rumble, layout0, rumble0, map, an, j, msg;
+var layout, rumble, layout0, rumble0, map, an, tc, j, msg;
 
 func row_count() { return FIXED + len(PADS) + 1; }
 func row_label(r) {
-    if (r == 0) { return "RACE LAYOUT"; }
-    if (r == 1) { return "RUMBLE"; }
+    if (r < LAYOUT_ROW) { return TC_NAMES[r]; }
+    if (r == LAYOUT_ROW) { return "RACE LAYOUT"; }
+    if (r == LAYOUT_ROW + 1) { return "RUMBLE"; }
     if (r < FIXED) { return AN_NAMES[r - AN_ROW]; }
     if (r == FIXED + len(PADS)) { return "RESET CONTROLS"; }
     return PADS[r - FIXED];
 }
 func row_max(r) {
-    if (r == 0) { return 3; }
-    if (r == 1) { return 2; }
+    if (r < LAYOUT_ROW) { return len(TC_VALUES[r]); }
+    if (r == LAYOUT_ROW) { return 3; }
+    if (r == LAYOUT_ROW + 1) { return 2; }
     if (r < FIXED) { return len(AN_VALUES[r - AN_ROW]); }
     if (r == FIXED + len(PADS)) { return 0; }
     return len(ACTS);
 }
 func row_pos(r) {
-    if (r == 0) { return layout; }
-    if (r == 1) { return rumble; }
+    if (r < LAYOUT_ROW) { return tc[r]; }
+    if (r == LAYOUT_ROW) { return layout; }
+    if (r == LAYOUT_ROW + 1) { return rumble; }
     if (r < FIXED) { return an[r - AN_ROW]; }
     if (r == FIXED + len(PADS)) { return 0; }
     return map[r - FIXED];
 }
 func row_value(r) {
-    if (r == 0) { return LAYOUTS[layout]; }
-    if (r == 1) { return ONOFF[rumble]; }
+    if (r < LAYOUT_ROW) { return TC_VALUES[r][tc[r]]; }
+    if (r == LAYOUT_ROW) { return LAYOUTS[layout]; }
+    if (r == LAYOUT_ROW + 1) { return ONOFF[rumble]; }
     if (r < FIXED) { return AN_VALUES[r - AN_ROW][an[r - AN_ROW]]; }
     if (r == FIXED + len(PADS)) { return ""; }
     return ACTS[map[r - FIXED]];
 }
 func row_help(r) {
     if (msg != nil) { return msg; }
-    if (r == 0) { return LAYOUT_HELP[layout]; }
-    if (r == 1) { return "VIBRATE ON HITS AND BUMPS."; }
+    if (r < LAYOUT_ROW) { return TC_HELP[r][tc[r]]; }
+    if (r == LAYOUT_ROW) { return LAYOUT_HELP[layout]; }
+    if (r == LAYOUT_ROW + 1) { return "VIBRATE ON HITS AND BUMPS."; }
     if (r < FIXED) { return AN_HELP[r - AN_ROW][an[r - AN_ROW]]; }
     if (r == FIXED + len(PADS)) { return "PRESS A TO PUT EVERY BUTTON\nAND ANALOG CONTROL BACK."; }
     v = map[r - FIXED];
@@ -92,8 +107,9 @@ func row_change(r, d) {
     v = row_pos(r) + d;
     n = row_max(r);
     if (n == 0 || v < 0 || v >= n) { return 0; }
-    if (r == 0) { layout = v; }
-    else if (r == 1) { rumble = v; }
+    if (r < LAYOUT_ROW) { tc[r] = v; }
+    else if (r == LAYOUT_ROW) { layout = v; }
+    else if (r == LAYOUT_ROW + 1) { rumble = v; }
     else if (r < FIXED) { an[r - AN_ROW] = v; }
     else { map[r - FIXED] = v; }
     return 1;
@@ -118,6 +134,12 @@ func load_map() {
     while (j < len(PADS)) { map[j] = Port_Get(PAD_FIRST + j); j = j + 1; }
     an = [Port_Get(AN_FIRST), Port_Get(AN_FIRST + 1), Port_Get(AN_FIRST + 2)];
 }
+// touch rows are kept by RESET CONTROLS (they belong to the device), so loaded once
+func load_touch() {
+    tc = [Port_Get(TC_FIRST), Port_Get(TC_FIRST + 1)];
+    if (tc[0] < 0) { tc[0] = 0; }
+    if (tc[1] < 0) { tc[1] = 1; }
+}
 
 // 1 if some input presses DS action a
 func mapped(a) {
@@ -140,6 +162,8 @@ func on_leave() {
     while (j < len(PADS)) { Port_Set(PAD_FIRST + j, map[j]); j = j + 1; }
     j = 0;
     while (j < len(AN_NAMES)) { Port_Set(AN_FIRST + j, an[j]); j = j + 1; }
+    Port_Set(TC_FIRST, tc[0]);
+    Port_Set(TC_FIRST + 1, tc[1]);
     Port_Save();
     if (layout != layout0 || rumble != rumble0) {
         n9_62(layout);
@@ -164,5 +188,6 @@ main {
     layout0 = layout;
     rumble0 = rumble;
     load_map();
+    load_touch();
     run_list();
 }

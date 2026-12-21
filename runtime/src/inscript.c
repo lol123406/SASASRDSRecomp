@@ -32,9 +32,9 @@ int sasr_inscript_parse(const char *spec)
                     for (int i = 0; i < 6; i++) if (!strcmp(k, k_axes[i])) ev.key = 200 + i;
                     ev.tx = atoi(eqs + 1);
                     if (ev.key >= 200) s_has_analog = 1;
-                } else if (k[0] == 'T') {
+                } else if (k[0] == 'T' || k[0] == 'P') {
                     char *dot;
-                    ev.key = 100;
+                    ev.key = k[0] == 'T' ? 100 : 101;
                     ev.tx = (int)strtol(k + 1, &dot, 10);
                     ev.ty = *dot == '.' ? atoi(dot + 1) : 0;
                 } else {
@@ -58,6 +58,7 @@ void sasr_inscript_apply(long frame, u32 *keys, int *touch, int *tx, int *ty)
     for (int i = 0; i < s_nev; i++) {
         const InputEv *ev = &s_ev[i];
         if (frame < ev->frame || frame >= ev->frame + ev->dur) continue;
+        if (ev->key == 101) continue;     /* window pointer: sasr_inscript_pointer */
         if (ev->key == 100) { *touch = 1; *tx = ev->tx; *ty = ev->ty; }
         else if (ev->key >= 200) ax[ev->key - 200] = (s16)ev->tx;
         else *keys |= 1u << ev->key;
@@ -66,4 +67,15 @@ void sasr_inscript_apply(long frame, u32 *keys, int *touch, int *tx, int *ty)
         g_sasr_analog.lx = ax[0]; g_sasr_analog.ly = ax[1]; g_sasr_analog.rx = ax[2];
         g_sasr_analog.ry = ax[3]; g_sasr_analog.lt = ax[4]; g_sasr_analog.rt = ax[5];
     }
+}
+
+int sasr_inscript_pointer(long frame, int *x, int *y)
+{
+    int on = 0;
+    for (int i = 0; i < s_nev; i++) {
+        const InputEv *ev = &s_ev[i];
+        if (ev->key != 101 || frame < ev->frame || frame >= ev->frame + ev->dur) continue;
+        *x = ev->tx; *y = ev->ty; on = 1;
+    }
+    return on;
 }

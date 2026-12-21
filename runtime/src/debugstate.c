@@ -13,7 +13,7 @@ static u32 fnv(const u8 *p, u32 n)
     return h;
 }
 
-/* Raw dump (main RAM, then VRAM) for byte-level comparison of two runs. */
+/* Raw dump (main RAM, VRAM, then DTCM) for byte-level comparison of two runs. */
 #include <stdio.h>
 void sasr_state_dump(const char *path)
 {
@@ -21,6 +21,7 @@ void sasr_state_dump(const char *path)
     if (!f) { SLOG_W("cannot write %s", path); return; }
     fwrite(g_main_ram, 1, SASR_MAIN_RAM_SIZE, f);
     fwrite(g_vram, 1, sizeof g_vram, f);
+    fwrite(g_dtcm, 1, SASR_DTCM_SIZE, f);
     fclose(f);
     SLOG_I("state dumped to %s", path);
 }

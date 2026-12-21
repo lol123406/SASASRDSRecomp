@@ -42,6 +42,7 @@
 #include "ui_layout.h"
 #include "ui_panels.h"
 #include "race_minimap.h"
+#include "touch_overlay.h"
 #include "sasr/minimap.h"
 #include "gl_renderer.h"
 
@@ -1303,6 +1304,29 @@ static void mm_latch(int top)
     }
 }
 
+/* On-screen touch controls (sasr/touchpad.h): mode and layout with the game stopped. While they
+ * are shown during the race HUD, the minimap moves up the left edge into the band between the
+ * held-item icon and the steering bar (shrunk if it does not fit), so the thumbs do not cover it. */
+static SasrTouchState s_tp;
+static int s_tp_map[4], s_tp_map_ok;
+static void touch_latch(int top, int W, int H)
+{
+    int race = s_layout == SASR_LAYOUT_RACE;
+    int hud = race && (s_lc.dispcnt[!top] & 0x400u) != 0;
+    const int *r = s_rect[1];
+    int pause_x = race ? (W - r[2]) / 2 + r[2] + H / 48 : 0;     /* right of the TIME / BEST strip */
+    sasr_touchpad_frame(race, hud, W, H, pause_x);
+    sasr_touchpad_get(&s_tp);
+    s_tp_map_ok = 0;
+    int y0, y1, rows = g_sasr_layout.timer_rows;
+    if (race && rows > 0 && rows < SASR_SCREEN_H && r[2] > 0 && sasr_touchpad_map_band(&y0, &y1)) {
+        int cut = r[3] * rows / SASR_SCREEN_H, mw = r[2], mh = r[3] - cut, avail = y1 - y0;
+        if (mh > avail) { mw = mw * avail / mh; mh = avail; }
+        s_tp_map[0] = r[0]; s_tp_map[1] = y1 - mh; s_tp_map[2] = mw; s_tp_map[3] = mh;
+        s_tp_map_ok = 1;
+    }
+}
+
 /* Race: the bottom screen as a transparent overlay. r = where the whole screen would be (touch
  * maps through it); its TIME / BEST strip (the first timer_rows rows) goes to the top centre at
  * the same scale, and the rows below it (the minimap) are drawn inside r: natively when the game's
@@ -1317,6 +1341,7 @@ static void draw_race_overlay(int e, const int r[4], int W, int H)
     if (!hud || rows <= 0 || rows >= SASR_SCREEN_H) { draw_tex_br(tex, r, W, H, 1, 0.0f, 1.0f, s_mm_up, s_mm_down); return; }
     int cut = r[3] * rows / SASR_SCREEN_H;
     int map[4] = { r[0], r[1] + cut, r[2], r[3] - cut };
+    if (s_tp_map_ok) memcpy(map, s_tp_map, sizeof map);       /* moved for the touch controls */
     int strip[4] = { (W - r[2]) / 2, 0, r[2], cut };
     float v = (float)rows / (float)SASR_SCREEN_H;
     if (s_mm_ok) race_minimap_draw(&s_mm, map, W, H, g_sasr_layout.map_follow, rows, g_sasr_layout.map_icon, s_mm_up, s_mm_down);
@@ -1777,6 +1802,7 @@ static void compose_latch(int W, int H)
     }
     for (int e = 0; e < 2; e++) { s_lc.dispcnt[e] = IO32(e ? 0x1000u : 0u); s_lc.frame[e] = NULL; }
     mm_latch(top);
+    touch_latch(top, W, H);
     if (s_layout == SASR_LAYOUT_BLANK || s_layout == SASR_LAYOUT_UI) return;   /* no 2D layer is drawn */
     /* The same choice as compose_issue's loop: copy exactly the layers it uploads. */
     for (int scr = 0; scr < 2; scr++) {
@@ -1826,6 +1852,7 @@ static void compose_issue(int W, int H)
         else if (overlay) draw_race_overlay(e, s_rect[scr], W, H);
         else draw_frame(e, s_rect[scr], W, H, 0, 0.0f, 1.0f);
     }
+    if (s_layout == SASR_LAYOUT_RACE) touch_overlay_draw(&s_tp, W, H, s_mm_up, s_mm_down);
     if (edges) dual_bars(W, H);
 }
 
@@ -1982,6 +2009,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     ui_layout_init();
     ui_panels_init(s_p3[P3_TOON].p, s_p3[P3_TOON].cfg, s_p3[P3_TOON].br);
     race_minimap_init(s_p3[P3_TOON].p, s_p3[P3_TOON].cfg, s_p3[P3_TOON].br);
+    touch_overlay_init(s_p3[P3_TOON].p, s_p3[P3_TOON].cfg, s_p3[P3_TOON].br);
     if (!edges_init()) SLOG_W("GL: DUAL edge colour unavailable (neutral bezel)");
 
     /* 3D target: wide enough for 16:9 from the start (reallocated if a wider frame comes). */

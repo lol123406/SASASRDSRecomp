@@ -19,6 +19,7 @@
 #include "sasr/gx.h"
 #include "sasr/fidelity.h"
 #include "sasr/inscript.h"
+#include "sasr/touchpad.h"
 #include "sasr/romfs.h"
 #include "sasr/save.h"
 #include "sasr/apk.h"
@@ -41,7 +42,7 @@ static long s_dump_every;
 static const char *s_dump_dir = "build/frames";
 
 static int s_dump3d, s_dump_polys = 6;     /* -dump3d: raw 3D buffer + the first s_dump_polys polygons (-dumppolys N) */
-static int s_gl, s_gl_visible = 1, s_gl_scale = 3, s_gl_lines, s_throttle = 1;
+static int s_gl, s_gl_visible = 1, s_gl_scale = 3, s_gl_lines, s_throttle = 1, s_win_w = 1280, s_win_h = 720;
 
 static void write_bmp(const char *path, const u32 *px, int w, int h)
 {
@@ -213,6 +214,23 @@ static void on_vblank(void *user)
         if (touch && !g_sasr_touch_down) { g_sasr_touch_down = 1; g_sasr_touch_x = tx; g_sasr_touch_y = ty; }
         if (!sasr_win_frame(s_throttle)) { SLOG_I("window closed at frame %ld", s_frames); exit(0); }
     }
+    {
+        /* On-screen touch controls: a scripted finger (Px.y, thousandths of the output), then the
+         * controls' DS keys (the window's mouse finger arrives through win_gl.c). */
+        static int s_script_finger;
+        int px, py;
+        SasrTouchState st;
+        sasr_touchpad_get(&st);
+        if (sasr_inscript_pointer(s_frames, &px, &py) && st.W > 0) {
+            float x = (float)px * (float)st.W / 1000.0f, y = (float)py * (float)st.H / 1000.0f;
+            if (s_script_finger) sasr_touchpad_pointer(9, SASR_TP_PTR_MOVE, x, y);
+            else s_script_finger = sasr_touchpad_pointer(9, SASR_TP_PTR_DOWN, x, y);
+        } else if (s_script_finger) {
+            sasr_touchpad_pointer(9, SASR_TP_PTR_UP, 0.0f, 0.0f);
+            s_script_finger = 0;
+        }
+        g_sasr_keys |= sasr_touchpad_keys();
+    }
     int want = s_dump_every > 0 && s_frames % s_dump_every == 0;
     for (int i = 0; i < s_ndump && !want; i++) want = s_dump_list[i] == s_frames;
     if (want) { dump_frame(s_frames); if (s_gl) dump_gl(s_frames); }
@@ -339,6 +357,13 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "-clearbd") && i + 1 < argc) { const char *a = argv[++i]; g_sasr_video_layout[a[0] == '1' || a[0] == 'B'].clear_backdrop = 1; }
         else if (!strcmp(argv[i], "-scale") && i + 1 < argc) s_gl_scale = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-winsize") && i + 1 < argc) {   /* output size WxH (other device aspects) */
+            const char *v = argv[++i];
+            s_win_w = atoi(v);
+            const char *x = strchr(v, 'x');
+            s_win_h = x ? atoi(x + 1) : s_win_h;
+            if (s_win_w < 256 || s_win_h < 192) { s_win_w = 1280; s_win_h = 720; }
+        }
         else if (!strcmp(argv[i], "-lines") && i + 1 < argc) s_gl_lines = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-input") && i + 1 < argc) { if (!sasr_inscript_parse(argv[++i])) return 2; }
         else if (!strcmp(argv[i], "-dumpevery") && i + 1 < argc) s_dump_every = atol(argv[++i]);
@@ -451,7 +476,7 @@ int main(int argc, char **argv)
     sasr_hq_report();
 
     if (s_gl) {
-        if (!sasr_win_open(1280, 720, s_gl_visible, s_gl_scale, s_gl_lines)) { fprintf(stderr, "GL window failed\n"); return 1; }
+        if (!sasr_win_open(s_win_w, s_win_h, s_gl_visible, s_gl_scale, s_gl_lines)) { fprintf(stderr, "GL window failed\n"); return 1; }
         g_sasr_video_gpu3d = 1;
     }
     /* Sound: a WAV file (offline, every sample kept) or live playback in the visible window. */

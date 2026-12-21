@@ -4,7 +4,7 @@
      versionName/versionCode: bump both for each beta (the beta build names the APK after them).
      MANAGE_EXTERNAL_STORAGE: only asked for on API 30+ if legacy access to games/sasr is refused. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.sasr.recomp" android:versionCode="2" android:versionName="0.2.0-beta1">
+    package="com.sasr.recomp" android:versionCode="3" android:versionName="0.2.0-beta2">
     <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="28" />
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />

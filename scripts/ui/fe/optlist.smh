@@ -12,13 +12,22 @@
 
 global g_ScreenStackDepth = 0xcbfbea43;
 global g_ScreenStack = 0x87cda544;
+global g_PromptBack = 0xcc10b6c8;      // FE_Background's touch BACK / OK prompts (bottom bar)
+global g_PromptOK = 0x9c529ad1;
 
 // OPTIONS_MENU_BOT race-rules rows: label / value text objects, cursor keyframes
 const LABELS = [0x60163cdb, 0x0ab9d399, 0xae05d08a, 0x1433d47e, 0x4ba0010d];
 const VALUES = [0x7a523b72, 0x782de0a4, 0xdd79323c, 0xd1a24606, 0x3d0e276b];
 const CURPOS = [u"POS01", u"POS02", u"POS03", u"POS04", u"POS05"];
+// touch: per visible row, the scene objects a tap on that row hits (FE_Race_rules k1), and the
+// value arrows (left, right)
+const ROW_HIT = [[0xf9818f49, 0xf9818f49, 0x6f376fb1], [0x9db0140f, 0xfb798ca8, 0x24b30970],
+                 [0xa21ac8cc, 0xceb5bcb8, 0xb557635c], [0x6e1e907e, 0xb2611318, 0x9e48f535],
+                 [0xf5e9d1c4, 0x7f2bc6da, 0x42336a7e]];
+const ARROW_L = 0xff8836d2;
+const ARROW_R = 0x15055e0c;
 
-var done, sel, top, i, n, v, labbuf, valbuf, helpbuf, titlebuf;
+var done, sel, top, i, n, v, labbuf, valbuf, helpbuf, titlebuf, tx, ty, ti, tj;
 
 func setText(obj, buf, text) {
     n5_17(buf, text);
@@ -114,6 +123,39 @@ func leave() {
     go_back(BACK_TO);
 }
 
+// Touch (as the game's Race Rules screen): a tap on a value arrow changes the value, on another
+// row selects it, on the selected row is A. A tap on the first / last visible row scrolls the list
+// by one when there is more above / below, so every row can be reached by touch alone.
+func touch_row(r) {
+    if (r != sel) {
+        Sfx_Play(u"Move");
+        sel = r;
+        if (sel == top && top > 0) { top = top - 1; }
+        if (sel == top + 4 && top + 5 < row_count()) { top = top + 1; }
+        draw();
+        return;
+    }
+    row_confirm(sel);
+}
+
+func touch() {
+    tx = n3_25();
+    ty = n3_26();
+    if (n0_28(toint(tx), toint(ty), hashof(ARROW_L))) { change(-1); return; }
+    if (n0_28(toint(tx), toint(ty), hashof(ARROW_R))) { change(1); return; }
+    ti = 0;
+    while (ti < 5) {
+        if (top + ti < row_count()) {
+            tj = 0;
+            while (tj < len(ROW_HIT[ti])) {
+                if (n0_30(toint(tx), toint(ty), hashof(ROW_HIT[ti][tj]))) { touch_row(top + ti); return; }
+                tj = tj + 1;
+            }
+        }
+        ti = ti + 1;
+    }
+}
+
 func update() {
     if (n3_16()) { move(-1); return; }
     if (n3_17()) { move(1); return; }
@@ -121,6 +163,9 @@ func update() {
     if (n3_19()) { change(1); return; }
     if (Input_Back()) { leave(); return; }
     if (Input_Confirm()) { row_confirm(sel); return; }
+    if (g_PromptBack == 1) { leave(); return; }
+    if (g_PromptOK == 1) { row_confirm(sel); return; }
+    if (n3_24()) { touch(); return; }
 }
 
 func free_buffers() {

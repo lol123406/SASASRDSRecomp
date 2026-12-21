@@ -49,6 +49,7 @@
 #include "sasr/runtime.h"
 #include "sasr/video.h"
 #include "sasr/inscript.h"
+#include "sasr/touchpad.h"
 #include "sasr/romfs.h"
 #include "sasr/save.h"
 #include "sasr/sound.h"
@@ -185,6 +186,7 @@ static double s_emu_ms, s_wait_ms, s_gl_ms, s_swap_ms;  /* s_gl/s_swap: glue thr
  * s_btn_tap: buttons pressed since the game last took its keys, so a tap released within one frame
  * (the Shield's Back key sends down + up together) is still seen for a frame. */
 static volatile u32 s_btn_keys, s_axis_keys, s_script_keys, s_btn_tap;
+static volatile u32 s_touch_keys;   /* on-screen touch controls' DS keys (sasr/touchpad.h), game thread */
 /* digital-only triggers (L2/R2 sent as keys, no axis): count as fully pressed analog triggers.
  * Pads that send both (a key past some pull plus the axis) use the axis once it has been seen. */
 static volatile int s_lt_key, s_rt_key, s_trig_axis;
@@ -213,8 +215,23 @@ static void frame_input(void)
     int script = sasr_inscript_count() > 0;
     if (script) sasr_inscript_apply(s_frames, &keys, &touch, &tx, &ty);
     s_script_keys = keys;
+    if (script) {   /* scripted finger on the touch controls (Px.y), as on the host */
+        static int s_script_finger;
+        int px, py;
+        SasrTouchState st;
+        sasr_touchpad_get(&st);
+        if (sasr_inscript_pointer(s_frames, &px, &py) && st.W > 0) {
+            float x = (float)px * (float)st.W / 1000.0f, y = (float)py * (float)st.H / 1000.0f;
+            if (s_script_finger) sasr_touchpad_pointer(9, SASR_TP_PTR_MOVE, x, y);
+            else s_script_finger = sasr_touchpad_pointer(9, SASR_TP_PTR_DOWN, x, y);
+        } else if (s_script_finger) {
+            sasr_touchpad_pointer(9, SASR_TP_PTR_UP, 0.0f, 0.0f);
+            s_script_finger = 0;
+        }
+    }
+    s_touch_keys = sasr_touchpad_keys();
     u32 tap = __atomic_exchange_n(&s_btn_tap, 0u, __ATOMIC_ACQ_REL);
-    g_sasr_keys = sasr_portcfg_pad_keys(s_btn_keys | s_axis_keys | tap) | keys;
+    g_sasr_keys = sasr_portcfg_pad_keys(s_btn_keys | s_axis_keys | tap) | keys | s_touch_keys;
     if (s_key_log && tap) SLOG_I("keys: frame %ld pad taps %08X -> DS %08X", s_frames, tap, g_sasr_keys);
     if (!script) return;
     if (touch) { g_sasr_touch_x = tx; g_sasr_touch_y = ty; g_sasr_touch_down = 1; }
@@ -546,7 +563,47 @@ static u32 axis_dirs(float x, float y, int up, int down, int left, int right)
 
 static float stronger(float a, float b) { return (a < 0 ? -a : a) >= (b < 0 ? -b : b) ? a : b; }
 
-static void update_keys(void) { g_sasr_keys = sasr_portcfg_pad_keys(s_btn_keys | s_axis_keys | s_btn_tap) | s_script_keys; }
+static void update_keys(void) { g_sasr_keys = sasr_portcfg_pad_keys(s_btn_keys | s_axis_keys | s_btn_tap) | s_script_keys | s_touch_keys; }
+
+/* Touch screen while the on-screen touch controls are shown (sasr/touchpad.h): every finger goes
+ * to them; one finger they do not own (MENU mode only) can still be the DS touch. */
+static int32_t s_ds_finger = -1;
+static void ds_touch_at(float x, float y)
+{
+    int tx, ty;
+    if (sasr_glr_touch(x, y, &tx, &ty)) { g_sasr_touch_x = tx; g_sasr_touch_y = ty; g_sasr_touch_down = 1; }
+    else g_sasr_touch_down = 0;
+}
+
+static void touch_controls_event(AInputEvent *ev, int32_t act)
+{
+    int32_t a = act & AMOTION_EVENT_ACTION_MASK;
+    size_t idx = (size_t)((act & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+    if (a == AMOTION_EVENT_ACTION_CANCEL) {
+        sasr_touchpad_reset();
+        s_ds_finger = -1; g_sasr_touch_down = 0;
+        return;
+    }
+    if (a == AMOTION_EVENT_ACTION_MOVE) {
+        for (size_t i = 0; i < AMotionEvent_getPointerCount(ev); i++) {
+            int32_t id = AMotionEvent_getPointerId(ev, i);
+            float x = AMotionEvent_getX(ev, i), y = AMotionEvent_getY(ev, i);
+            if (id == s_ds_finger) ds_touch_at(x, y);
+            else sasr_touchpad_pointer(id, SASR_TP_PTR_MOVE, x, y);
+        }
+        return;
+    }
+    if (idx >= AMotionEvent_getPointerCount(ev)) return;
+    int32_t id = AMotionEvent_getPointerId(ev, idx);
+    float x = AMotionEvent_getX(ev, idx), y = AMotionEvent_getY(ev, idx);
+    if (a == AMOTION_EVENT_ACTION_DOWN || a == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+        if (!sasr_touchpad_pointer(id, SASR_TP_PTR_DOWN, x, y) && s_ds_finger < 0) { s_ds_finger = id; ds_touch_at(x, y); }
+    } else if (a == AMOTION_EVENT_ACTION_UP || a == AMOTION_EVENT_ACTION_POINTER_UP) {
+        if (id == s_ds_finger) { s_ds_finger = -1; g_sasr_touch_down = 0; }
+        else sasr_touchpad_pointer(id, SASR_TP_PTR_UP, x, y);
+        if (a == AMOTION_EVENT_ACTION_UP) sasr_touchpad_reset();   /* last finger up: nothing can stay held */
+    }
+}
 
 static int32_t on_input(struct android_app *app, AInputEvent *ev)
 {
@@ -597,6 +654,10 @@ static int32_t on_input(struct android_app *app, AInputEvent *ev)
         return 1;
     }
     if ((src & AINPUT_SOURCE_TOUCHSCREEN) == AINPUT_SOURCE_TOUCHSCREEN) {
+        if (sasr_touchpad_active() || s_ds_finger >= 0) {
+            touch_controls_event(ev, AMotionEvent_getAction(ev));
+            return 1;
+        }
         int32_t act = AMotionEvent_getAction(ev) & AMOTION_EVENT_ACTION_MASK;
         if (act == AMOTION_EVENT_ACTION_UP || act == AMOTION_EVENT_ACTION_CANCEL) { g_sasr_touch_down = 0; return 1; }
         int tx, ty;
@@ -627,7 +688,8 @@ static void on_cmd(struct android_app *app, int32_t cmd)
     case APP_CMD_STOP: case APP_CMD_DESTROY: sasr_save_flush(); break;
     case APP_CMD_GAINED_FOCUS: s_focused = 1; break;
     case APP_CMD_LOST_FOCUS: s_focused = 0; s_btn_keys = s_axis_keys = s_btn_tap = 0; s_lt_key = s_rt_key = 0;
-        s_lt_axis = s_rt_axis = 0; memset((void *)&g_sasr_analog, 0, sizeof g_sasr_analog); update_keys(); g_sasr_touch_down = 0; break;
+        s_lt_axis = s_rt_axis = 0; memset((void *)&g_sasr_analog, 0, sizeof g_sasr_analog); update_keys(); g_sasr_touch_down = 0;
+        sasr_touchpad_reset(); s_ds_finger = -1; break;
     default: break;
     }
 }

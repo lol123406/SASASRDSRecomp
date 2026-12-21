@@ -11,6 +11,7 @@
 #include <string.h>
 #include "sasr/runtime.h"
 #include "sasr/portcfg.h"
+#include "sasr/touchpad.h"
 #include "sasr/analog.h"
 #include "sasr/hq.h"
 #include "../gl/sasr_gl.h"
@@ -63,6 +64,19 @@ static void mouse_touch(LPARAM lp, int down)
 {
     int mx = (short)LOWORD(lp), my = (short)HIWORD(lp);
     int tx, ty;
+    /* The mouse is one finger for the on-screen touch controls (sasr/touchpad.h) when they are
+     * shown; what they own never becomes a DS touch. */
+    static int s_tp_finger;
+    if (s_tp_finger) {
+        sasr_touchpad_pointer(0, down ? SASR_TP_PTR_MOVE : SASR_TP_PTR_UP, (float)mx, (float)my);
+        s_tp_finger = down;
+        s_touch = 0;
+        return;
+    }
+    if (down && !s_touch && sasr_touchpad_pointer(0, SASR_TP_PTR_DOWN, (float)mx, (float)my)) {
+        s_tp_finger = 1;
+        return;
+    }
     s_touch = 0;
     if (!down || !sasr_glr_touch((float)mx, (float)my, &tx, &ty)) return;
     s_touch = 1; s_tx = tx; s_ty = ty;
@@ -89,7 +103,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == VK_TAB) s_fast = 0;
         s_keys &= ~key_bit(wp);
         return 0;
-    case WM_KILLFOCUS: s_keys = 0; s_fast = 0; s_touch = 0; return 0;
+    case WM_KILLFOCUS: s_keys = 0; s_fast = 0; s_touch = 0; sasr_touchpad_reset(); return 0;
     case WM_LBUTTONDOWN: SetCapture(hwnd); mouse_touch(lp, 1); return 0;
     case WM_MOUSEMOVE: if (wp & MK_LBUTTON) mouse_touch(lp, 1); return 0;
     case WM_LBUTTONUP: ReleaseCapture(); mouse_touch(lp, 0); return 0;

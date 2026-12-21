@@ -176,10 +176,11 @@ def add_scene(doc, work):
               txtr('GP_ARROW_R', 'GP_ARROW_R_TEX', 196, 240, 62, 16, 16)]
     name = text('GP_NAME', 196, 18, 163)
     page = text('GP_PAGE', 196, 206, 163)
-    # intro / outro (n0_8 anim pairs, the same names as the menu lists): slide in from the right
+    # intro / outro (n0_8 anim pairs, the same names as the menu lists): slide in from the right in
+    # 8 frames (the game's own panels take 5-8; 20 felt slow, user report)
     grid = grop('GP_GRID', cells + [cur] + arrows + [name, page],
-                [key('OFF', 0, 0, 0, False), key('0x87ea5032', 10, 256, 0), key('0xd5af5591', 30, 0, 0),
-                 key('0xcf96ea4e', 35, 0, 0), key('0x06d2f3e6', 55, -256, 0)])
+                [key('OFF', 0, 0, 0, False), key('0x87ea5032', 10, 256, 0), key('0xd5af5591', 18, 0, 0),
+                 key('0xcf96ea4e', 23, 0, 0), key('0x06d2f3e6', 31, -256, 0)])
     roots.append(grid)
     doc['scenes']['scenes'].append({'name': 'GP_CUPS_BOT', 'width': 256, 'height': 192, 'roots': roots})
 

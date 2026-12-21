@@ -17,6 +17,7 @@
 #include "sasr/runtime.h"
 #include "sasr/analog.h"
 #include "sasr/portcfg.h"
+#include "sasr/touchpad.h"
 
 void O_02027294(Cpu *c);
 void O_020CD078(Cpu *c);
@@ -59,8 +60,12 @@ void hle_racer_set_controls(Cpu *c)
         }
     }
     float s = sasr_portcfg_get(SASR_CFG_ANALOG + SASR_AN_STEER) ? stick_axis(g_sasr_analog.lx) : 0.0f;
+    s32 touch_steer;
+    int touch = sasr_touchpad_steer(&touch_steer);   /* on-screen steering slider (sasr/touchpad.h) */
+    sasr_touchpad_player(racer);
     O_02027294(c);
-    if (s != 0.0f) wr32(racer + R_STEER, (u32)(s32)lrintf(s * 4096.0f));
+    if (touch) wr32(racer + R_STEER, (u32)touch_steer);
+    else if (s != 0.0f) wr32(racer + R_STEER, (u32)(s32)lrintf(s * 4096.0f));
 }
 
 /* ------------------------------------------------------------------ camera */

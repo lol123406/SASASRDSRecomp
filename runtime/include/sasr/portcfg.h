@@ -49,7 +49,7 @@ enum {
  * official-APK asset switches SASR_CFG_HQ + class (sasr/hq.h: 0 tracks, 1 racers, 2 audio; values
  * 0 DS, 1 APK; default 1), and read-only SASR_CFG_HQ_AVAIL + class = 1 when that class can be used
  * (APK found and supported; a menu greys the switch out otherwise; setting it changes nothing).
- * Analog controls (sasr/analog.h), ids SASR_CFG_ANALOG + n. */
+ * Analog controls (sasr/analog.h), ids SASR_CFG_ANALOG + n; touch controls SASR_CFG_TOUCH + n. */
 enum {
     SASR_AN_STEER,          /* left stick steers: 0 off (digital), 1 on */
     SASR_AN_GAS,            /* analog gas: 0 off, 1 right trigger, 2 left trigger */
@@ -57,6 +57,14 @@ enum {
     SASR_AN_COUNT
 };
 #define SASR_CFG_ANALOG 10
+/* On-screen touch controls in races (sasr/touchpad.h), ids SASR_CFG_TOUCH + n. Not part of the
+ * controller reset (defaults group 1): they belong to the device, not to the button map. */
+enum {
+    SASR_TC_ENABLED,        /* 0 off (default), 1 on */
+    SASR_TC_SIZE,           /* 0 small, 1 medium (default), 2 large */
+    SASR_TC_COUNT
+};
+#define SASR_CFG_TOUCH 13
 #define SASR_CFG_HQ 16
 #define SASR_CFG_HQ_AVAIL 24
 #define SASR_CFG_PAD 32

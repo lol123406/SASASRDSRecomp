@@ -57,6 +57,13 @@ static const struct { const char *key; int count, def; } k_an[SASR_AN_COUNT] = {
 };
 static volatile int s_an[SASR_AN_COUNT] = { 1, 1, 1 };
 
+/* Touch controls (sasr/touchpad.h): off by default, the menus are touch-navigable to turn them on */
+static const struct { const char *key; int count, def; } k_tc[SASR_TC_COUNT] = {
+    [SASR_TC_ENABLED] = { "touch.enabled", 2, 0 },
+    [SASR_TC_SIZE]    = { "touch.size",    3, 1 },
+};
+static volatile int s_tc[SASR_TC_COUNT] = { 0, 1 };
+
 /* Defaults until sasr_portcfg_load (headless tools may never call it). */
 static int s_vid[SASR_VID_COUNT] = { 0, 1, 1, 1, 0, 1 };
 static u8 s_pad[SASR_PAD_COUNT];
@@ -114,6 +121,8 @@ static void parse_line(char *line)
         if (!strcmp(k, k_hq_key[i])) { s_hq[i] = clampv(atoi(v), 2); return; }
     for (int i = 0; i < SASR_AN_COUNT; i++)
         if (!strcmp(k, k_an[i].key)) { s_an[i] = clampv(atoi(v), k_an[i].count); return; }
+    for (int i = 0; i < SASR_TC_COUNT; i++)
+        if (!strcmp(k, k_tc[i].key)) { s_tc[i] = clampv(atoi(v), k_tc[i].count); return; }
     for (int i = 0; i < SASR_PAD_COUNT; i++)
         if (!strcmp(k, k_pad_key[i])) {
             for (int a = 0; a < SASR_ACT_COUNT; a++)
@@ -127,6 +136,7 @@ void sasr_portcfg_load(const char *path)
     for (int i = 0; i < SASR_VID_COUNT; i++) s_vid[i] = k_vid[i].def;
     for (int i = 0; i < SASR_HQ_COUNT; i++) s_hq[i] = 1;
     for (int i = 0; i < SASR_AN_COUNT; i++) s_an[i] = k_an[i].def;
+    for (int i = 0; i < SASR_TC_COUNT; i++) s_tc[i] = k_tc[i].def;
     memcpy(s_pad, k_pad_def, sizeof s_pad);
     s_pad_init = 1;
     s_path[0] = 0;
@@ -161,6 +171,8 @@ int sasr_portcfg_save(void)
     for (int i = 0; i < SASR_PAD_COUNT; i++) fprintf(f, "%s = %s\n", k_pad_key[i], k_act_name[s_pad[i]]);
     fprintf(f, "# analog: steer 0-1 (left stick), gas 0 off 1 right trigger 2 left trigger, camera_stick 0-1 (right stick)\n");
     for (int i = 0; i < SASR_AN_COUNT; i++) fprintf(f, "%s = %d\n", k_an[i].key, s_an[i]);
+    fprintf(f, "# on-screen touch controls in races: enabled 0-1, size 0 small 1 medium 2 large\n");
+    for (int i = 0; i < SASR_TC_COUNT; i++) fprintf(f, "%s = %d\n", k_tc[i].key, s_tc[i]);
     int ok = fclose(f) == 0;
     remove(s_path);   /* Windows rename does not replace */
     if (ok) ok = rename(tmp, s_path) == 0;
@@ -172,6 +184,7 @@ int sasr_portcfg_count(int id)
 {
     if (id >= 0 && id < SASR_VID_COUNT) return k_vid[id].count;
     if (id >= SASR_CFG_ANALOG && id < SASR_CFG_ANALOG + SASR_AN_COUNT) return k_an[id - SASR_CFG_ANALOG].count;
+    if (id >= SASR_CFG_TOUCH && id < SASR_CFG_TOUCH + SASR_TC_COUNT) return k_tc[id - SASR_CFG_TOUCH].count;
     if (id >= SASR_CFG_HQ && id < SASR_CFG_HQ + SASR_HQ_COUNT) return 2;
     if (id >= SASR_CFG_HQ_AVAIL && id < SASR_CFG_HQ_AVAIL + SASR_HQ_COUNT) return 2;
     if (id >= SASR_CFG_PAD && id < SASR_CFG_PAD + SASR_PAD_COUNT) return SASR_ACT_COUNT;
@@ -184,6 +197,7 @@ int sasr_portcfg_get(int id)
     if (id == SASR_VID_FIDELITY) return sasr_fidelity_level();   /* also set by debug options */
     if (id >= 0 && id < SASR_VID_COUNT) return s_vid[id];
     if (id >= SASR_CFG_ANALOG && id < SASR_CFG_ANALOG + SASR_AN_COUNT) return s_an[id - SASR_CFG_ANALOG];
+    if (id >= SASR_CFG_TOUCH && id < SASR_CFG_TOUCH + SASR_TC_COUNT) return s_tc[id - SASR_CFG_TOUCH];
     if (id >= SASR_CFG_HQ && id < SASR_CFG_HQ + SASR_HQ_COUNT) return s_hq[id - SASR_CFG_HQ];
     if (id >= SASR_CFG_HQ_AVAIL && id < SASR_CFG_HQ_AVAIL + SASR_HQ_COUNT) return sasr_hq_available(id - SASR_CFG_HQ_AVAIL);
     if (id >= SASR_CFG_PAD && id < SASR_CFG_PAD + SASR_PAD_COUNT) return s_pad[id - SASR_CFG_PAD];
@@ -200,6 +214,8 @@ int sasr_portcfg_set(int id, int value)
     }
     if (id >= SASR_CFG_ANALOG && id < SASR_CFG_ANALOG + SASR_AN_COUNT)
         return s_an[id - SASR_CFG_ANALOG] = clampv(value, k_an[id - SASR_CFG_ANALOG].count);
+    if (id >= SASR_CFG_TOUCH && id < SASR_CFG_TOUCH + SASR_TC_COUNT)
+        return s_tc[id - SASR_CFG_TOUCH] = clampv(value, k_tc[id - SASR_CFG_TOUCH].count);
     if (id >= SASR_CFG_HQ && id < SASR_CFG_HQ + SASR_HQ_COUNT) {
         /* Picked up by the users (snd_music.c checks every driver interval). */
         return s_hq[id - SASR_CFG_HQ] = clampv(value, 2);

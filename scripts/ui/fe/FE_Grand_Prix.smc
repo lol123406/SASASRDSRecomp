@@ -43,7 +43,8 @@ const PORTDIR = "Resource/SumoToolResources/PortTextures/";
 const TOP = 0x6e9460c3;                  // MAIN_MENU_TOP group: picture 0x04a4a3b2, text 0xb2824ab8
 const PER_PAGE = 6;
 
-var done, sel, page, i, c, n, t, row, col, pagebuf, tracks, a, b, cc, d;
+var done, sel, page, i, c, n, t, row, col, pagebuf, tracks, a, b, cc, d, tx, ty;
+const CELL_BG = [u"GP_CELL0_BG", u"GP_CELL1_BG", u"GP_CELL2_BG", u"GP_CELL3_BG", u"GP_CELL4_BG", u"GP_CELL5_BG"];
 
 func unlocked(k) {
     if (k >= SAVED_CUPS) { return 1; }
@@ -241,6 +242,24 @@ func confirm() {
     Screen_Goto(u"SetupInGameData");
 }
 
+// Touch (as the game's menus: n3_24 = new tap, n0_30 = tap on a scene object): a cup cell
+// selects that cup, the selected cup again starts it; the page arrows turn the page.
+func touch() {
+    tx = toint(n3_25());
+    ty = toint(n3_26());
+    if (page > 0 && n0_30(tx, ty, hashof(u"GP_ARROW_L"))) { go((page - 1) * PER_PAGE); return; }
+    if (page + 1 < page_count() && n0_30(tx, ty, hashof(u"GP_ARROW_R"))) { go((page + 1) * PER_PAGE); return; }
+    i = 0;
+    while (i < PER_PAGE) {
+        c = page * PER_PAGE + i;
+        if (c < len(CUPS) && n0_30(tx, ty, hashof(CELL_BG[i]))) {
+            if (c == sel) { confirm(); } else { go(c); }
+            return;
+        }
+        i = i + 1;
+    }
+}
+
 func update() {
     if (n3_16()) { move(0, -1); return; }
     if (n3_17()) { move(0, 1); return; }
@@ -250,6 +269,7 @@ func update() {
     if (Input_Back()) { back(); return; }
     if (g_PromptBack == 1) { back(); return; }
     if (g_PromptOK == 1) { confirm(); return; }
+    if (n3_24()) { touch(); return; }
 }
 
 func Exit() {
