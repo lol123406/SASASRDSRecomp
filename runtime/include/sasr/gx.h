@@ -18,7 +18,10 @@
 
 #define SASR_GX_HW_POLYS 2048           /* hardware polygon RAM */
 #define SASR_GX_HW_VERTS 6144           /* hardware vertex RAM (stored polygons; strips share) */
-#define SASR_GX_MAX_BUDGET 3            /* largest g_sasr_gx_budget */
+#define SASR_GX_MAX_BUDGET 9            /* largest g_sasr_gx_budget (list capacity; BSS, pages
+                                           are only committed as far as a list actually fills) */
+#define SASR_GX_XP_BUDGET 9             /* track expansions: an M&M track is drawn whole, as M&M
+                                           does (city needs ~17k polygons in view, forest ~10k) */
 #define SASR_GX_MAX_POLYS (SASR_GX_HW_POLYS * SASR_GX_MAX_BUDGET)   /* list capacity */
 #define SASR_GX_MAX_VERTS (SASR_GX_HW_VERTS * SASR_GX_MAX_BUDGET)
 #define SASR_GX_MAX_CLIPPED_VERTS 10    /* a quad clipped by 6 planes */
@@ -118,6 +121,9 @@ extern s32 g_sasr_gx_src_x;
  * (sasr/fidelity.h), which draws more of the scene than the DS could hold. The RAM_COUNT register
  * the game reads stays capped at the hardware values. */
 extern int g_sasr_gx_budget;
+/* Applies a larger g_sasr_gx_budget to the list being built already, if it has dropped nothing yet
+ * (so a list is never split); e.g. the first list of a race, begun before the budget was chosen. */
+void sasr_gx_budget_raise(void);
 extern u32 g_sasr_gx_peak[2];    /* debug: largest list (polygons, vertex RAM) since the user reset it */
 
 /* Adds a native draw to the list being built (n->at_poly, vp and proj are filled in here).

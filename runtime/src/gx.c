@@ -6,6 +6,7 @@
  * never stalled, so SWAP_BUFFERS closes the frame being built into a pending slot at once and later
  * commands go into the next frame. At VBlank the pending frame becomes the render frame. */
 #include <string.h>
+#include <stddef.h>
 #include "sasr/runtime.h"
 #include "sasr/gx.h"
 
@@ -84,6 +85,7 @@ static SasrGxVertex s_prim[4];
 static u32 s_vtx_count;             /* vertex RAM usage, counted like the hardware (stored polygons only) */
 int g_sasr_gx_budget = 1;
 static u32 s_poly_limit = SASR_GX_HW_POLYS, s_vert_limit = SASR_GX_HW_VERTS;   /* for this list */
+static int s_list_full;     /* this list has dropped a polygon (RAM full) */
 /* Strip vertex sharing: the hardware stores a strip polygon's shared vertices once, as long as the
  * previous polygon of the strip was stored unclipped. s_strip_new = vertices a strip polygon adds
  * when it can share (0 = not a continuing strip polygon); s_strip_prev_ok = the previous one was. */
@@ -223,7 +225,7 @@ static void emit_polygon(const SasrGxVertex *in, int n)
     g_sasr_gx_stat[0]++;
     int share_new = s_strip_new, prev_ok = s_strip_prev_ok;
     s_strip_prev_ok = 0;
-    if (F->npoly >= s_poly_limit) { g_sasr_gx_stat[4]++; return; }   /* polygon RAM full */
+    if (F->npoly >= s_poly_limit) { g_sasr_gx_stat[4]++; s_list_full = 1; return; }   /* polygon RAM full */
     u32 attr = s_attr_latched;
     /* Far plane: polygons crossing it are dropped unless attr bit 12 asks for clipping. */
     int far_clip = (attr >> 12) & 1u;
@@ -282,7 +284,7 @@ static void emit_polygon(const SasrGxVertex *in, int n)
     /* Vertex RAM: a polygon that does not fit is dropped, like on the hardware. Only stored
      * polygons count (culled / clipped-away ones never reach vertex RAM). */
     u32 need = (share_new && !clipped && prev_ok) ? (u32)share_new : (u32)cnt;
-    if (s_vtx_count + need > s_vert_limit) { g_sasr_gx_stat[4]++; return; }
+    if (s_vtx_count + need > s_vert_limit) { g_sasr_gx_stat[4]++; s_list_full = 1; return; }
     if (F->nvtx + (u32)cnt > SASR_GX_VTX_POOL) return;
     s_vtx_count += need;
     s_strip_prev_ok = !clipped;
@@ -406,6 +408,15 @@ static void close_frame(u32 param)
     s_vtx_count = 0;
     /* The budget applies per list (a change never splits one). */
     int b = g_sasr_gx_budget < 1 ? 1 : g_sasr_gx_budget > SASR_GX_MAX_BUDGET ? SASR_GX_MAX_BUDGET : g_sasr_gx_budget;
+    s_poly_limit = SASR_GX_HW_POLYS * (u32)b;
+    s_vert_limit = SASR_GX_HW_VERTS * (u32)b;
+    s_list_full = 0;
+}
+
+void sasr_gx_budget_raise(void)
+{
+    int b = g_sasr_gx_budget > SASR_GX_MAX_BUDGET ? SASR_GX_MAX_BUDGET : g_sasr_gx_budget;
+    if (s_list_full || b < 1 || SASR_GX_HW_POLYS * (u32)b <= s_poly_limit) return;
     s_poly_limit = SASR_GX_HW_POLYS * (u32)b;
     s_vert_limit = SASR_GX_HW_VERTS * (u32)b;
 }
@@ -713,7 +724,9 @@ void sasr_gx_port_write(u32 addr, u32 val)
 
 void sasr_gx_reset(void)
 {
-    memset(s_frames, 0, sizeof s_frames);
+    /* Headers only: the polygon / vertex arrays (several MB at the largest budget) are written before
+     * they are read, and clearing them would commit every page. */
+    for (int i = 0; i < 3; i++) memset(&s_frames[i], 0, offsetof(SasrGxFrame, poly));
     s_build = &s_frames[0]; s_pending = NULL; s_render = &s_frames[2];
     s_pending_cmds = 0; s_ncmds = 0; s_nparam = 0; s_fifo_need = 0; s_port_n = 0; s_port_cmd = 0;
     s_mtx_mode = 0;

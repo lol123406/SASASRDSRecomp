@@ -209,6 +209,14 @@ static void stat_report(void)
 }
 
 /* ------------------------------------------------------------------ scene render loop */
+/* The geometry budget follows the mode (applied by gx at the next list). Track expansions get their
+ * own at every level: their geometry was not made to fit the DS's 2048 polygons (an M&M track is
+ * drawn whole, like M&M does), and dropped polygons are the scene's last ones. */
+static void set_budget(void)
+{
+    g_sasr_gx_budget = sasr_track_expansion_selected() ? SASR_GX_XP_BUDGET : g_sasr_fidelity.geom_budget;
+}
+
 void hle_scene_render(Cpu *c)
 {
     /* Above level 0 the loop draws more than the DS would; it runs without costing emulated time,
@@ -218,6 +226,8 @@ void hle_scene_render(Cpu *c)
     const SasrFidelity *f = &g_sasr_fidelity;
     int extra = f->all_sections || f->max_lod || f->radius_grow != 4096 || f->draw_dist != 4096;
     s_inst_frame = 0;
+    set_budget();
+    sasr_gx_budget_raise();     /* this frame's list began at the last swap, before the budget was set */
     if (extra) g_sasr_time_frozen++;
     s_in_render = 1;
     sasr_hqtrack_scene_begin();
@@ -229,10 +239,7 @@ void hle_scene_render(Cpu *c)
         if (s_inst_frame > s_inst_max) s_inst_max = s_inst_frame;
         if (++s_frames >= (u32)g_sasr_fidelity_log) stat_report();
     }
-    /* The geometry budget follows the mode (applied by gx at the next list). Track expansions get
-     * the largest at every level: their geometry was not made to fit the DS's 2048 polygons (an
-     * M&M track is drawn whole, like M&M does), and dropped polygons are the scene's last ones. */
-    g_sasr_gx_budget = sasr_track_expansion_selected() ? SASR_GX_MAX_BUDGET : g_sasr_fidelity.geom_budget;
+    set_budget();
 }
 
 /* Instance vtable slot 5: (inst, VecFx32 *centre, fx32 *radius, fx32 *dist_scale) -> cull test? */

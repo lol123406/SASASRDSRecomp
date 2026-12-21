@@ -256,7 +256,7 @@ writes `<mods>/Tracks/xp_mm_<track>/` (Track.pkg, tt, t1..N d/m, tc, se, en) and
     That is every chunk on all 11 tracks: M&M draws its whole track each frame. The fixed window alone left a
     hole across nascar's infield (far chunks not drawn).
   - Polygon budget: a whole M&M track overflows the DS's 2048-polygon RAM (nascar peaks ~3150; the overflow
-    drops the list's last polygons). Expansions get the largest geometry budget (x3) at every fidelity level
+    drops the list's last polygons). Expansions get their own geometry budget (`SASR_GX_XP_BUDGET`, x9 = 18432 polygons) at every fidelity level
     (`sasr_track_expansion_selected()` in fidelity.c's render hook); SASR's own tracks keep the DS budget at
     level 0. Polygon attributes keep bit 15 (fog) from M&M's materials.
   - Lighting is baked into the vertex colours (M&M uses normals); texcoords are scaled by the material's texture scale.
@@ -352,8 +352,14 @@ writes `<mods>/Tracks/xp_mm_<track>/` (Track.pkg, tt, t1..N d/m, tc, se, en) and
       (0x0201E25C): MTX_PerspectiveW(sin 0x800, cos 0xDDB = 60 deg vfov, aspect 4:3, near 0x64, far 100.0).
       A route sweep with that frustum (before back-face culling) puts p90/max in view at forest 8.6k/10.3k,
       city 10.3k/14.1k, nascar 2.6k/2.7k: the original overflows the DS's 2048 too and the hardware drops the
-      late-drawn materials. Nothing to convert into sections; intact = a larger expansion list cap
-      (city ~17k with our camera; `SASR_GX_MAX_BUDGET`, gx.h) or a converter-side reduction.
+      late-drawn materials. Nothing to convert into sections.
+    - **Fixed (2026-12-21): expansion cap x9.** gx.h `SASR_GX_MAX_BUDGET` 9 (capacity; untouched BSS costs no
+      memory, gx reset now clears frame headers only) and `SASR_GX_XP_BUDGET` 9; fidelity level 1 stays x3.
+      `sasr_gx_budget_raise()` (called at the scene hook) applies it to the list in progress, so a race's
+      first list is not built at x1. Host, frames 0-26000: peaks forest 8251 / city 14591 polygons
+      (29352 vertex RAM), **0 drops in every window**, city holes gone. Cost, city x3 vs x9 run side by side
+      (whole host frame): median 2.79 -> 2.82 ms, p90 3.46 -> 3.66, max 4.01 -> 4.61. Shield GPU/CPU cost
+      not measured.
   - Texture translation is ignored; jumps/slides/slowdowns are plain floor.
   - The start line is assumed at control line 0 (check per track).
   - Polygon count at fidelity 0 is not measured.

@@ -631,7 +631,8 @@ static void log_batch_area(int nb, float tw, float th)
     u32 wc = s_dbg_wrapchg;
     s_dbg_wrapchg = 0;
     if (n++ % 60u) return;
-    float tot[2] = { 0, 0 }, area[SASR_GX_MAX_POLYS];
+    static float area[SASR_GX_MAX_POLYS];   /* static: 72 KB at the largest budget */
+    float tot[2] = { 0, 0 };
     for (int b = 0; b < nb; b++) {
         const Batch *B = &s_batch[b];
         float a = 0;
