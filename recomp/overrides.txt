@@ -43,6 +43,7 @@
 0x02037FC8  hle_heap_set_arena_size     # arena size setter (index, size)
 0x02037F88  hle_heap_init               # heap init (default sizes + layout)
 0x0203818C  hle_heap_layout             # arena layout (limit 0x2B2C00 built in)
+0x0203ABD8  hle_track_tex_upload        # track texture bank upload: 'XTEX' banks -> extended texture page
 0x020CC634  hle_fs_load_table           # NitroSDK FS_LoadTable: no FNT/FAT heap cache once mods add files (runtime/src/romfs.c)
 0x020341F8  hle_track_rec_array_init    # record array ctor (this, capacity 32)
 0x0203421C  hle_track_name_array_init   # name-hash array ctor (this, capacity 32)

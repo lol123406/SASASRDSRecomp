@@ -305,8 +305,14 @@ def write_tnd(batches, scale_shift=None):
     return bytes(hdr) + dl, bytes(remap), (mn, mx), (ctr, rad)
 
 
-def write_tt(texs, pals):
-    out = bytearray(struct.pack('<5I', 0xE1000001, len(texs), len(pals), 0xFFFFFFFF, 0xFFFFFFFF))
+XTEX_MAGIC = 0x58544558   # tt header +0xC: 'XTEX' = load into an extended texture page (runtime/src/hle/heap.c)
+
+
+def write_tt(texs, pals, xtex=True):
+    """Texture bank. xtex: the port loads it into its own extended texture page (512 KB image +
+    128 KB palette, beside the DS's shared 512 KB) when expansion RAM is on; SASR's banks have
+    0xFFFFFFFF there and load into VRAM as on the DS."""
+    out = bytearray(struct.pack('<5I', 0xE1000001, len(texs), len(pals), XTEX_MAGIC if xtex else 0xFFFFFFFF, 0xFFFFFFFF))
     for name, param, data in texs:
         out += name.encode().ljust(16, b'\0')[:16] + struct.pack('<II', len(data), param) + data
     for name, data in pals:
@@ -509,13 +515,15 @@ def main():
           f'{len(ents)} entities')
     # Budgets. Main memory: with a mod folder that adds files the game heap moves to expansion RAM
     # (runtime/src/hle/heap.c, race arena 1.78 MB + 8 MB), so the DS's ~690 KB limit for track
-    # data no longer applies (M&M city, 1.1 MB, races). Texture VRAM still is DS-sized: the largest
-    # bank tested in a race is city's 268 KB.
+    # data no longer applies (M&M city, 1.1 MB, races). Textures: the bank goes to its own extended
+    # texture page (512 KB image + 128 KB palette), see write_tt.
     budget = total_dl + texb + len(tc_raw)
     if budget > 8 * 1024 * 1024:
         print(f'WARNING: {budget // 1024} KB of track data: more than the expansion heap holds')
-    if texb > 280 * 1024:
-        print(f'WARNING: {texb // 1024} KB of textures, more than tested in texture VRAM (268 KB): try --colours 16')
+    palb = sum(len(d) + 15 & ~15 for _, d in bank_pal)
+    if texb - palb > 512 * 1024 or palb > 128 * 1024:
+        print(f'WARNING: textures {(texb - palb) // 1024} KB / palettes {palb // 1024} KB exceed one extended '
+              f'texture page (512 / 128 KB): try --colours 16')
 
 
 if __name__ == '__main__':

@@ -47,6 +47,13 @@ void sasr_tex_decode_rgba(u32 teximage, u32 pltt, u32 *out);
 void sasr_tex_ranges(u32 teximage, u32 pltt, u32 *tex_off, u32 *tex_len, u32 *pal_off, u32 *pal_len);
 /* Hash of all bytes the texture reads (see texture.c); compare after a write generation change. */
 u64 sasr_tex_hash(u32 teximage, u32 pltt);
+/* Extended texture pages (port feature, texture.c): host texture memory beyond the DS's 512 KB,
+ * selected by PLTT_BASE bits 17+ (18+ for 4-colour textures). Page 0 = VRAM. */
+#define SASR_XTEX_PAGES 8
+u32 sasr_xtex_new_page(void);                   /* 1..SASR_XTEX_PAGES (ring), 0 = no memory */
+u8 *sasr_xtex_img(u32 page);                    /* 512 KB texture image */
+u8 *sasr_xtex_pal(u32 page);                    /* 128 KB texture palette */
+u32 sasr_xtex_gen(u32 teximage, u32 pltt);      /* nonzero for an extended-page texture: its generation */
 
 void sasr_video_reset(void);
 void sasr_video_line(int line);                 /* render visible line `line` (0-191) of both engines */

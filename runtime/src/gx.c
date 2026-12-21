@@ -519,7 +519,7 @@ static GX_NOINLINE void exec_slow(u32 cmd, const u32 *p)
         break;
     case 0x29: s_attr = p[0]; break;
     case 0x2A: s_teximage = p[0]; break;
-    case 0x2B: s_pltt = p[0] & 0x1FFFu; break;
+    case 0x2B: s_pltt = p[0] & 0xFFFE1FFFu; break;   /* bits 17+: extended texture page (texture.c), 0 on DS data */
     case 0x30:
         s_dif = p[0] & 0x7FFFu; s_amb = (p[0] >> 16) & 0x7FFFu;
         if (p[0] & 0x8000u) { s_cr = (u8)(s_dif & 31u); s_cg = (u8)((s_dif >> 5) & 31u); s_cb = (u8)((s_dif >> 10) & 31u); }

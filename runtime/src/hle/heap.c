@@ -22,11 +22,14 @@
 #include <string.h>
 #include "sasr/runtime.h"
 #include "sasr/romfs.h"
+#include "sasr/video.h"
 
 void O_020383BC(Cpu *c);
 void O_02037FC8(Cpu *c);
 void O_02037F88(Cpu *c);
 void O_0203818C(Cpu *c);
+void O_0203ABD8(Cpu *c);
+void hle_track_tex_upload(Cpu *c);
 void hle_heap_block_alloc(Cpu *c);
 void hle_heap_set_arena_size(Cpu *c);
 void hle_heap_init(Cpu *c);
@@ -128,4 +131,60 @@ void hle_heap_layout(Cpu *c)
     wr32(HEAP_STATE + 8u, 0);
     wr8(HEAP_STATE, 1);
     (void)c;
+}
+
+/* ------------------------------------------------------------------ texture banks
+ * FUN_0203ABD8(bank, tex_key, pal_key) uploads a track texture bank (`tt`: {id, ntex, npal, key, key}
+ * then entries {name[16], size, param, data}): allocates texture/palette VRAM (keys at +0xC/+0x10
+ * when the caller passes 0), copies every texture and palette and rewrites each entry's param with
+ * its VRAM place (texture: param & 0xFFFF0000 | addr >> 3; palette: byte address). The remap patch
+ * (FUN_02038944) then writes TEXIMAGE = DL & 0xC0030000 | param and PLTT = palette >> 4 (>> 3 for
+ * 4-colour textures) into the display lists.
+ * Banks marked 'XTEX' at +0xC (imported tracks, scripts/trackpack) go to an extended texture page
+ * instead (video/texture.c) when expansion RAM is on: the palette "address" carries the page in bits
+ * 21+, so the game's own remap puts it in PLTT bits 17+/18+. The bank then uses none of the DS's
+ * shared 512 KB, and has 512 KB of image + 128 KB of palette to itself. */
+#define XTEX_MAGIC 0x58544558u
+
+static void copy_in(u8 *dst, u32 src, u32 n)
+{
+    const u8 *p = sasr_ram_ptr(src), *q = n ? sasr_ram_ptr(src + n - 1u) : p;
+    if (p && q == p + n - 1u) memcpy(dst, p, n);
+    else for (u32 i = 0; i < n; i++) dst[i] = (u8)rd8(src + i);
+}
+
+void hle_track_tex_upload(Cpu *c)
+{
+    u32 bank = c->r[0];
+    if (!s_extra || c->r[1] || c->r[2] || rd32(bank + 0xCu) != XTEX_MAGIC) { O_0203ABD8(c); return; }
+    u32 ntex = rd32(bank + 4u), npal = rd32(bank + 8u), e = bank + 0x14u, img = 0, pal = 0;
+    for (u32 i = 0; i < ntex; i++) { u32 n = rd32(e + 0x10u); img += n; e += 0x18u + n; }
+    for (u32 i = 0; i < npal; i++) { u32 n = rd32(e + 0x10u); pal += (n + 15u) & ~15u; e += 0x18u + n; }
+    u32 page = img <= 0x80000u && pal <= 0x20000u ? sasr_xtex_new_page() : 0u;
+    if (!page) {
+        SLOG_W("xtex: bank %u KB image / %u KB palette does not fit a page: DS VRAM upload", img >> 10, pal >> 10);
+        wr32(bank + 0xCu, 0xFFFFFFFFu);
+        O_0203ABD8(c);
+        return;
+    }
+    u8 *im = sasr_xtex_img(page), *pa = sasr_xtex_pal(page);
+    wr32(bank + 0xCu, 0); wr32(bank + 0x10u, 0);
+    e = bank + 0x14u;
+    u32 off = 0;
+    for (u32 i = 0; i < ntex; i++) {
+        u32 n = rd32(e + 0x10u);
+        copy_in(im + off, e + 0x18u, n);
+        wr32(e + 0x14u, (rd32(e + 0x14u) & 0xFFFF0000u) | (off >> 3));
+        off += n;
+        e += 0x18u + n;
+    }
+    off = 0;
+    for (u32 i = 0; i < npal; i++) {
+        u32 n = rd32(e + 0x10u);
+        copy_in(pa + off, e + 0x18u, n);
+        wr32(e + 0x14u, page << 21 | off);
+        off = (off + n + 15u) & ~15u;
+        e += 0x18u + n;
+    }
+    SLOG_I("xtex: bank %08X -> page %u (%u KB image, %u KB palette)", bank, page, img >> 10, pal >> 10);
 }

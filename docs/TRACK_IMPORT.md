@@ -227,8 +227,20 @@ writes `<mods>/Tracks/xp_mm_<track>/` (Track.pkg, tt, t1..N d/m, tc, se, en) and
     unmodded game keeps its exact layout.
   - Native code that followed guest pointers assuming 0x02xxxxxx now uses the helpers: sound samples/sequences,
     minimap, touchpad, DMA.
-  - Still DS-sized: **texture VRAM** (largest bank raced: city 268 KB at 16 colours; 256-colour banks are larger,
-    untested). The converter warns over 280 KB.
+- **Texture memory: extended texture pages (2026-12-21, `runtime/src/video/texture.c`, `hle/heap.c`):**
+  - Races map VRAM A-D as the four texture slots, so the full 512 KB address space is in use (palettes in E).
+    TEXIMAGE's 16-bit address (and NNS's texture keys) cannot reach past it; racers, items and track share it, and
+    a failed allocation gives address 0 (textures overwrite each other).
+  - Port fix: host-side **pages** of 512 KB image + 128 KB palette (8 in a ring). The page travels in PLTT_BASE
+    bits 17+ (18+ for 4-colour textures), which hardware ignores; `gx.c` keeps them, `texture.c` reads through the
+    page, and the GL cache keys and generations include it.
+  - The bank upload FUN_0203ABD8 is overridden (`hle_track_tex_upload`). A bank marked `'XTEX'` (0x58544558) at
+    header +0xC (the converter writes it; SASR's banks have 0xFFFFFFFF) goes to its own page while expansion RAM is
+    on. The upload gives palettes the "address" page << 21 | offset, so the game's remap writes the page into PLTT.
+    Every remap entry needs a palette name (the converter gives each texture one, empty for direct colour).
+  - Result: **city at 256 colours (452 KB image) races**, software and GL renderer. The unmodded game never uses
+    pages.
+  - Limit now: 512 KB image / 128 KB palette per bank (the converter warns).
 - **Runtime fixes needed by larger mod folders (2026-12-21):**
   - Boot chip ID: `boot.c` derived it from the image size, while the card reported the header capacity.
     Past 65 MB of image the SDK saw a "pulled-out card" (PXI CARD tag 14) and boot stalled.

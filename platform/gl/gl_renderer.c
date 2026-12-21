@@ -397,6 +397,8 @@ static void tc_flush(void)
 static u32 tex_gen(u32 tex, u32 pltt)
 {
     u32 to, tl, po, pl;
+    u32 xg = sasr_xtex_gen(tex, pltt);  /* extended texture page: its own generation, no VRAM pages */
+    if (xg) return xg;
     sasr_tex_ranges(tex, pltt, &to, &tl, &po, &pl);
     u32 g = sasr_vram_tex_gen(to, tl);
     if (((tex >> 26) & 7u) == 5u) {     /* 4x4: index data in slot 1 */
@@ -413,7 +415,7 @@ static TexEnt *tc_get(u32 tex, u32 pltt)
      * texture per mode, so its wrap parameters are set once and never changed while draws that use
      * it are queued (Tegra 4 waits on the GPU for that: Turbine Loop ran at ~17 ms of 3D draw per
      * frame on the Shield with one texture flipping between two modes every list). */
-    u32 k1 = tex & 0x3FFFFFFFu, k2 = fmt == 7 ? 0u : pltt;
+    u32 k1 = tex & 0x3FFFFFFFu, k2 = fmt == 7 ? pltt & ~0x1FFFFu : pltt;   /* direct colour: page only */
     u32 addr = tex & 0x3FF0FFFFu;   /* the image itself (decode / hash) */
     u32 h = (k1 * 2654435761u) ^ (k2 * 40503u);
     TexEnt *e = NULL;
