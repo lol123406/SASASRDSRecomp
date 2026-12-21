@@ -119,6 +119,16 @@ static void math_sqrt(void)
 /* ------------------------------------------------------------------ DMA */
 static struct { u32 src, dst, count; } s_dma[4];
 
+/* A whole DMA block inside one host RAM block: main RAM (any 0x02 mirror, not wrapping) or
+ * expansion RAM. Otherwise the word-by-word path runs. */
+static int ram_block(u32 a, u32 n)
+{
+    if ((a >> 24) == 0x02)        /* DTCM overlays main RAM: such blocks go word by word */
+        return (a & (SASR_MAIN_RAM_SIZE - 1u)) + n <= SASR_MAIN_RAM_SIZE &&
+               (a + n <= SASR_DTCM_BASE || a >= SASR_DTCM_BASE + SASR_DTCM_SIZE);
+    return (u32)(a - SASR_XRAM_BASE) < g_xram_size && (u32)(a - SASR_XRAM_BASE) + n <= g_xram_size;
+}
+
 static void dma_run(int n)
 {
     u32 base = 0xB0 + 12 * n;
@@ -149,12 +159,8 @@ static void dma_run(int n)
             for (u32 i = 0; i < count; i++, src += (u32)ss) sasr_gx_fifo_write(sasr_read32(src));
         }
         s_dma[n].src = src;
-    } else if (word && ss == 4 && ds == 4 && (src >> 24) == 0x02 && (dst >> 24) == 0x02) {
-        u8 *sp = sasr_fast_ptr(src), *dp = sasr_fast_ptr(dst);
-        if ((src & 0x3FFFFFu) + count * 4u <= SASR_MAIN_RAM_SIZE && (dst & 0x3FFFFFu) + count * 4u <= SASR_MAIN_RAM_SIZE)
-            memmove(dp, sp, count * 4u);
-        else
-            for (u32 i = 0; i < count; i++) sasr_write32(dst + 4 * i, sasr_read32(src + 4 * i));
+    } else if (word && ss == 4 && ds == 4 && ram_block(src, count * 4u) && ram_block(dst, count * 4u)) {
+        memmove(sasr_ram_ptr(dst), sasr_ram_ptr(src), count * 4u);
         s_dma[n].src = src + count * 4u;
         s_dma[n].dst = dst + count * 4u;
     } else {

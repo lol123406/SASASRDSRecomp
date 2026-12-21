@@ -109,11 +109,14 @@ static void rate_control(void)
 }
 
 /* ------------------------------------------------------------------ channels */
-static inline s32 ram_s8(u32 a) { return (s8)g_main_ram[a & (SASR_MAIN_RAM_SIZE - 1u)]; }
+/* Sample data may be in main RAM or in expansion RAM (the game heap with sasr_xram_enable). */
+static inline u8 ram_u8(u32 a) { const u8 *p = sasr_ram_ptr(a); return p ? *p : 0; }
+static inline s32 ram_s8(u32 a) { return (s8)ram_u8(a); }
 static inline s32 ram_s16(u32 a)
 {
-    s16 v;
-    memcpy(&v, g_main_ram + (a & (SASR_MAIN_RAM_SIZE - 2u)), 2);
+    s16 v = 0;
+    const u8 *p = sasr_ram_ptr(a & ~1u);
+    if (p) memcpy(&v, p, 2);
     return v;
 }
 
@@ -154,7 +157,7 @@ static void ch_start(int i)
     if (c->fmt == 2) {
         u32 h = (u32)ram_s16(c->sad) & 0xFFFFu;
         c->ad_val = (s16)h;
-        c->ad_idx = g_main_ram[(c->sad + 2u) & (SASR_MAIN_RAM_SIZE - 1u)];
+        c->ad_idx = ram_u8(c->sad + 2u);
         if (c->ad_idx > 88) c->ad_idx = 88;
         c->ad_saved = 0;
         c->cur = c->prev = c->ad_val;
@@ -172,7 +175,7 @@ static void ch_stop(HwChan *c)
 
 static inline void adpcm_decode(HwChan *c, s32 j)
 {
-    u32 b = g_main_ram[(c->sad + 4u + (u32)(j >> 1)) & (SASR_MAIN_RAM_SIZE - 1u)];
+    u32 b = ram_u8(c->sad + 4u + (u32)(j >> 1));
     u32 nib = (j & 1) ? (b >> 4) : (b & 15u);
     s32 step = k_adpcm_step[c->ad_idx];
     s32 diff = step >> 3;

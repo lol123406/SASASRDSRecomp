@@ -50,6 +50,11 @@ linked or recompiled from MKDS. ai-tdd-labs/mkds-decomp is EUR-only and ~7% done
   `kartphysicalparam.bin`, `kartoffsetdata.bin`, `charphysicalparam.bin`.
 - Sound: `data/Sound/sound_data.sdat` (NitroSDK SDAT, the same format our native ARM7 driver plays).
 
+### Mario Kart DS CTGP (user-supplied, `Game/Mario Kart DS CTGP.nds`, 42.6 MB, added 2026-12-21)
+- CTGP-DS patched MKDS: custom tracks in MKDS's own course format (`.carc` with NSBMD + KCL + NKM), so the MKDS
+  converter (Plan step 4) should take them too. Not extracted or inspected yet; the base decomp (SMarioMan/mkds)
+  matches unpatched AMCE, so CTGP code changes are outside it.
+
 ### M&M Kart Racing (YMZE, `extract/donor/mmkr`)
 - 11 tracks in `data/tracks/` (abstract, alien, alien_c, arctic, choco, city, collos, farm, forest,
   nascar, vulcanoes). `<t>_track.bin` = LZ10 NSBMD (MDL0 + TEX0), `<t>_track.nsbca` (animation).
@@ -68,15 +73,39 @@ easy/medium/hard + 3 arenas). The APK's `STTrackManager::AddTrackFileMap(name, S
 
 | key | file | content |
 |---|---|---|
-| Track_texture | `tt` | LZ11, texture bank (names, e.g. `grid3`) |
+| Track_texture | `tt` | LZ11, texture bank, **decoded 2026-12-21**, see below |
 | TrackCol | `tc` | LZ11, **collision + nav, decoded 2026-12-19**, see below |
 | Sections | `se` | **decoded**: `u32 nsec; u32 vis_mask[nsec]; u32 nprops; u32 prop_section[nprops]` (`STTrack::SetVisibleSection`). Section s = chunk `Track(s+1)`; the camera's section (collision `surf` low byte under it) draws the chunks in its mask, props by their section; `lN` = low-detail stand-in drawn while chunk N is hidden. Runtime notes: `runtime/src/hle/fidelity.c`. An imported track can use one section (always drawn) |
 | Entities | `en` | **decoded**, see below |
-| TrackN / TrackN_remap | `tNd` / `tNm` | LZ11 **precompiled GX display lists** + remap table (texture/palette name → patch offsets in the list). The same idea as an NSBMD polygon block. |
+| TrackN / TrackN_remap | `tNd` / `tNm` | LZ11 **precompiled GX display lists** + remap table, **decoded 2026-12-21**, see below |
 | PropN (+_remap/_anim/_texanim) | `pNd/pNm/pNa/pNt` | props with animation |
 | distantobjects | `do_d/do_t` | far scenery |
 | sky | `skyd/skym/skyt` | sky dome |
 | lN | `lNd/lNm` | low-detail stand-in for chunk N (draw distance 0.5), see Sections |
+
+### Display lists `tNd` / `tNm` and texture bank `tt` (decoded 2026-12-21; writer in `scripts/trackpack/mmkr_convert.py`)
+Same layout for `pNd`, `do_d`, `skyd`. Checked on every track: the size word equals file length - 0x4BC.
+- `tNd` (LZ11, id `0xD1000009`):
+  - +4 vertex shift w1 (world fx32 = VTX value << w1); +8 node count (0 for tracks, props e.g. 17); +0xC bbox shift w3.
+  - +0x10 s16 bbox min xyz + size xyz (<< w3 = fx32); +0x1C fx32 bounding sphere centre xyz + radius.
+  - +0x2C batch table, 64 x 16 bytes `{STHash(lowercased tex name), DIF_AMB param offset (from DL start), 0xFFFFFFFF, u16 w, u16 h}`.
+  - +0x42C batch count, 0, 0; +0x438 32 node-hash slots (0xFFFFFFFF for tracks).
+  - +0x4B8 DL size; the DL starts at +0x4BC.
+  - The DL is a standard packed GX list. Track batch = `TEXIMAGE(0x40030000 placeholder) PLTT(0) POLYGON_ATTR DIF_AMB(0xFFFF)`
+    `SPE_EMI` then `BEGIN COLOR TEXCOORD VTX16/XY/XZ/YZ/DIFF ... END`. Baked vertex colours, no normals.
+- `tNm`: 0x30-byte entries `{texname[16], cmd_off, param_off, palname[16], cmd_off, param_off}`; offsets are from the
+  DL start (cmd_off = the command id byte). Patch (FUN_02038944):
+  - TEXIMAGE = (DL value & 0xC0030000) | bank param, so only transform mode + repeat come from the DL.
+  - PLTT = palette address >> 3 (4-colour textures) or >> 4.
+- `tt` (LZ11): `{0xE1000001, ntex, npal, -1, -1}`; then
+  - textures `{name[16], u32 size, u32 TEXIMAGE param without address, data}`;
+  - palettes `{name[16], u32 size, 0, data}` (partial 256-colour palettes allowed).
+  - SASR never uses 4x4 (format 5). Banks are 82-218 KB.
+- Tools:
+  - `scripts/trackpack/gxdl.py`: GX DL decode/encode.
+  - `scripts/trackpack/nsbmd.py`: BMD0 reader; dictionary data offset = dict + u16(dict+6); material +0x1E flags,
+    +0x20/+0x22 w/h, texture scale at +0x2C when flags bit1 is clear.
+  - `scripts/trackpack/dstex.py`: decode all DS formats incl. 4x4, re-encode to 16/256 colours.
 
 ### Collision + nav `tc` (decoded 2026-12-19; tool `scripts/analysis/track_tc.py`)
 `--check` parses **and rebuilds all 29 tracks byte-identical**; `<track> --nav` lists nav points, `--obj` exports
@@ -150,6 +179,69 @@ count/capacity/pointer. **Both arrays are allocated with capacity 32 (`F_020341F
 - Limits: an expansion shares its base track's time records, ghost, minimap picture and Grand Prix (stage, level) key;
   slots ≥ 27 would index past the per-slot array at setup `+0x1FC`, so a page 2 should reuse slot numbers or override
   that too. Registry names are at most 19 characters.
+
+### M&M converter (working 2026-12-21: `scripts/trackpack/mmkr_convert.py`)
+`python scripts/trackpack/mmkr_convert.py <track> <mods_dir> [--slot N] [--colours 16|256] [--chunks 8] [--scale 20] [--reverse] [--allvis] [--wall 20]`
+writes `<mods>/Tracks/xp_mm_<track>/` (Track.pkg, tt, t1..N d/m, tc, se, en) and registers the pack (xp_pack `register`).
+`--slot` puts it in a Grand Prix slot for testing.
+- **Axes:** model = (10x, 10z, -10y) of the collision floats (exact fit). Control lines / waypoints (px, py) → model (px, -py).
+  World = model x 20 (scale): widths 340-700, laps 19k-75k units.
+- **Nav:**
+  - One point per control line midpoint; the direction comes from waypoints_1.
+  - y and up come from the floor under the point; width = control line length.
+  - **Control line endpoints are not consistently ordered**: the converter puts endpoint 0 on the left of travel.
+    Without this, the edge walls zig-zag across the road.
+- **Collision:**
+  - Floors: M&M floor faces, winding flipped up; surf = chunk.
+  - Walls: M&M walls, plus collision-only edge walls along both control-line ends (M&M bounds the road by control lines;
+    its own meshes hold only ~20 walls on nascar).
+  - An **apron floor** (the control-line strip, 0.3 model units under the mesh) stops falls in the verges between the road
+    mesh and the edge walls.
+- **Visuals:**
+  - The track is split into K chunks by nav index (nascar ~5.3k triangles); se masks draw chunk s-1..s+2.
+  - Lighting is baked into the vertex colours (M&M uses normals); texcoords are scaled by the material's texture scale.
+  - 4x4 textures are re-encoded to palettes: 16 colours = 126 KB on nascar, 256 = 244 KB (too big).
+- **Entities:**
+  - LevelProperties come from the base track.
+  - Synthetic item rows at 15/45/75% of the lap, since M&M item positions are unknown.
+  - BoostPads at `_boosts` clusters; 12 ReplayCameras (IntroCam on 0/4/8).
+- **Result (nascar, `--slot 6 --colours 16`, host):**
+  - Full 3-lap GP race: correct textures, items collected, laps count, FINISH, results screen
+    (laps 28.0/23.5/23.6 s), AI finishes.
+  - The test input is `build/turbine_input.txt` with `10400:A:8000`, the player only holding throttle.
+- **All 11 convert.** Decompressed track data (DL + tt + tc), KB: collos 391, nascar 445, alien_c 449, abstract 527,
+  vulcanoes 538, alien 631, choco 648, arctic 766, farm 802, forest 919, city 1093 (SASR's largest = SDA_hard 687).
+  - On the DS heap, tracks over ~690 KB corrupted memory (city).
+  - **With expansion RAM (below) city and forest race intact** (host, 2026-12-21); alien and nascar race as well.
+- **Memory: game heap in expansion RAM (2026-12-21, `runtime/src/hle/heap.c`):**
+  - The game heap is one 0x2B2C00 block (FUN_020383BC) split into 3 arenas (sizes at 0x021147AC, descriptors at
+    0x021147D8). Arena 0 is 0xF5800 in every mode; arena 1 is 0x1BD000 in a race (track data) and 0x89800 in the
+    front end, where arena 2 = 0x12C000. FUN_0203818C lays them out under a built-in 0x2B2C00 limit.
+  - The allocator FUN_0203803C spins forever when an arena is full. With flag 0x0211479D (set by the track loader
+    around `Track_texture`) it allocates top-down from arena 1's end **with no bounds check**. That is how city's big
+    `tt` overwrote live data.
+  - Port fix: a native **expansion RAM** at 0x0C000000 (the DSi's extra-RAM window; fast path in `sasr_fast_ptr`,
+    `sasr_ram_ptr`/`sasr_is_ram` for native code). The heap block goes there and arena 1 gets **+8 MB** in every
+    mode (overrides of 0x020383BC, 0x02037FC8, 0x02037F88, 0x0203818C).
+  - It is **on only when the mod folder adds files**. `SASR_XRAM_MB=<n>` forces the size; 0 turns it off. The
+    unmodded game keeps its exact layout.
+  - Native code that followed guest pointers assuming 0x02xxxxxx now uses the helpers: sound samples/sequences,
+    minimap, touchpad, DMA.
+  - Still DS-sized: **texture VRAM** (largest bank raced: city 268 KB at 16 colours; 256-colour banks are larger,
+    untested). The converter warns over 280 KB.
+- **Runtime fixes needed by larger mod folders (2026-12-21):**
+  - Boot chip ID: `boot.c` derived it from the image size, while the card reported the header capacity.
+    Past 65 MB of image the SDK saw a "pulled-out card" (PXI CARD tag 14) and boot stalled.
+    Both now use `sasr_card_chip_id()`.
+  - The game caches FNT+FAT (~132 KB) in its main heap at boot (`FS_LoadTable` 0x020CC634, caller 0x020052C2).
+    That heap has only a few hundred bytes free, so about 70+ added files made the allocator spin forever at 0x0203809E.
+    The override `hle_fs_load_table` (romfs.c) skips the cache once the mod folder added files. Unmodded = unchanged.
+- **Open:**
+  - Native minimap still shows the base track; one replay camera sits inside scenery.
+  - Texture translation is ignored; jumps/slides/slowdowns are plain floor.
+  - The start line is assumed at control line 0 (check per track).
+  - Polygon count at fidelity 0 is not measured.
+  - The other 10 tracks have not been run.
 
 ### Entity file `en` (decoded 2026-12-19; tool `scripts/analysis/track_en.py`, `--check` parses all 29 tracks byte-exactly)
 `u32 count`, then per entity `u32 type, u32 name, s32 mode, fx32 x,y,z, u32 rot[3], u32 nprops`,
@@ -272,7 +364,7 @@ Work needed: `stdl`/`STANIM2` format decoding, roster table extension, menu entr
    source (KCL face normals, M&M floats), not the quantized mesh.**
 3. ~~**Registry override** + edited `en` (item boxes)~~ **done 2026-12-19**: see "Expansion packs" (alias hash-identical,
    moved item boxes collected in race).
-4. **Converter `scripts/trackpack/`**: M&M first (float meshes, waypoints → nav, control lines → widths), then MKDS
+4. **Converter `scripts/trackpack/`**: M&M first (**nascar races end to end 2026-12-21**, see "M&M converter") (float meshes, waypoints → nav, control lines → widths), then MKDS
    (KCL → tc, EPOI/EPAT → nav + links, OBJI → Pickup/Trap, KTPC → JumpLauncher, NSBMD → tNd/tNm/tt).
    A per-pack world scale is needed (calibrate on kart size and jump arcs).
 5. **Native page 2** for track select (above), then cups, music from the donor SDAT.

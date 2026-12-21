@@ -45,4 +45,8 @@ int sasr_romfs_match(const char *pattern, const char *path);
  * the malloc'd ROM image. Returns the number of files replaced or added (0 when dir is missing). */
 int sasr_romfs_apply_overrides(u8 **rom, size_t *size, const char *dir);
 
+/* Nonzero when the mod folder added files (not only replaced): imported content, which turns on
+ * the uncached file table (romfs.c) and the game heap in expansion RAM (hle/heap.c). */
+int sasr_romfs_mods_added(void);
+
 #endif

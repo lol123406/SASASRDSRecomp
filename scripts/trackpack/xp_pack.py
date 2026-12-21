@@ -38,6 +38,38 @@ def find_ci(folder, name):
     raise SystemExit(f'not found: {folder}/{name}')
 
 
+def register(mods, name, base):
+    """Expansions/<name>.trk + Audio/tracks/<name>.xml (copy of the base track's sound list)."""
+    os.makedirs(os.path.join(mods, 'Expansions'), exist_ok=True)
+    with open(os.path.join(mods, 'Expansions', name + '.trk'), 'w', newline='\n') as f:
+        f.write(f'# track expansion {name} (scripts/trackpack)\nbase {base}\n')
+    adir = os.path.join(mods, 'Audio', 'tracks')
+    os.makedirs(adir, exist_ok=True)
+    shutil.copyfile(find_ci(os.path.join(FILES, 'Audio', 'tracks'), base + '.xml'), os.path.join(adir, name + '.xml'))
+
+
+def set_slot(mods, slot, name):
+    """Point course-select slot `slot` at registry name `name` (SetupInGameData k1). Returns the old name.
+    Rebuilds <mods>/FrontEnd/FrontEndScripts.sbn from the ROM's scripts."""
+    tmp = os.path.join(mods, '.xp_pack_tmp')
+    os.makedirs(tmp, exist_ok=True)
+    smos = [sys.executable, '-I', os.path.join(ROOT, 'scripts', 'ui', 'smos.py')]
+    subprocess.run(smos + ['dis', 'SetupInGameData', '--out', tmp], check=True, stdout=subprocess.DEVNULL)
+    lst = os.path.join(tmp, 'SetupInGameData.txt')
+    text = open(lst, encoding='utf-8').read()
+    m = re.search(r'^\.const k1 = (.*)$', text, re.M)
+    table = ast.literal_eval(m.group(1))
+    old = table[slot][0]
+    table[slot][0] = name
+    text = text[:m.start(1)] + json.dumps(table) + text[m.end(1):]
+    open(lst, 'w', encoding='utf-8').write(text)
+    os.makedirs(os.path.join(mods, 'FrontEnd'), exist_ok=True)
+    subprocess.run(smos + ['pack', lst, '--out', os.path.join(mods, 'FrontEnd', 'FrontEndScripts.sbn')],
+                   check=True, stdout=subprocess.DEVNULL)
+    shutil.rmtree(tmp)
+    return old
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('mods')
@@ -70,32 +102,9 @@ def main():
         raise SystemExit(f'not in the package: {sorted(own)}')
     open(os.path.join(tdir, 'Track.pkg'), 'wb').write(''.join(lines).encode('latin1'))
 
-    os.makedirs(os.path.join(a.mods, 'Expansions'), exist_ok=True)
-    with open(os.path.join(a.mods, 'Expansions', a.name + '.trk'), 'w', newline='\n') as f:
-        f.write(f'# track expansion {a.name} (scripts/trackpack/xp_pack.py)\nbase {a.base}\n')
-    adir = os.path.join(a.mods, 'Audio', 'tracks')
-    os.makedirs(adir, exist_ok=True)
-    shutil.copyfile(find_ci(os.path.join(FILES, 'Audio', 'tracks'), a.base + '.xml'),
-                    os.path.join(adir, a.name + '.xml'))
-
+    register(a.mods, a.name, a.base)
     if a.slot is not None:
-        tmp = os.path.join(a.mods, '.xp_pack_tmp')
-        os.makedirs(tmp, exist_ok=True)
-        smos = [sys.executable, '-I', os.path.join(ROOT, 'scripts', 'ui', 'smos.py')]
-        subprocess.run(smos + ['dis', 'SetupInGameData', '--out', tmp], check=True, stdout=subprocess.DEVNULL)
-        lst = os.path.join(tmp, 'SetupInGameData.txt')
-        text = open(lst, encoding='utf-8').read()
-        m = re.search(r'^\.const k1 = (.*)$', text, re.M)
-        table = ast.literal_eval(m.group(1))
-        old = table[a.slot][0]
-        table[a.slot][0] = a.name
-        text = text[:m.start(1)] + json.dumps(table) + text[m.end(1):]
-        open(lst, 'w', encoding='utf-8').write(text)
-        os.makedirs(os.path.join(a.mods, 'FrontEnd'), exist_ok=True)
-        subprocess.run(smos + ['pack', lst, '--out', os.path.join(a.mods, 'FrontEnd', 'FrontEndScripts.sbn')],
-                       check=True, stdout=subprocess.DEVNULL)
-        shutil.rmtree(tmp)
-        print(f'slot {a.slot}: {old} -> {a.name}')
+        print(f'slot {a.slot}: {set_slot(a.mods, a.slot, a.name)} -> {a.name}')
     print(f'{a.name}: base {a.base}, own files: {a.own or "none"} -> {a.mods}')
 
 

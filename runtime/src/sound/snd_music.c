@@ -166,9 +166,9 @@ static void build_table(void)
 
 static int identify(u32 seq, u32 off)
 {
-    if (off || seq < 0x02000000u || seq >= 0x02000000u + SASR_MAIN_RAM_SIZE) return -1;
-    const u8 *ram = g_main_ram + (seq - 0x02000000u);
-    u32 room = 0x02000000u + SASR_MAIN_RAM_SIZE - seq;
+    const u8 *ram = off ? NULL : sasr_ram_ptr(seq);
+    if (!ram || !sasr_is_ram(seq)) return -1;
+    u32 room = (seq >> 24) == 0x02 ? 0x02000000u + SASR_MAIN_RAM_SIZE - seq : SASR_XRAM_BASE + g_xram_size - seq;
     for (int i = 0; i < s_nseq; i++) {
         u32 k = s_seq[i].len < 256 ? s_seq[i].len : 256;
         if (k <= room && !memcmp(ram, s_seq[i].data, k)) return i;

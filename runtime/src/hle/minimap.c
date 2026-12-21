@@ -40,7 +40,7 @@ static u32 s_updates;       /* update calls (debug log cadence) */
 static void rd_str(u32 a, char *out, size_t cap)
 {
     size_t i = 0;
-    if (a >= 0x02000000u && a < 0x02400000u)
+    if (sasr_is_ram(a))
         for (; i + 1 < cap; i++) { char ch = (char)rd8(a + (u32)i); if (!ch) break; out[i] = ch; }
     out[i] = 0;
 }
@@ -75,10 +75,10 @@ void hle_minimap_update(Cpu *c)
 static int world_of(u32 e, s32 *x, s32 *z)
 {
     u32 obj = rd32(e + 0xCu);
-    if (obj < 0x02000000u || obj >= 0x02400000u) return 0;
+    if (!sasr_is_ram(obj)) return 0;
     if (rd32(e + 4u) == 6u) {
         u32 p = rd32(obj + 0x20u);
-        if (p < 0x02000000u || p >= 0x02400000u) return 0;
+        if (!sasr_is_ram(p)) return 0;
         *x = (s32)rd32(p); *z = (s32)rd32(p + 8u);
     } else {
         *x = (s32)rd32(obj + 4u); *z = (s32)rd32(obj + 0xCu);
@@ -100,12 +100,12 @@ static void to_map(u32 self, s32 x, s32 z, float *u, float *v)
 
 static int icon_of(u32 self, u32 e, int player, SasrMinimapIcon *ic)
 {
-    if (e < 0x02000000u || e >= 0x02400000u || !rd8(e)) return 0;
+    if (!sasr_is_ram(e) || !rd8(e)) return 0;
     s32 x, z;
     if (!world_of(e, &x, &z)) return 0;
     to_map(self, x, z, &ic->u, &ic->v);
     u32 spr = rd32(e + 0x10u);
-    ic->spin = (spr >= 0x02000000u && spr < 0x02400000u) ? (float)(rd32(spr + 0x20u) & 0xFFFFu) / 65536.0f : 0.0f;
+    ic->spin = sasr_is_ram(spr) ? (float)(rd32(spr + 0x20u) & 0xFFFFu) / 65536.0f : 0.0f;
     ic->type = (int)rd32(e + 4u);
     ic->player = player;
     rd_str(rd32(e + 8u), ic->name, sizeof ic->name);
@@ -117,7 +117,7 @@ int g_sasr_minimap_log;
 int sasr_minimap_read(SasrMinimap *out)
 {
     u32 self = s_this, list = rd32(MM_LIST_PTR);
-    if (!self || rd32(self) != MM_VTABLE || list < 0x02000000u || list >= 0x02400000u || !s_map_pkg[0]) return 0;
+    if (!self || rd32(self) != MM_VTABLE || !sasr_is_ram(list) || !s_map_pkg[0]) return 0;
     memset(out, 0, sizeof *out);
     memcpy(out->map_pkg, s_map_pkg, sizeof out->map_pkg);
     out->full_view = rd8(self + 7u) != 0;

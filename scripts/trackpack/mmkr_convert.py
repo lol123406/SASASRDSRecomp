@@ -1,0 +1,522 @@
+"""Convert an M&M Kart Racing track (YMZE, extract/donor/mmkr) into a SASR track expansion pack.
+
+Usage (repo root):
+  .venv\\Scripts\\python.exe -I scripts\\trackpack\\mmkr_convert.py <mmkr track> <mods_dir>
+        [--name xp_mm_<track>] [--base ff_easy] [--slot N] [--chunks 8] [--scale 20] [--colours 256]
+        [--reverse]   flip the driving direction if the control lines run backwards
+
+Coordinate frames (fitted 2026-12-21, docs/TRACK_IMPORT.md "M&M converter"):
+  collision (x, y, z) z-up  ->  model (10x, 10z, -10y) y-up  (median nearest-vertex error 0.0)
+  paths (waypoints, control lines) (px, py)  ->  model (px, ?, -py)
+  model -> SASR world: x SCALE (default 20: road widths 340-700, laps 19k-75k, inside SASR's ranges).
+
+Output (all under <mods>): Tracks/<name>/{Track.pkg, tt, tc, en, se, t1d..tNd, t1m..tNm},
+Expansions/<name>.trk, Audio/tracks/<name>.xml (via xp_pack.register).
+"""
+import argparse
+import math
+import os
+import struct
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(ROOT, 'scripts', 'analysis'))
+sys.path.insert(0, os.path.join(ROOT, 'scripts', 'research'))
+
+import nsbmd    # noqa: E402
+import dstex    # noqa: E402
+import gxdl     # noqa: E402
+import tc_build  # noqa: E402
+import track_en  # noqa: E402
+import xp_pack  # noqa: E402
+
+MM = os.path.join(ROOT, 'extract', 'donor', 'mmkr', 'data', 'tracks')
+FX = 4096
+
+# ----------------------------------------------------------------------------- M&M data
+
+
+def read_floats(path, per):
+    d = open(path, 'rb').read()
+    n = struct.unpack_from('<I', d)[0]
+    return [struct.unpack_from('<%df' % per, d, 4 + 4 * per * i) for i in range(n)]
+
+
+def read_faces(path):
+    d = open(path, 'rb').read()
+    n = struct.unpack_from('<I', d)[0]
+    return [struct.unpack_from('<3H', d, 4 + 6 * i) for i in range(n)]
+
+
+def coll_mesh(track, kind=''):
+    """Collision triangles in model space (y-up)."""
+    vp, fp = os.path.join(MM, f'{track}_vertices{kind}.dat'), os.path.join(MM, f'{track}_faces{kind}.dat')
+    if not os.path.exists(vp):
+        return []
+    vs = [(10 * x, 10 * z, -10 * y) for x, y, z in read_floats(vp, 3)]
+    return [(vs[a], vs[b], vs[c]) for a, b, c in read_faces(fp)]
+
+
+# ----------------------------------------------------------------------------- vector helpers
+
+def sub(a, b): return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+def add(a, b): return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+def mul(a, k): return (a[0] * k, a[1] * k, a[2] * k)
+def dot(a, b): return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+def cross(a, b): return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def norm(a):
+    l = math.sqrt(dot(a, a)) or 1.0
+    return (a[0] / l, a[1] / l, a[2] / l)
+
+
+def tri_normal(t):
+    return norm(cross(sub(t[1], t[0]), sub(t[2], t[0])))
+
+
+def height_at(tri, x, z):
+    """y of the triangle's plane at (x, z) if (x, z) is inside the triangle (XZ), else None."""
+    (x0, y0, z0), (x1, y1, z1), (x2, y2, z2) = tri
+    d = (z1 - z2) * (x0 - x2) + (x2 - x1) * (z0 - z2)
+    if abs(d) < 1e-9:
+        return None
+    a = ((z1 - z2) * (x - x2) + (x2 - x1) * (z - z2)) / d
+    b = ((z2 - z0) * (x - x2) + (x0 - x2) * (z - z2)) / d
+    c = 1 - a - b
+    if min(a, b, c) < -1e-4:
+        return None
+    return a * y0 + b * y1 + c * y2
+
+
+# ----------------------------------------------------------------------------- nav
+
+
+def build_nav(track, floors, scale, reverse):
+    """Control lines (ordered road cross-sections) -> nav points in world space."""
+    lines = read_floats(os.path.join(MM, f'{track}_control_lines.dat'), 4)
+    lines = [((a, -b), (c, -d)) for a, b, c, d in lines]               # model xz
+    wp = read_floats(os.path.join(MM, f'{track}_waypoints_1.dat'), 2)
+    mids = [((l[0][0] + l[1][0]) / 2, (l[0][1] + l[1][1]) / 2) for l in lines]
+    # Direction: the racing line's order decides.
+    w0 = (wp[0][0], -wp[0][1])
+    w1 = (wp[min(5, len(wp) - 1)][0], -wp[min(5, len(wp) - 1)][1])
+    i0 = min(range(len(mids)), key=lambda i: math.dist(mids[i], w0))
+    fwd_mid = (mids[(i0 + 3) % len(mids)][0] - mids[i0][0], mids[(i0 + 3) % len(mids)][1] - mids[i0][1])
+    if (fwd_mid[0] * (w1[0] - w0[0]) + fwd_mid[1] * (w1[1] - w0[1]) < 0) != reverse:
+        lines.reverse(); mids.reverse()
+    # Endpoint order is not consistent between lines: put endpoint 0 on the left of travel.
+    for i in range(len(lines)):
+        f = (mids[(i + 1) % len(mids)][0] - mids[i - 1][0], mids[(i + 1) % len(mids)][1] - mids[i - 1][1])
+        a, b = lines[i]
+        if f[0] * (b[1] - a[1]) - f[1] * (b[0] - a[0]) < 0:
+            lines[i] = (b, a)
+    pts, prev_y = [], None
+    for i, (x, z) in enumerate(mids):
+        hits = [(h, t) for t in floors for h in [height_at(t, x, z)] if h is not None]
+        if not hits:
+            y, up = (prev_y if prev_y is not None else 0.0), (0.0, 1.0, 0.0)
+        else:
+            h, t = min(hits, key=lambda ht: abs(ht[0] - prev_y) if prev_y is not None else -ht[0])
+            y, up = h, tri_normal(t)
+            if up[1] < 0:
+                up = mul(up, -1)
+        prev_y = y
+        pts.append(((x, y, z), up, lines[i]))
+    nav, dist = [], 0.0
+    n = len(pts)
+    for i, (p, up, ln) in enumerate(pts):
+        q = pts[(i + 1) % n][0]
+        fwd = norm(sub(q, p))
+        side = norm(cross(fwd, up))
+        width = math.dist(ln[0], ln[1]) * scale
+        if i:
+            dist += math.dist(pts[i - 1][0], p) * scale
+        w = mul(p, scale)
+        nav.append((round(w[0] * FX), round(w[1] * FX), round(w[2] * FX),
+                    *(max(-32768, min(32767, round(c * FX))) for c in up),
+                    *(max(-32768, min(32767, round(c * FX))) for c in side),
+                    min(65535, round(width)), 0, 0, round(dist * FX)))
+    def edge_y(a, p):
+        # floor height nearest the edge: walk from the endpoint toward the centre
+        for k in range(9):
+            f = k / 16
+            x, z = a[0] + (p[0] - a[0]) * f, a[1] + (p[2] - a[1]) * f
+            hs = [h for t in floors for h in [height_at(t, x, z)] if h is not None]
+            if hs:
+                return min(hs, key=lambda h: abs(h - p[1]))
+        return p[1]
+    edges = [tuple((e[0], edge_y(e, p), e[1]) for e in ln) for p, _, ln in pts]
+    return nav, [mul(p[0], scale) for p in pts], edges
+
+
+def nearest_index(pts, p):
+    return min(range(len(pts)), key=lambda i: (pts[i][0] - p[0]) ** 2 + (pts[i][2] - p[2]) ** 2)
+
+
+# ----------------------------------------------------------------------------- render model
+
+
+def sbc_material_order(render):
+    """SBC render commands -> [(material index, mesh index)] in draw order."""
+    out, i, mat = [], 0, None
+    sizes = {0x00: 0, 0x01: 0, 0x02: 2, 0x03: 1, 0x04: 1, 0x24: 1, 0x44: 1, 0x05: 1, 0x06: 3, 0x26: 4,
+             0x46: 4, 0x66: 5, 0x07: 1, 0x27: 2, 0x47: 2, 0x08: 1, 0x28: 2, 0x48: 2, 0x0B: 0, 0x2B: 0,
+             0x0C: 2, 0x0D: 2}
+    while i < len(render):
+        op = render[i]
+        if op == 0x01:
+            break
+        if op in (0x04, 0x24, 0x44):
+            mat = render[i + 1]
+        elif op == 0x05:
+            out.append((mat, render[i + 1]))
+        elif op == 0x09:                              # skinning: count follows; not in static tracks
+            raise ValueError('skinned model')
+        if op not in sizes:
+            raise ValueError(f'SBC op {op:#x} at {i}')
+        i += 1 + sizes[op]
+    return out
+
+
+def material_texscale(d_raw, mat):
+    return getattr(mat, 'tscale', (1.0, 1.0))
+
+
+LIGHT = norm((0.35, -1.0, 0.45))
+
+
+def mesh_prims(dl, up_scale, tscale, dif, amb):
+    """A mesh's display list -> primitives [(type, [(pos, (s, t), rgb555)])] in model space."""
+    prims, cur = [], None
+    tc, nrm, col = (0, 0), (0.0, 1.0, 0.0), None
+    x = y = z = 0
+    for _, cmd, _, p in gxdl.decode(dl):
+        if cmd == 0x40:
+            cur = (p[0] & 3, [])
+            prims.append(cur)
+        elif cmd == 0x41:
+            cur = None
+        elif cmd == 0x22:
+            tc = (gxdl.s16(p[0] & 0xFFFF) * tscale[0], gxdl.s16(p[0] >> 16) * tscale[1])
+        elif cmd == 0x21:
+            v = p[0]
+            nrm = (gxdl.s10(v & 0x3FF) / 512, gxdl.s10((v >> 10) & 0x3FF) / 512, gxdl.s10((v >> 20) & 0x3FF) / 512)
+            col = None
+        elif cmd == 0x20:
+            col = p[0] & 0x7FFF
+        elif cmd in (0x23, 0x24, 0x25, 0x26, 0x27, 0x28):
+            if cmd == 0x23:
+                x, y, z = gxdl.s16(p[0] & 0xFFFF), gxdl.s16(p[0] >> 16), gxdl.s16(p[1] & 0xFFFF)
+            elif cmd == 0x24:
+                x, y, z = (gxdl.s10(p[0] & 0x3FF) << 6, gxdl.s10((p[0] >> 10) & 0x3FF) << 6, gxdl.s10((p[0] >> 20) & 0x3FF) << 6)
+            elif cmd == 0x25:
+                x, y = gxdl.s16(p[0] & 0xFFFF), gxdl.s16(p[0] >> 16)
+            elif cmd == 0x26:
+                x, z = gxdl.s16(p[0] & 0xFFFF), gxdl.s16(p[0] >> 16)
+            elif cmd == 0x27:
+                y, z = gxdl.s16(p[0] & 0xFFFF), gxdl.s16(p[0] >> 16)
+            else:
+                x += gxdl.s10(p[0] & 0x3FF); y += gxdl.s10((p[0] >> 10) & 0x3FF); z += gxdl.s10((p[0] >> 20) & 0x3FF)
+            if col is None:                            # bake the hardware light into a vertex colour
+                k = max(0.0, -dot(LIGHT, nrm))
+                c = [min(31, round(a + d * k)) for a, d in zip(amb, dif)]
+                vcol = c[0] | c[1] << 5 | c[2] << 10
+            else:
+                vcol = col
+            if cur is None:
+                cur = (0, [])
+                prims.append(cur)
+            cur[1].append(((x * up_scale / FX, y * up_scale / FX, z * up_scale / FX), tc, vcol))
+        # matrix / other state commands are ignored (single-node static models)
+    return [p for p in prims if p[1]]
+
+
+def rgb_parts(c):
+    return (c & 31, (c >> 5) & 31, (c >> 10) & 31)
+
+
+# ----------------------------------------------------------------------------- SASR writers
+
+
+def write_tnd(batches, scale_shift=None):
+    """batches: [(material dict, [(type, [(world pos, (s,t), colour)])])] -> (tNd bytes, tNm bytes, bbox, sphere)."""
+    allp = [v[0] for _, prims in batches for _, vs in prims for v in vs]
+    mn = [min(p[k] for p in allp) for k in range(3)]
+    mx = [max(p[k] for p in allp) for k in range(3)]
+    amax = max(max(abs(c) for c in mn), max(abs(c) for c in mx))
+    shift = scale_shift or max(0, math.ceil(math.log2(max(1.0, amax * FX / 32000))))
+    q = lambda c: max(-32768, min(32767, round(c * FX / (1 << shift))))
+    cmds, marks = [], []                        # marks: (material, index of TEXIMAGE cmd, index of DIF_AMB cmd)
+    for mat, prims in batches:
+        i_tex = len(cmds)
+        cmds += [(0x2A, [mat['dl_teximage']]), (0x2B, [0]), (0x29, [mat['poly_attr']]), (0x30, [0x0000FFFF]),
+                 (0x31, [0])]
+        marks.append((mat, i_tex))
+        tw, th = mat['w'] * 16, mat['h'] * 16
+        for typ, vs in prims:
+            # keep texcoords inside s16 by moving the primitive a whole number of texture repeats
+            ss, ts = [v[1][0] for v in vs], [v[1][1] for v in vs]
+            ds = -round((min(ss) + max(ss)) / 2 / tw) * tw if tw else 0
+            dt = -round((min(ts) + max(ts)) / 2 / th) * th if th else 0
+            cmds.append((0x40, [typ]))
+            last_col = None
+            for pos, (s, t), col in vs:
+                if col != last_col:
+                    cmds.append((0x20, [col])); last_col = col
+                si = max(-32768, min(32767, round(s + ds))) & 0xFFFF
+                ti = max(-32768, min(32767, round(t + dt))) & 0xFFFF
+                cmds.append((0x22, [si | ti << 16]))
+                x, y, z = (q(c) & 0xFFFF for c in pos)
+                cmds.append((0x23, [x | y << 16, z]))
+            cmds.append((0x41, []))
+    dl, offs = gxdl.encode(cmds)
+    # header
+    bshift = shift
+    while max(max(abs(c) for c in mn), max(mx[k] - mn[k] for k in range(3))) * FX / (1 << bshift) > 32767:
+        bshift += 1
+    bq = lambda c: round(c * FX / (1 << bshift))
+    bb = [bq(mn[k]) for k in range(3)] + [bq(mx[k] - mn[k]) + 1 for k in range(3)]
+    ctr = [(mn[k] + mx[k]) / 2 for k in range(3)]
+    rad = math.dist(mn, mx) / 2
+    hdr = bytearray(0x4BC)
+    struct.pack_into('<4I', hdr, 0, 0xD1000009, shift, 0, bshift)
+    struct.pack_into('<6h', hdr, 0x10, *bb)
+    struct.pack_into('<4i', hdr, 0x1C, *(round(c * FX) for c in ctr), round(rad * FX))
+    remap = bytearray()
+    nb = 0
+    for mat, i_tex in marks:
+        cmd_off, prm_off = offs[i_tex]
+        pal_cmd, pal_prm = offs[i_tex + 1]
+        dif_prm = offs[i_tex + 3][1]
+        if nb < 64:
+            struct.pack_into('<IIIHH', hdr, 0x2C + 16 * nb, track_en.sthash(mat['tex'].lower().encode()), dif_prm,
+                             0xFFFFFFFF, mat['w'], mat['h'])
+            nb += 1
+        remap += mat['tex'].encode().ljust(16, b'\0')[:16] + struct.pack('<II', cmd_off, prm_off)
+        remap += mat['pal'].encode().ljust(16, b'\0')[:16] + struct.pack('<II', pal_cmd, pal_prm)
+    # the first batch entry also lands in +0x2C..+0x3B (read by the instance); 0x42C = count
+    struct.pack_into('<III', hdr, 0x42C, nb, 0, 0)
+    for k in range(32):
+        struct.pack_into('<I', hdr, 0x438 + 4 * k, 0xFFFFFFFF)
+    struct.pack_into('<I', hdr, 0x4B8, len(dl))
+    return bytes(hdr) + dl, bytes(remap), (mn, mx), (ctr, rad)
+
+
+def write_tt(texs, pals):
+    out = bytearray(struct.pack('<5I', 0xE1000001, len(texs), len(pals), 0xFFFFFFFF, 0xFFFFFFFF))
+    for name, param, data in texs:
+        out += name.encode().ljust(16, b'\0')[:16] + struct.pack('<II', len(data), param) + data
+    for name, data in pals:
+        out += name.encode().ljust(16, b'\0')[:16] + struct.pack('<II', len(data), 0) + data
+    return bytes(out)
+
+
+# ----------------------------------------------------------------------------- main
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('track')
+    ap.add_argument('mods')
+    ap.add_argument('--name')
+    ap.add_argument('--base', default='ff_easy')
+    ap.add_argument('--slot', type=int)
+    ap.add_argument('--chunks', type=int, default=8)
+    ap.add_argument('--scale', type=float, default=20.0)
+    ap.add_argument('--colours', type=int, default=256, choices=(16, 256))
+    ap.add_argument('--reverse', action='store_true')
+    ap.add_argument('--allvis', action='store_true', help='every section draws every chunk')
+    ap.add_argument('--wall', type=float, default=20.0, help='edge wall height, model units')
+    a = ap.parse_args()
+    name = a.name or f'xp_mm_{a.track}'[:19]
+    S = a.scale
+    out_dir = os.path.join(a.mods, 'Tracks', name)
+    os.makedirs(out_dir, exist_ok=True)
+
+    # --- collision + nav
+    main_tris = coll_mesh(a.track)
+    typed = {k: coll_mesh(a.track, '_' + k) for k in ('boosts', 'jumps', 'slides', 'slowdowns')}
+    floors_m = [t for t in main_tris + sum(typed.values(), []) if abs(tri_normal(t)[1]) >= 0.45]
+    nav, navw, edges = build_nav(a.track, floors_m, S, a.reverse)
+    K = max(1, min(a.chunks, 32))
+    n = len(nav)
+    chunk_of_nav = [i * K // n for i in range(n)]
+
+    def chunk_at(pw):
+        return chunk_of_nav[nearest_index(navw, pw)]
+
+    ctris = []
+    for t in main_tris + sum(typed.values(), []):
+        nrm = tri_normal(t)
+        w = [mul(p, S) for p in t]
+        c = mul(add(add(w[0], w[1]), w[2]), 1 / 3)
+        if abs(nrm[1]) >= 0.45:                     # floor: winding so the normal points up
+            if nrm[1] < 0:
+                w = [w[0], w[2], w[1]]
+            surf = chunk_at(c)
+        else:                                       # wall: normal towards the road
+            near = navw[nearest_index(navw, c)]
+            if dot(tri_normal(w), sub(near, c)) < 0:
+                w = [w[0], w[2], w[1]]
+            surf = 0x1FE
+        ctris.append((tuple(tuple(round(v * FX) for v in p) for p in w), surf))
+    # M&M bounds the drivable area by its control lines, not by wall geometry: put collision-only
+    # walls along both ends of every control line (from the floor up a.wall model units).
+    n_edge_walls = 0
+    for side in (0, 1):
+        for i in range(len(edges)):
+            p0, p1 = edges[i][side], edges[(i + 1) % len(edges)][side]
+            if math.dist((p0[0], p0[2]), (p1[0], p1[2])) > 60:   # gaps (start/finish wrap) stay open
+                continue
+            lo0, lo1 = p0[1] - 2, p1[1] - 2
+            q = [mul(v, S) for v in ((p0[0], lo0, p0[2]), (p1[0], lo1, p1[2]), (p1[0], lo1 + a.wall, p1[2]), (p0[0], lo0 + a.wall, p0[2]))]
+            c = mul(add(q[0], q[2]), 0.5)
+            near = navw[nearest_index(navw, c)]
+            for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3])):
+                if dot(tri_normal(t), sub(near, c)) < 0:
+                    t = (t[0], t[2], t[1])
+                ctris.append((tuple(tuple(round(v * FX) for v in p) for p in t), 0x1FE))
+                n_edge_walls += 1
+    # Apron floor: the control-line strip itself, just under the mesh floor, so the gaps between
+    # the modelled road and the edge walls (verges, turn run-off) cannot be fallen through.
+    n_apron = 0
+    for i in range(len(edges)):
+        e0, e1 = edges[i], edges[(i + 1) % len(edges)]
+        if max(math.dist((e0[k][0], e0[k][2]), (e1[k][0], e1[k][2])) for k in (0, 1)) > 60:
+            continue
+        q = [mul((v[0], v[1] - 0.3, v[2]), S) for v in (e0[0], e0[1], e1[1], e1[0])]
+        surf = chunk_at(mul(add(q[0], q[2]), 0.5))
+        for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3])):
+            if tri_normal(t)[1] < 0:
+                t = (t[0], t[2], t[1])
+            ctris.append((tuple(tuple(round(v * FX) for v in p) for p in t), surf))
+            n_apron += 1
+    tris = [(p[0], p[1], p[2], surf, 0x4210) for p, surf in ctris]
+    tc_raw = tc_build.build(tris, nav, [(0, n)], [])
+    open(os.path.join(out_dir, 'tc'), 'wb').write(tc_build.lz11_compress(tc_raw))
+
+    # --- sections: chunk s draws itself, one behind and two ahead
+    masks = []
+    for s in range(K):
+        m = 0
+        for d in (range(K) if a.allvis else (-1, 0, 1, 2)):
+            m |= 1 << ((s + d) % K)
+        masks.append(m)
+    open(os.path.join(out_dir, 'se'), 'wb').write(struct.pack('<%dI' % (K + 2), K, *masks, 0))
+
+    # --- render model -> chunks
+    models, texs, pals = nsbmd.load(os.path.join(MM, f'{a.track}_track.bin'))
+    model = models[0]
+    tex_by_name, pal_by_name = {t.name: t for t in texs}, dict(pals)
+    mats = []
+    bank_tex, bank_pal, tex_key = [], [], {}
+    for mt in model.mats:
+        dif = [x * 1.0 for x in rgb_parts(mt.dif_amb & 0x7FFF)]
+        amb = [x * 1.0 for x in rgb_parts((mt.dif_amb >> 16) & 0x7FFF)]
+        t = tex_by_name.get(mt.tex)
+        if t is None:
+            mats.append(None); continue
+        flip = (mt.teximage >> 18) & 3
+        key = (mt.tex, mt.pal, flip)
+        if key not in tex_key:
+            nm = f'{len(tex_key):02d}{mt.tex}'[:15]
+            pal = pal_by_name.get(mt.pal, b'')
+            if t.fmt in (5, 7):
+                im = dstex.decode(t.fmt, t.w, t.h, t.data, pal, t.idx, t.color0)
+                fmt, data, pdata, c0 = dstex.encode_pal(im, a.colours)
+            else:
+                fmt, data, c0 = t.fmt, t.data, t.color0
+                pdata = pal
+            param = fmt << 26 | dstex.size_bits(t.w) << 20 | dstex.size_bits(t.h) << 23 | int(c0) << 29 | flip << 18
+            bank_tex.append((nm, param, data))
+            bank_pal.append((nm[:12] + '_pl', pdata))
+            tex_key[key] = nm
+        nm = tex_key[key]
+        poly = (mt.poly_attr & 0x001F30F0) | 0x08000000      # no hardware lights; alpha, culling, fog kept
+        mats.append(dict(tex=nm, pal=nm[:12] + '_pl', w=t.w, h=t.h, poly_attr=poly,
+                         dl_teximage=mt.teximage & 0x00030000, dif=dif, amb=amb,
+                         tscale=getattr(mt, 'tscale', (1.0, 1.0))))
+    chunks = [dict() for _ in range(K)]
+    for mi, me in sbc_material_order(model.render):
+        mat = mats[mi] if mi is not None else None
+        if mat is None:
+            continue
+        for typ, vs in mesh_prims(model.meshes[me].dl, model.up_scale, mat['tscale'], mat['dif'], mat['amb']):
+            wv = [(mul(p, S), st, c) for p, st, c in vs]
+            ctr = mul(add(add(wv[0][0], wv[len(wv) // 2][0]), wv[-1][0]), 1 / 3)
+            chunks[chunk_at(ctr)].setdefault(id(mat), (mat, []))[1].append((typ, wv))
+    pkg = [f'Track_texture\tTracks/{name}/tt', f'TrackCol\tTracks/{name}/tc', f'Entities\tTracks/{name}/en',
+           f'Sections\tTracks/{name}/se']
+    total_dl = 0
+    for k, ch in enumerate(chunks):
+        batches = list(ch.values())
+        if not batches:                              # keep every chunk loadable: a degenerate triangle
+            m0 = next(m for m in mats if m)
+            p = navw[[i for i in range(n) if chunk_of_nav[i] == k][0]]
+            batches = [(m0, [(0, [(p, (0, 0), 0x7FFF)] * 3)])]
+        tnd, tnm, bbox, sph = write_tnd(batches)
+        total_dl += len(tnd)
+        open(os.path.join(out_dir, f't{k + 1}d'), 'wb').write(tc_build.lz11_compress(tnd))
+        open(os.path.join(out_dir, f't{k + 1}m'), 'wb').write(tnm)
+        pkg += [f'Track{k + 1}\tTracks/{name}/t{k + 1}d', f'Track{k + 1}_remap\tTracks/{name}/t{k + 1}m']
+    tt = write_tt(bank_tex, bank_pal)
+    open(os.path.join(out_dir, 'tt'), 'wb').write(tc_build.lz11_compress(tt))
+
+    # --- entities
+    base_ents, _ = track_en.parse(open(os.path.join(xp_pack.find_ci(os.path.join(ROOT, 'extract', 'files', 'Tracks'), a.base), 'en'), 'rb').read())
+    H = lambda s: track_en.sthash(s.encode())
+    ents = [e for e in base_ents if e['type'] == H('LevelProperties')][:1]
+    intro_prop = None
+    for e in base_ents:
+        if e['type'] == H('ReplayCamera') and e['props']:
+            intro_prop = e['props'][0]
+            break
+
+    def ent(typ, nm, pos, props=()):
+        return dict(type=H(typ), name=H(nm), mode=-1, pos=tuple(round(c * FX) for c in pos), rot=(0, 0, 0),
+                    props=list(props))
+    navp = [((v[0] / FX, v[1] / FX, v[2] / FX), (v[6] / FX, v[7] / FX, v[8] / FX), v[9]) for v in nav]
+    for r, frac in enumerate((0.15, 0.45, 0.75)):           # item box rows across the road
+        p, side, width = navp[int(frac * n)]
+        for j in range(4):
+            off = (j - 1.5) / 4 * width * 0.8
+            ents.append(ent('Pickup', f'{name}_box{r}_{j}', (p[0] + side[0] * off, p[1] + 70, p[2] + side[2] * off)))
+    boosts = typed['boosts']
+    seen = []
+    for t in boosts:                                         # one pad per boost face cluster
+        c = mul(mul(add(add(t[0], t[1]), t[2]), 1 / 3), S)
+        if all(math.dist(c, s) > 150 for s in seen):
+            seen.append(c)
+            ents.append(ent('BoostPad', f'{name}_boost{len(seen)}', c))
+    for i in range(12):                                      # replay cameras beside the road
+        p, side, width = navp[i * n // 12]
+        pos = (p[0] + side[0] * width * 0.9, p[1] + 180, p[2] + side[2] * width * 0.9)
+        props = [intro_prop] if (intro_prop and i in (0, 4, 8)) else []
+        ents.append(ent('ReplayCamera', f'{name}_cam{i}', pos, props))
+    open(os.path.join(out_dir, 'en'), 'wb').write(track_en.build(ents))
+
+    open(os.path.join(out_dir, 'Track.pkg'), 'wb').write(('\r\n'.join(pkg) + '\r\n').encode())
+    xp_pack.register(a.mods, name, a.base)
+    if a.slot is not None:
+        print(f'slot {a.slot}: {xp_pack.set_slot(a.mods, a.slot, name)} -> {name}')
+    texb = sum(len(d) for _, _, d in bank_tex) + sum(len(d) for _, d in bank_pal)
+    lap = nav[-1][12] / FX
+    print(f'{name}: {len(ctris)} collision tris ({sum(1 for _, s in ctris if s == 0x1FE)} walls, {n_edge_walls} from control lines, {n_apron} apron), {n} nav points, '
+          f'lap {lap:.0f}, {K} chunks, display lists {total_dl} bytes, textures {len(bank_tex)} = {texb} bytes, '
+          f'{len(ents)} entities')
+    # Budgets. Main memory: with a mod folder that adds files the game heap moves to expansion RAM
+    # (runtime/src/hle/heap.c, race arena 1.78 MB + 8 MB), so the DS's ~690 KB limit for track
+    # data no longer applies (M&M city, 1.1 MB, races). Texture VRAM still is DS-sized: the largest
+    # bank tested in a race is city's 268 KB.
+    budget = total_dl + texb + len(tc_raw)
+    if budget > 8 * 1024 * 1024:
+        print(f'WARNING: {budget // 1024} KB of track data: more than the expansion heap holds')
+    if texb > 280 * 1024:
+        print(f'WARNING: {texb // 1024} KB of textures, more than tested in texture VRAM (268 KB): try --colours 16')
+
+
+if __name__ == '__main__':
+    main()

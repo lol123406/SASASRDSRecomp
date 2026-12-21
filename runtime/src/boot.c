@@ -56,7 +56,7 @@ Cpu *sasr_boot(const u8 *rom, size_t size)
     SLOG_I("ARM9: %u bytes at %08X, entry %08X", len, ram, entry);
 
     /* Shared work area written by the BIOS/firmware before the game starts. */
-    u32 id = 0x000000C2u | (((u32)(size >> 20) - 1u) << 8);
+    u32 id = sasr_card_chip_id();   /* header capacity, not the image size (mods grow the image) */
     memcpy(g_main_ram + 0x3FFE00u, rom, 0x170);                   /* 0x027FFE00: ROM header */
     put32(0x027FF800u, id); put32(0x027FF804u, id);
     put16(0x027FF808u, (u16)(rom[0x15E] | (rom[0x15F] << 8)));   /* header CRC */

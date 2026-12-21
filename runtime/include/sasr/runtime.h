@@ -128,6 +128,7 @@ void sasr_gx_swap(void);                        /* SwapBuffers took effect (at V
 extern const u8 *g_rom;
 extern size_t g_rom_size;
 void sasr_card_reset(void);
+u32 sasr_card_chip_id(void);   /* also the boot-time ID at 0x027FF800: both must agree, or the SDK sees the card pulled out */
 u32 sasr_card_read_data(void);                  /* 0x04100010 */
 void sasr_card_write_romctrl(u32 v);
 

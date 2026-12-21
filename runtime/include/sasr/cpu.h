@@ -60,6 +60,13 @@ extern u8 g_main_ram[SASR_MAIN_RAM_SIZE];
 extern u8 g_itcm[SASR_ITCM_SIZE];
 extern u8 g_dtcm[SASR_DTCM_SIZE];
 
+/* Expansion RAM (port feature, not DS hardware; same address as the DSi's extra RAM window): extra
+ * memory for the game heap so mods (imported tracks) are not bound by the DS's 4 MB. Size 0 = off,
+ * the address range is then unmapped as on a DS. Enabled by sasr_xram_enable (runtime/src/heap.c). */
+#define SASR_XRAM_BASE 0x0C000000u
+extern u8 *g_xram;
+extern u32 g_xram_size;
+
 /* Slow path: I/O, VRAM, palette, OAM, GBA slot, BIOS... implemented by the runtime. */
 u32 sasr_mem_slow_r32(u32 addr);
 u32 sasr_mem_slow_r16(u32 addr);
@@ -74,7 +81,21 @@ SASR_INLINE u8 *sasr_fast_ptr(u32 a)
     if ((u32)(a - SASR_DTCM_BASE) < SASR_DTCM_SIZE) return g_dtcm + (a & (SASR_DTCM_SIZE - 1));
     if ((a >> 24) == 0x02) return g_main_ram + (a & (SASR_MAIN_RAM_SIZE - 1));
     if (a < 0x02000000u) return g_itcm + (a & (SASR_ITCM_SIZE - 1));
+    if ((u32)(a - SASR_XRAM_BASE) < g_xram_size) return g_xram + (a - SASR_XRAM_BASE);
     return 0;
+}
+
+/* Guest RAM (main RAM incl. mirrors, or expansion RAM) -> host pointer, else NULL. For native code
+ * that follows guest pointers: never assume 0x02xxxxxx, the game heap may live in expansion RAM. */
+SASR_INLINE u8 *sasr_ram_ptr(u32 a)
+{
+    if ((a >> 24) == 0x02) return g_main_ram + (a & (SASR_MAIN_RAM_SIZE - 1));
+    if ((u32)(a - SASR_XRAM_BASE) < g_xram_size) return g_xram + (a - SASR_XRAM_BASE);
+    return 0;
+}
+SASR_INLINE int sasr_is_ram(u32 a)
+{
+    return (a >= 0x02000000u && a < 0x02000000u + SASR_MAIN_RAM_SIZE) || (u32)(a - SASR_XRAM_BASE) < g_xram_size;
 }
 
 SASR_INLINE u32 sasr_rotr(u32 x, u32 n) { n &= 31; return n ? (x >> n) | (x << (32 - n)) : x; }

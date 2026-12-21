@@ -16,7 +16,7 @@ static void finish(void)
     if (IO16(0x1A0) & 0x4000u) sasr_irq_raise(IRQ_CARD_DONE);
 }
 
-static u32 chip_id(void)
+u32 sasr_card_chip_id(void)
 {
     /* Capacity from the header (0x14: 128 KB << n), not the image size: files appended by the mod
      * folder (romfs.c) grow the image past the chip size, and the game compares chip IDs. */
@@ -36,7 +36,7 @@ u32 sasr_card_read_data(void)
         }
         s_pos += 4;
     } else if (s_mode == 1) {
-        v = chip_id();
+        v = sasr_card_chip_id();
     } else {
         v = 0xFFFFFFFFu;
     }

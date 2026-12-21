@@ -55,7 +55,7 @@ static volatile int s_steering;
 static volatile u32 s_racer;
 static volatile u32 s_racer_seen, s_frames;
 
-static int in_ram(u32 p) { return p >= 0x02000000u && p < 0x02400000u; }
+static int in_ram(u32 p) { return sasr_is_ram(p); }
 
 int sasr_touchpad_enabled(void) { return sasr_portcfg_get(SASR_CFG_TOUCH + SASR_TC_ENABLED) == 1; }
 int sasr_touchpad_active(void) { return s_mode != SASR_TP_OFF; }

@@ -265,6 +265,25 @@ static int rom_dir(const FsDir *dirs, int ndirs, const char *path)
 
 static void put16(u8 *p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
 
+static int s_table_grown;    /* the mod folder added files: FNT/FAT rebuilt and larger */
+
+/* NitroSDK FS_LoadTable(mem, size) at 0x020CC634 (CS3E): with mem == NULL it returns the FNT + FAT
+ * size; the game's boot (0x020052C2) allocates that much from its main heap and calls it again to
+ * cache the tables there. That heap has only a few hundred bytes to spare, so files added by the
+ * mod folder (about 12 bytes of table each) overflow it and the allocator spins forever (0x0203809E).
+ * The cache only saves card reads; here the card is the ROM image in host memory. When the table
+ * grew, report size 0 so nothing is cached and the SDK reads FNT/FAT from the card on lookup.
+ * The unmodded game keeps its cache (and its heap layout). */
+void O_020CC634(Cpu *c);
+void hle_fs_load_table(Cpu *c);
+void hle_fs_load_table(Cpu *c)
+{
+    if (s_table_grown) { c->r[0] = 0; return; }
+    O_020CC634(c);
+}
+
+int sasr_romfs_mods_added(void) { return s_table_grown; }
+
 static int add_new_files(u8 **rom, size_t *size, const char *root)
 {
     NewFile *nf = NULL;
@@ -472,7 +491,9 @@ int sasr_romfs_apply_overrides(u8 **rom, size_t *size, const char *dir)
         free(data);
         n++;
     }
-    n += add_new_files(rom, size, dir);
+    int added = add_new_files(rom, size, dir);
+    s_table_grown |= added > 0;
+    n += added;
     drop_table();                                               /* rebuilt from the patched FAT on demand */
     g_rom = saved_rom;
     g_rom_size = saved_size;
