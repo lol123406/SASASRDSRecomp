@@ -1,6 +1,6 @@
 # Track expansion packs: Mario Kart DS and M&M Kart Racing → SASR
 
-Feasibility study, 2026-12-19. This is research: nothing in the runtime loads donor data yet.
+Updated 2026-12-21. The host loads converted SASR expansion packs from all three donor ROMs.
 Wishlist source: `observations.txt` ("see how compatible mario kart DS tracks are", "other ds kart racer maps").
 
 ## Verdict
@@ -51,9 +51,52 @@ linked or recompiled from MKDS. ai-tdd-labs/mkds-decomp is EUR-only and ~7% done
 - Sound: `data/Sound/sound_data.sdat` (NitroSDK SDAT, the same format our native ARM7 driver plays).
 
 ### Mario Kart DS CTGP (user-supplied, `Game/Mario Kart DS CTGP.nds`, 42.6 MB, added 2026-12-21)
-- CTGP-DS patched MKDS: custom tracks in MKDS's own course format (`.carc` with NSBMD + KCL + NKM), so the MKDS
-  converter (Plan step 4) should take them too. Not extracted or inspected yet; the base decomp (SMarioMan/mkds)
-  matches unpatched AMCE, so CTGP code changes are outside it.
+- The named retail courses match MKDS in model, collision and route data. The numbered archives include
+  75 race entries (hex 37 through 71 and 78 through 87). Entries 72 through 77 lack race routes.
+  Keep the source IDs even where two courses share collision, such as 66 and 6F.
+
+### MKDS and CTGP race packs (2026-12-21)
+
+Run from the repository root. The first two commands are needed only to populate the donor folders.
+The SASR extraction in `extract/files` supplies the base level, menus, audio, sky mesh and map frame.
+
+```powershell
+.\.venv\Scripts\python.exe scripts/research/nds_extract.py 'game/Mario Kart DS.nds' extract/donor/mkds --narc
+.\.venv\Scripts\python.exe scripts/research/nds_extract.py 'game/Mario Kart DS CTGP.nds' extract/donor/ctgp --narc
+.\.venv\Scripts\python.exe -I scripts/trackpack/mkds_convert.py build/mkds_packs
+.\.venv\Scripts\python.exe -I scripts/trackpack/check_mkds.py build/mkds_packs
+.\build\host_xp\sasr_host.exe 'game/Sonic and Sega All Stars Racing.nds' -mods build/mkds_packs/mkds_nitro -window
+```
+
+Use one pack directory at a time. Each supplies its own FrontEndScripts.sbn and registers up to 16 tracks.
+The original menu labels and unlocks remain. Select Turbine Loop (slot 6) for the first entry.
+Each adjacent CSV lists the remaining original registry names, slots, donor IDs and conversion counts.
+Rebuild an individual pack with `--pack ctgp_37` or another directory name. The checker expects all eight.
+
+| Directory | Race entries | Count |
+| --- | --- | ---: |
+| mkds_nitro | Original DS cups, starting at Figure-8 Circuit | 16 |
+| mkds_retro | Retro cups, starting at SNES Mario Circuit 1 | 16 |
+| ctgp_37 | 37 through 46 | 16 |
+| ctgp_47 | 47 through 56 | 16 |
+| ctgp_57 | 57 through 66 | 16 |
+| ctgp_67 | 67 through 71 | 11 |
+| ctgp_78 | 78 through 87 | 16 |
+| mkds_extra | Unused and test courses with race paths | 8 |
+
+- Static course NSBMD positions scale by 16 to KCL/NKM space, then by 1.6 to SASR units.
+  Read external BTX0 or embedded textures. Reconstruct KCL triangles from face and edge normals,
+  retaining the original face normal. The KCL prism offset points 16 bytes before the first record.
+- KTPS anchors the grid. Follow the first closed EPAT cycle, subdivide EPOI segments, sample the
+  nearest floor and use CPOI gate spans for approximate widths. Generate a minimap, cameras, a
+  gradient sky, OBJI 0x65 pickups and boost pads. Every section draws the full model.
+- Limits include one CPU route, standard SASR laps, generic road friction, static textures, no
+  separate MapObj scenery or hazards, no scripted launches, moving platforms or loop physics.
+  Gaps may block progress. Battle, mission, credits and duplicate D archives are outside these packs.
+- Verified all 115 packages structurally. Host software run with `-fixedrtc -nosave` and
+  `build/turbine_input.txt` extended to `10400:A:9000` finished Figure-8 Circuit in 1:38.866
+  and reached lap 3 on CTGP 37 by frame 14500. Contact sheets are in `build/mkds_nitro.png`
+  and `build/ctgp_37.png`. Intro and results cameras can clip through geometry. Android untested.
 
 ### M&M Kart Racing (YMZE, `extract/donor/mmkr`)
 - 11 tracks in `data/tracks/` (abstract, alien, alien_c, arctic, choco, city, collos, farm, forest,
@@ -296,7 +339,16 @@ writes `<mods>/Tracks/xp_mm_<track>/` (Track.pkg, tt, t1..N d/m, tc, se, en) and
     The override `hle_fs_load_table` (romfs.c) skips the cache once the mod folder added files. Unmodded = unchanged.
 - **Open:**
   - One replay camera sits inside scenery. M&M's extra models (props in `<t>_track.bin`) are dropped.
-  - Forest/city whole-track polygon peaks not measured yet (x3 = 6144).
+  - **Forest/city overflow even the x3 budget (measured 2026-12-21, host, frames 0-26000, `-fidlog 600`):**
+    track models are 14,316 (forest, 20 meshes) and 19,985 (city, 36 meshes) polygons, vs nascar 5,320. Every frame
+    submits about the whole model. Peak list 6144 = the cap on both. Windows with RAM-full drops: forest 42/316
+    race windows (worst ~3.8k polys/frame dropped, so ~10k needed), city 86/316 (worst ~11k/frame, so ~17k needed).
+    City shows black holes in the road (dump 18000).
+    - The far plane is not the lever: the track spans ~1100 model units (~22,000 world), M&M's far is 20,000, and
+      clamping our projection far 4000 -> 2500 view units changed nothing (identical counts).
+    - A DS holds 2048 polygons, so M&M must pick meshes per camera position on these tracks. Next: find M&M's
+      per-mesh/region visibility in its ARM9 (BLZ-decompressed; per-track init 0x02025C4C..0x0202F164) and convert
+      it into SASR sections. The converter's 8 nav chunks with a 20,000 view distance make every mask all-visible.
   - Texture translation is ignored; jumps/slides/slowdowns are plain floor.
   - The start line is assumed at control line 0 (check per track).
   - Polygon count at fidelity 0 is not measured.
