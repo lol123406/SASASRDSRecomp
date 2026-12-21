@@ -208,15 +208,28 @@ writes `<mods>/Tracks/xp_mm_<track>/` (Track.pkg, tt, t1..N d/m, tc, se, en) and
   - An **apron floor** (the control-line strip, 0.3 model units under the mesh) stops falls in the verges between the road
     mesh and the edge walls.
 - **Visuals:**
-  - The track is split into K chunks by nav index (nascar ~5.3k triangles); se masks draw chunk s-1..s+2.
+  - The track is split into K chunks by nav index (nascar ~5.3k triangles). Section masks: s-1..s+2 plus every
+    chunk with geometry within M&M's far plane (100 collision units = 20000 world) of the section's route.
+    That is every chunk on all 11 tracks: M&M draws its whole track each frame. The fixed window alone left a
+    hole across nascar's infield (far chunks not drawn).
+  - Polygon budget: a whole M&M track overflows the DS's 2048-polygon RAM (nascar peaks ~3150; the overflow
+    drops the list's last polygons). Expansions get the largest geometry budget (x3) at every fidelity level
+    (`sasr_track_expansion_selected()` in fidelity.c's render hook); SASR's own tracks keep the DS budget at
+    level 0. Polygon attributes keep bit 15 (fog) from M&M's materials.
   - Lighting is baked into the vertex colours (M&M uses normals); texcoords are scaled by the material's texture scale.
   - 4x4 textures are re-encoded to palettes: 16 colours = 126 KB on nascar, 256 = 244 KB (too big).
 - **Entities:**
   - LevelProperties: the base track's entity with M&M's sky. BackgroundColour = the clear colour,
-    FogColour/FogEnabled as M&M, FogOffset = 0x12C x scale, FogSlope = 7 - log2(scale) (both games W-buffer, so
-    fog depth is linear in world units, and ours are M&M's x scale). SASR applies them as G3X_SetFog(on, 0,
-    slope, offset) (wrapper 0x02039010, slope clamped 0-10). **Neither port renderer draws fog yet** (vanilla
-    tracks included), so only the colours show today.
+    FogColour/FogEnabled as M&M. SASR applies them as G3X_SetFog(on, 0, slope, offset) (wrapper 0x02039010,
+    slope clamped 0-10). Units (both games W-buffer, depth = clip w in 20.12):
+    - SASR: the camera scales world by 1/8 (world_to_view 0.125) and the projection has w scale 1, so depth =
+      512 per world unit: **FogOffset is the fog start in world units** (BH_medium 400, ff 2000, 32000 = off in
+      practice), and the fog runs over 32768 >> FogSlope world units.
+    - M&M: perspective near 0x64, far 0x64000 = 100.0, w scale 1, in **collision units** (a nascar lap ~93):
+      fog 37.5 -> 69.5, far plane 100. Ours = collision x 10 x scale, so FogOffset = 0x12C x 1.25 x scale
+      (7500 at scale 20), FogSlope = 7 - log2(1.25 x scale) (2).
+  - Fog is drawn by both port renderers since 2026-12-21 (`sasr/fog.h`): software as the hardware's
+    post-pass, GL per fragment.
 - **Sky (2026-12-21):** SASR sets its clear colour with **alpha 1** (FUN_02038FF8 -> G3X_SetClearColor(c, 1, ...)),
   so open sky shows the black backdrop; SASR tracks cover it with a skydome. The converter writes one
   (`write_sky`): BH_easy's dome mesh (`skyd`; t = 0 at the zenith, 64 at the horizon, white vertices, no fog bit),
@@ -282,9 +295,8 @@ writes `<mods>/Tracks/xp_mm_<track>/` (Track.pkg, tt, t1..N d/m, tc, se, en) and
     That heap has only a few hundred bytes free, so about 70+ added files made the allocator spin forever at 0x0203809E.
     The override `hle_fs_load_table` (romfs.c) skips the cache once the mod folder added files. Unmodded = unchanged.
 - **Open:**
-  - One replay camera sits inside scenery. Converted geometry has small holes (black wedge beside the nascar
-    track) and M&M's extra models (props in `<t>_track.bin`) are dropped.
-  - Fog is not drawn by the port renderers (any track).
+  - One replay camera sits inside scenery. M&M's extra models (props in `<t>_track.bin`) are dropped.
+  - Forest/city whole-track polygon peaks not measured yet (x3 = 6144).
   - Texture translation is ignored; jumps/slides/slowdowns are plain floor.
   - The start line is assumed at control line 0 (check per track).
   - Polygon count at fidelity 0 is not measured.

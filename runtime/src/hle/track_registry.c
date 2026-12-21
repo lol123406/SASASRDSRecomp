@@ -172,3 +172,13 @@ void hle_track_mgr_ctor(Cpu *c)
 /* The two array constructors take the capacity in r1 (the constructor passes 32 for 27 entries). */
 void hle_track_rec_array_init(Cpu *c)  { scan(); c->r[1] += (u32)s_nxp; O_020341F8(c); }
 void hle_track_name_array_init(Cpu *c) { scan(); c->r[1] += (u32)s_nxp; O_0203421C(c); }
+
+int sasr_track_expansion_selected(void)
+{
+    u32 g = rd32(TRACK_GLOBALS);
+    if (!sasr_is_ram(g)) return 0;
+    s32 cur = (s32)rd32(g);
+    u32 n = rd32(g + 4u), recs = rd32(g + 0xCu);
+    if (cur < 0 || (u32)cur >= n || !sasr_is_ram(recs)) return 0;
+    return (rd32(recs + (u32)cur * REC_SIZE) & 0xFFFFu) >= XP_LEVEL_BASE;
+}

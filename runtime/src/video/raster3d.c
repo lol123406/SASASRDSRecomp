@@ -3,14 +3,15 @@
  * Purpose: ground truth for the GPU renderer, headless frame dumps, and the 3D source for display
  * captures the GPU cannot take (blended / partial captures). It is a scanline rasterizer like the hardware:
  * convex polygons, perspective-correct attributes, z or w buffering, the hardware's colour
- * combiners and translucency rules. Not yet: fog, edge marking, anti-aliasing, shadow polygons,
- * rear-plane bitmap. */
+ * combiners and translucency rules, fog (sasr/fog.h). Not yet: edge marking, anti-aliasing, shadow
+ * polygons, rear-plane bitmap. */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "sasr/runtime.h"
 #include "sasr/gx.h"
 #include "sasr/video.h"
+#include "sasr/fog.h"
 
 #define W 256
 #define H 192
@@ -18,14 +19,16 @@
 static u32 s_color[W * H];      /* C18 | alpha << 18 */
 static float s_depth[W * H];
 static u8 s_polyid[W * H];      /* bit 6: pixel is translucent; bits 0-5 polygon id */
+static u8 s_fogf[W * H];        /* pixel fog flag */
 static u16 s_order[SASR_GX_MAX_POLYS];
 u32 g_sasr_r3d_pixels, g_sasr_r3d_depthfail;
 int g_sasr_r3d_probe = 128 + 96 * W, g_sasr_r3d_probe_poly = -1;   /* debug: last polygon to write the probe pixel */
 u32 g_sasr_r3d_probe_info[8];
 static int s_cur_poly;
 /* Rendering registers latched when the list was swapped in (the draw itself is lazy). */
-static u16 s_reg_disp3d, s_reg_aref, s_reg_cdepth, s_reg_toon[32];
-static u32 s_reg_clear;   /* debug: pixels written / depth-rejected in the last frame */
+static u16 s_reg_disp3d, s_reg_aref, s_reg_cdepth, s_reg_toon[32], s_reg_fogoff;
+static u32 s_reg_clear, s_reg_fogcol;
+static u8 s_reg_fogtab[32];   /* debug: pixels written / depth-rejected in the last frame */
 
 /* ------------------------------------------------------------------ rasterization */
 typedef struct { float x, y, iw, z, s, t, r, g, b; } RVtx;   /* attributes pre-divided by w */
@@ -45,6 +48,7 @@ static void draw_poly(const SasrGxFrame *F, const SasrGxPoly *P, u32 disp3d, int
     u32 alpha_ref = s_reg_aref & 31u;
     int depth_equal = (attr >> 14) & 1u, trans_depth_write = (attr >> 11) & 1u;
     int highlight = (disp3d >> 1) & 1u;
+    u8 fogbit = (u8)((attr >> 15) & 1u);
 
     RVtx v[SASR_GX_MAX_CLIPPED_VERTS];
     int n = P->count;
@@ -154,6 +158,7 @@ static void draw_poly(const SasrGxFrame *F, const SasrGxPoly *P, u32 disp3d, int
                 s_color[idx] = col | (31u << 18);
                 s_depth[idx] = depth;
                 s_polyid[idx] = (u8)polyid;
+                s_fogf[idx] = fogbit;
             } else {
                 u8 dst_id = s_polyid[idx];
                 if ((dst_id & 0x40u) && (dst_id & 63u) == polyid) continue;
@@ -168,8 +173,31 @@ static void draw_poly(const SasrGxFrame *F, const SasrGxPoly *P, u32 disp3d, int
                 s_color[idx] = col | (ca << 18);
                 if (trans_depth_write) s_depth[idx] = depth;
                 s_polyid[idx] = (u8)(0x40u | polyid);
+                s_fogf[idx] &= fogbit;
             }
         }
+    }
+}
+
+/* Fog: a pass over the finished frame, by each pixel's depth and fog flag (sasr/fog.h). */
+static void apply_fog(u32 disp3d)
+{
+    u8 lut[SASR_FOG_LUT];
+    sasr_fog_lut(s_reg_fogtab, lut);
+    u32 shift = (disp3d >> 8) & 15u, alpha_only = (disp3d >> 6) & 1u;
+    u32 fc = c15_to_c18_3d(s_reg_fogcol), fa = (s_reg_fogcol >> 16) & 31u;
+    for (int i = 0; i < W * H; i++) {
+        if (!s_fogf[i]) continue;
+        u32 dn = sasr_fog_density(lut, sasr_fog_pos(s_depth[i], s_reg_fogoff, shift));
+        if (!dn) continue;
+        u32 c = s_color[i], a = (c >> 18) & 31u, o = c & 0x3FFFFu;
+        if (!alpha_only) {
+            o = 0;
+            for (int sh = 0; sh < 18; sh += 6)
+                o |= ((((fc >> sh) & 63u) * dn + ((c >> sh) & 63u) * (128u - dn)) >> 7) << sh;
+        }
+        a = (fa * dn + a * (128u - dn)) >> 7;
+        s_color[i] = o | (a << 18);
     }
 }
 
@@ -192,7 +220,8 @@ void sasr_raster3d_draw(const SasrGxFrame *F)
     u32 clear = c15_to_c18_3d(cc) | (((cc >> 16) & 31u) << 18);
     float cdepth = wbuf ? (float)(cd * 0x200u) : (float)(cd * 0x200u + (cd == 0x7FFFu ? 0x1FFu : 0u));
     u8 cid = (u8)((cc >> 24) & 63u);
-    for (int i = 0; i < W * H; i++) { s_color[i] = clear; s_depth[i] = cdepth; s_polyid[i] = cid; }
+    u8 cfog = (u8)((cc >> 15) & 1u);
+    for (int i = 0; i < W * H; i++) { s_color[i] = clear; s_depth[i] = cdepth; s_polyid[i] = cid; s_fogf[i] = cfog; }
     g_sasr_r3d_pixels = g_sasr_r3d_depthfail = 0;
     g_sasr_r3d_probe_poly = -1;
 
@@ -203,6 +232,7 @@ void sasr_raster3d_draw(const SasrGxFrame *F)
     }
     if (!(F->swap_param & 1u)) { s_sort_frame = F; qsort(s_order, (size_t)nt, sizeof s_order[0], cmp_translucent); }
     for (int i = 0; i < nt; i++) { s_cur_poly = s_order[i]; draw_poly(F, &F->poly[s_order[i]], disp3d, wbuf); }
+    if (disp3d & 0x80u) apply_fog(disp3d);
 }
 
 /* Lazy: a swapped-in list is rasterized when the first line of it is requested. ds2d only asks
@@ -223,6 +253,9 @@ static void latch_regs(void)
     s_reg_clear = IO32(0x350);
     s_reg_cdepth = IO16(0x354);
     for (int i = 0; i < 32; i++) s_reg_toon[i] = IO16(0x380 + i * 2);
+    s_reg_fogcol = IO32(0x358);
+    s_reg_fogoff = IO16(0x35C);
+    for (int i = 0; i < 32; i++) s_reg_fogtab[i] = g_io[0x360 + i];
 }
 
 static void on_swap(const SasrGxFrame *f) { latch_regs(); s_pending = f; }

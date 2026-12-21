@@ -47,6 +47,12 @@ MM_SKY = {
     'abstract': (0x635D, 0x635D, 1), 'collos': (0x12D9, 0x12D9, 0),
 }
 MM_FOG_SHIFT, MM_FOG_OFFSET = 7, 0x12C
+# Units: M&M's view is in collision units (perspective near 0x64, far 0x64000 = 100.0, w scale 1:
+# depth 4096 per unit), so its fog starts 37.5 units out and is full at 69.5 (a nascar lap is ~93).
+# Ours: world = collision x 10 x scale, and SASR's camera scales world by 1/8 (world_to_view 0.125,
+# w scale 1), i.e. 512 depth units per world unit: SASR's FogOffset is the fog start in world units.
+MM_FAR = 100.0                    # M&M's far plane, collision units: nothing further is drawn
+MM_DEPTH_TO_SASR = lambda S: 10 * S * 512 / 4096   # M&M depth units -> SASR depth units
 
 # Base track prefix -> its world's minimap folder (BG/<world>/MAP_BG*_<level>.pkg).
 BASE_WORLD = {'bh': 'BILLYH', 'cp': 'CP', 'ff': 'FINALF', 'hotd': 'HOTD', 'jsrf': 'JSRF', 'sda': 'SDA',
@@ -575,14 +581,6 @@ def main():
     tc_raw = tc_build.build(tris, nav, [(0, n)], [])
     open(os.path.join(out_dir, 'tc'), 'wb').write(tc_build.lz11_compress(tc_raw))
 
-    # --- sections: chunk s draws itself, one behind and two ahead
-    masks = []
-    for s in range(K):
-        m = 0
-        for d in (range(K) if a.allvis else (-1, 0, 1, 2)):
-            m |= 1 << ((s + d) % K)
-        masks.append(m)
-    open(os.path.join(out_dir, 'se'), 'wb').write(struct.pack('<%dI' % (K + 2), K, *masks, 0))
 
     # --- render model -> chunks
     models, texs, pals = nsbmd.load(os.path.join(MM, f'{a.track}_track.bin'))
@@ -612,7 +610,7 @@ def main():
             bank_pal.append((nm[:12] + '_pl', pdata))
             tex_key[key] = nm
         nm = tex_key[key]
-        poly = (mt.poly_attr & 0x001F30F0) | 0x08000000      # no hardware lights; alpha, culling, fog kept
+        poly = (mt.poly_attr & 0x001FB0F0) | 0x08000000      # no hardware lights; alpha, culling, fog (bit 15) kept
         mats.append(dict(tex=nm, pal=nm[:12] + '_pl', w=t.w, h=t.h, poly_attr=poly,
                          dl_teximage=mt.teximage & 0x00030000, dif=dif, amb=amb,
                          tscale=getattr(mt, 'tscale', (1.0, 1.0))))
@@ -625,6 +623,35 @@ def main():
             wv = [(mul(p, S), st, c) for p, st, c in vs]
             ctr = mul(add(add(wv[0][0], wv[len(wv) // 2][0]), wv[-1][0]), 1 / 3)
             chunks[chunk_at(ctr)].setdefault(id(mat), (mat, []))[1].append((typ, wv))
+    # --- sections: section s draws every chunk with geometry within M&M's view distance (its far plane,
+    # past the full fog) of the section's route, plus one behind and two ahead. A fixed window alone
+    # leaves holes where far geometry is in view (across nascar's infield).
+    view = MM_FAR * 10 * S
+    spheres = []
+    for ch in chunks:
+        sp = []
+        for _, prims in ch.values():
+            for _, wv in prims:
+                ps = [v[0] for v in wv]
+                c = mul(ps[0], 0.0)
+                for q in ps:
+                    c = add(c, q)
+                c = mul(c, 1 / len(ps))
+                sp.append((c, max(math.dist(c, q) for q in ps)))
+        spheres.append(sp)
+    masks = []
+    for s in range(K):
+        pts = [navw[i] for i in range(n) if chunk_of_nav[i] == s]
+        m = 0
+        for d in (-1, 0, 1, 2):
+            m |= 1 << ((s + d) % K)
+        for c in range(K):
+            if a.allvis or any(math.dist(p, cc) - r <= view for cc, r in spheres[c] for p in pts):
+                m |= 1 << c
+        masks.append(m)
+    open(os.path.join(out_dir, 'se'), 'wb').write(struct.pack('<%dI' % (K + 2), K, *masks, 0))
+    nvis = sum(bin(m).count('1') for m in masks)
+    print(f'sections: {nvis}/{K * K} chunk draws (view distance {view:.0f})')
     pkg = [f'Track_texture\tTracks/{name}/tt', f'TrackCol\tTracks/{name}/tc', f'Entities\tTracks/{name}/en',
            f'Sections\tTracks/{name}/se']
     total_dl = 0
@@ -679,8 +706,8 @@ def main():
     if sky and ents:                                         # the track's own sky (see MM_SKY)
         clear, fog, fog_on = sky
         set_props(ents[0], H, [('FogEnabled', 5, fog_on), ('FogColour', 3, fog), ('BackgroundColour', 3, clear),
-                               ('FogOffset', 0, round(MM_FOG_OFFSET * S)),
-                               ('FogSlope', 0, max(0, min(10, round(MM_FOG_SHIFT - math.log2(S)))))])
+                               ('FogOffset', 0, min(0x7FFF, round(MM_FOG_OFFSET * MM_DEPTH_TO_SASR(S)))),
+                               ('FogSlope', 0, max(0, min(10, round(MM_FOG_SHIFT - math.log2(MM_DEPTH_TO_SASR(S))))))])
     open(os.path.join(out_dir, 'en'), 'wb').write(track_en.build(ents))
     mpx = write_minimap(a.mods, name, a.base, [p for p, _, _ in navp])
     print(f'minimap: BG/{name}, {mpx}')

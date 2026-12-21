@@ -28,9 +28,13 @@
  * Polygon-ID translucency rule (a translucent pixel is not drawn over a translucent pixel of the
  * same polygon ID, so a mesh's overlapping layers blend once): stencil = 0x40 | ID where translucent
  * pixels were drawn, when the 3D target can have a stencil buffer (s_stencil; exp 65536 = off).
- * Not yet: fog, edge marking, shadow polygons, wireframe. */
+ * Fog (sasr/fog.h): per fragment in FOG variants of the 3D programs, used when the list's frame has
+ * fog on (exp 0x1000000 = off); the rear plane is fogged on the CPU. Translucent pixels are fogged
+ * before blending (the DS fogs the finished pixel). Not yet: edge marking, shadow polygons,
+ * wireframe; fog in the HQ track program (hq_draw.c). */
 #include <math.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -41,6 +45,7 @@
 #include "sasr/runtime.h"
 #include "sasr/gx.h"
 #include "sasr/video.h"
+#include "sasr/fog.h"
 #include "sasr_gl.h"
 #include "ui_layout.h"
 #include "ui_panels.h"
@@ -76,7 +81,31 @@ static const char *k_vs_3d =
     "invariant gl_Position;\n"
     "attribute vec4 a_pos; attribute vec4 a_col; attribute vec2 a_uv;\n"
     "varying lowp vec4 v_col; varying HP vec2 v_uv;\n"
-    "void main() { gl_Position = a_pos; v_col = a_col; v_uv = a_uv; }\n";
+    "#ifdef FOG\n"
+    "uniform HP vec4 u_fog; varying HP float v_fd;\n"
+    "#endif\n"
+    "void main() { gl_Position = a_pos; v_col = a_col; v_uv = a_uv;\n"
+    "#ifdef FOG\n"
+    "  v_fd = a_pos.w * u_fog.x + a_pos.z / max(a_pos.w, 1e-6) * u_fog.y + u_fog.z;\n"
+    "#endif\n"
+    "}\n";
+/* Fog (sasr/fog.h), the FOG variants of both 3D programs: v_fd = the fog table position (u_fog from
+ * the frame's FOG_OFFSET / FOG_SHIFT, x per unit of clip w for W-buffered frames, y per unit of
+ * NDC z for Z-buffered ones; z = -64 for a polygon without fog). u_fogt: R[0..33] / 127 (linear
+ * filter = the hardware's interpolation), u_fogc: fog colour + alpha, u_fogm: x colour weight (0 in
+ * alpha-only mode), y alpha weight (opaque batches only: the hardware fogs the finished pixel). */
+#define FS_FOG \
+    "#ifdef FOG\n" \
+    "  if (v_fd > -16.0) {\n" \
+    "    float f = texture2D(u_fogt, vec2((clamp(v_fd, 0.0, 32.0) + 0.5) / 64.0, 0.5)).r;\n" \
+    "    f = f > 0.995 ? 1.0 : f * 0.9921875;\n" \
+    "    c.rgb = mix(c.rgb, u_fogc.rgb, f * u_fogm.x); c.a = mix(c.a, u_fogc.a, f * u_fogm.y);\n" \
+    "  }\n" \
+    "#endif\n"
+#define FS_FOG_DECL \
+    "#ifdef FOG\n" \
+    "uniform sampler2D u_fogt; uniform vec4 u_fogc; uniform vec4 u_fogm; varying HP float v_fd;\n" \
+    "#endif\n"
 /* u_cfg: x textured, y mode (0 modulate, 1 decal, 2 toon, 3 highlight), z alpha-test threshold,
  * w minimum alpha drawn (0.996 = only fully opaque pixels; see ZW_OPAQUE_PIXELS).
  * u_br: master brightness of the screen the list is drawn for (x towards white, y towards black;
@@ -84,6 +113,7 @@ static const char *k_vs_3d =
 static const char *k_fs_3d =
     "varying lowp vec4 v_col; varying HP vec2 v_uv;\n"
     "uniform sampler2D u_tex; uniform sampler2D u_toon; uniform vec4 u_cfg; uniform vec4 u_br;\n"
+    FS_FOG_DECL
     "void main() {\n"
     "  vec4 v = v_col; vec3 hi = vec3(0.0);\n"
     "  if (u_cfg.y > 1.5) {\n"
@@ -97,6 +127,7 @@ static const char *k_fs_3d =
     "  }\n"
     "  c.rgb = min(c.rgb + hi, vec3(1.0));\n"
     "  if (c.a < max(u_cfg.z, u_cfg.w)) discard;\n"
+    FS_FOG
     "  c.rgb = mix(mix(c.rgb, vec3(1.0), u_br.x), vec3(0.0), u_br.y);\n"
     "  gl_FragColor = c;\n"
     "}\n";
@@ -108,10 +139,12 @@ static const char *k_fs_3d =
 static const char *k_fs_3d_std =
     "varying lowp vec4 v_col; varying HP vec2 v_uv;\n"
     "uniform sampler2D u_tex; uniform vec4 u_cfg; uniform vec4 u_br;\n"
+    FS_FOG_DECL
     "void main() {\n"
     "  vec4 t = texture2D(u_tex, v_uv);\n"
     "  vec4 c = mix(t * v_col, vec4(mix(v_col.rgb, t.rgb, t.a), v_col.a), u_cfg.y);\n"
     "  if (c.a < max(u_cfg.z, u_cfg.w)) discard;\n"
+    FS_FOG
     "  c.rgb = mix(mix(c.rgb, vec3(1.0), u_br.x), vec3(0.0), u_br.y);\n"
     "  gl_FragColor = c;\n"
     "}\n";
@@ -252,6 +285,11 @@ enum { P3_STD, P3_TOON };
 typedef struct { GLuint p; GLint cfg, br; float br_up, br_down; } Prog3;
 static Prog3 s_p3[2];
 static int s_p3_cur = -1;
+/* Fog variants (FOG defined), used for a 3D list drawn while its frame has fog on (s_fog_live). */
+typedef struct { GLint fog, fogc, fogm; int key; } Fog3;
+static Prog3 s_p3f[2];
+static Fog3 s_f3[2];
+static int s_fog_live;
 static float s_br_up, s_br_down;
 static GLint u3_cfg;      /* the current 3D program's u_cfg (draw_batch) */
 static GLint u3_br;       /* the toon program's u_br (panels) */
@@ -327,7 +365,8 @@ int g_sasr_glr_exp;     /* debug experiments: bit 0 = glFinish after each sectio
                            bit 17 = HQ track: no face culling, bit 18 = HQ track: draw the DS chunks
                            instead (the native draw is ignored), HQ track debug: bit 19 untextured,
                            bit 20 no blended parts, bit 21 no sky/sea (radius > 8000), bit 22 file
-                           order (no depth sort), bit 23 keep the DS props the APK model contains */
+                           order (no depth sort), bit 23 keep the DS props the APK model contains,
+                           bit 24 no fog (A/B) */
 SasrLayoutParams g_sasr_layout = { 0.42f, 0.015f, 0x2u, 1, 1, 1, 29, 0x1u, 1, 0, 1.0f };
 static u32 s_frame_counter, s_last_frame_no = ~0u;
 /* Work counters, logged every 600 frames: texture decodes / texels, 3D frames / polygons / draw
@@ -460,7 +499,7 @@ static TexEnt *tc_get(u32 tex, u32 pltt)
 
 /* ------------------------------------------------------------------ 3D */
 struct GlVtx { float x, y, z, w; u8 r, g, b, a; float s, t; };
-typedef struct { u32 first, count; TexEnt *tex; u32 wrap, mode, trans, zwrite, zequal, pid; } Batch;
+typedef struct { u32 first, count; TexEnt *tex; u32 wrap, mode, trans, zwrite, zequal, pid, fog; } Batch;
 enum { BATCH_DECAL = 8 };   /* Batch.mode: a drop shadow decal, first = index into s_decal */
 /* Batch.zwrite: 0 = no depth writes, 1 = depth writes, ZW_OPAQUE_PIXELS = a translucent-classified
  * polygon (alpha 31 with an A3I5/A5I3 texture, no translucent depth update) whose fully opaque
@@ -473,8 +512,9 @@ static void draw_batch(const Batch *B, float textured, float mode, float aref);
 static u32 s_dbg_wrapchg;   /* debug: texture wrap parameter changes in the current list */
 static void p3_use(int k)
 {
-    Prog3 *P = &s_p3[k];
-    if (s_p3_cur != k) { p_glUseProgram(P->p); s_p3_cur = k; u3_cfg = P->cfg; }
+    Prog3 *P = s_fog_live ? &s_p3f[k] : &s_p3[k];
+    int key = s_fog_live ? k + 2 : k;
+    if (s_p3_cur != key) { p_glUseProgram(P->p); s_p3_cur = key; u3_cfg = P->cfg; }
     if (P->br_up != s_br_up || P->br_down != s_br_down) {
         P->br_up = s_br_up; P->br_down = s_br_down;
         p_glUniform4f(P->br, s_br_up, s_br_down, 0.0f, 0.0f);
@@ -485,11 +525,50 @@ static void p3_use(int k)
 static void p3_begin(float up, float down)
 {
     s_p3_cur = -1;
+    s_fog_live = 0;
     s_br_up = up; s_br_down = down;
-    s_p3[P3_TOON].br_up = -1.0f;     /* the native panels set the toon program's u_br themselves */
+    s_p3[P3_TOON].br_up = -1.0f;
+    s_p3f[P3_TOON].br_up = -1.0f;     /* the native panels set the toon program's u_br themselves */
     p_glActiveTexture(GL_TEXTURE1);
     p_glBindTexture(GL_TEXTURE_2D, s_tex_toon);
     p_glActiveTexture(GL_TEXTURE0);
+}
+
+/* Fog of the list being drawn (build_3d latches it; sasr/fog.h). */
+static struct { int on; float kw, kz, k0; float col[4]; u32 alpha_only; u8 lut[SASR_FOG_LUT]; } s_fog;
+static GLuint s_tex_fog;
+
+/* The per-batch fog uniforms of fog program k (the batch's polygons' fog bit; alpha for opaque). */
+static void fog_batch(int k, const Batch *B)
+{
+    int key = (int)(B->fog ? 1u : 0u) | (int)(B->trans ? 0u : 2u);
+    if (s_f3[k].key == key) return;
+    s_f3[k].key = key;
+    if (B->fog) p_glUniform4f(s_f3[k].fog, s_fog.kw, s_fog.kz, s_fog.k0, 0.0f);
+    else p_glUniform4f(s_f3[k].fog, 0.0f, 0.0f, -64.0f, 0.0f);
+    p_glUniform4f(s_f3[k].fogm, s_fog.alpha_only ? 0.0f : 1.0f, B->trans ? 0.0f : 1.0f, 0.0f, 0.0f);
+}
+
+/* Frame state of both fog programs and the table texture (unit 2); sets s_fog_live. */
+static void fog_begin(void)
+{
+    s_fog_live = s_fog.on && s_p3f[0].p && s_p3f[1].p && !(g_sasr_glr_exp & 0x1000000);
+    if (!s_fog_live) return;
+    u8 px[64 * 4];
+    for (int i = 0; i < 64; i++) {
+        u8 v = (u8)((s_fog.lut[i < SASR_FOG_LUT ? i : SASR_FOG_LUT - 1] * 255u + 63u) / 127u);
+        px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = px[i * 4 + 3] = v;
+    }
+    p_glActiveTexture(GL_TEXTURE2);
+    p_glBindTexture(GL_TEXTURE_2D, s_tex_fog);
+    p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 64, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    p_glActiveTexture(GL_TEXTURE0);
+    for (int k = 0; k < 2; k++) {
+        p_glUseProgram(s_p3f[k].p);
+        p_glUniform4f(s_f3[k].fogc, s_fog.col[0], s_fog.col[1], s_fog.col[2], s_fog.col[3]);
+        s_f3[k].key = -1;
+    }
+    s_p3_cur = -1;
 }
 
 /* Bind a batch's texture (white for untextured polygons) and pick its program. */
@@ -506,10 +585,12 @@ static void p3_batch(const Batch *B, u32 mode, float aref)
     }
     if (mode >= 2 || (g_sasr_glr_exp & 512)) {
         p3_use(P3_TOON);
+        if (s_fog_live) fog_batch(P3_TOON, B);
         draw_batch(B, B->tex ? 1.0f : 0.0f, (float)mode, aref);
     } else {
         if (!B->tex) p_glBindTexture(GL_TEXTURE_2D, s_tex_white);
         p3_use(P3_STD);
+        if (s_fog_live) fog_batch(P3_STD, B);
         draw_batch(B, 1.0f, B->tex && mode == 1 ? 1.0f : 0.0f, aref);
     }
 }
@@ -805,7 +886,7 @@ static int decal_receivers(Decal *D, int npr, const float bx[4])
  * game is stopped (vertices, batches, UI records into s_vtx / s_batch / s_rec); draw_3d issues the
  * GL work from that while the game runs on. */
 static struct {
-    int pending; u32 nv, npoly; int nb, npr, want_w; u32 disp3d, clear; float aref;
+    int pending; u32 nv, npoly; int nb, npr, want_w; u32 disp3d, clear, fog_clear; float aref;
     /* HQ track (sasr/hq_track.h): the list's SASR_GXN_TRACK native draw and its model (one
      * reference, taken here with the game stopped); its GXP_REPLACED polygons are left out. */
     SasrForestModel *hq_model; SasrGxNative hq; float hq_wmin;
@@ -854,6 +935,34 @@ static void build_3d(const SasrGxFrame *F)
         }
     }
     s_l3.hq_wmin = wbuf ? wmin : 0.0f;
+    /* Fog (sasr/fog.h): latched with the list. Table position per unit of clip w (W-buffered: depth
+     * = w in 20.12) or of NDC z (Z-buffered: depth ~ (ndc + 1) * 0x800000). */
+    u32 fog_on = (disp3d & 0x80u) != 0;
+    s_fog.on = (int)fog_on;
+    if (fog_on) {
+        u32 shift = (disp3d >> 8) & 15u, off = IO16(0x35C) & 0x7FFFu, fc = IO32(0x358);
+        float k = (float)(1u << shift) / 524288.0f;
+        s_fog.kw = wbuf ? 4096.0f * k : 0.0f;
+        s_fog.kz = wbuf ? 0.0f : 8388608.0f * k;
+        s_fog.k0 = ((wbuf ? 0.0f : 8388096.0f) - (float)off * 512.0f) * k;
+        s_fog.col[0] = (float)(fc & 31u) / 31.0f; s_fog.col[1] = (float)((fc >> 5) & 31u) / 31.0f;
+        s_fog.col[2] = (float)((fc >> 10) & 31u) / 31.0f; s_fog.col[3] = (float)((fc >> 16) & 31u) / 31.0f;
+        s_fog.alpha_only = (disp3d >> 6) & 1u;
+        sasr_fog_lut(&g_io[0x360], s_fog.lut);
+        /* The rear plane, fogged at the clear depth when CLEAR_COLOR bit 15 is set. */
+        u32 cc = IO32(0x350);
+        if (cc & 0x8000u) {
+            u32 cd = IO16(0x354) & 0x7FFFu;
+            u32 dn = sasr_fog_density(s_fog.lut, sasr_fog_pos((float)(cd * 0x200u + (!wbuf && cd == 0x7FFFu ? 0x1FFu : 0u)), off, shift));
+            u32 o = cc & 0xFFFF8000u;
+            for (int sh = 0; sh < 15; sh += 5) {
+                u32 a = (cc >> sh) & 31u, f = (fc >> sh) & 31u;
+                o |= (s_fog.alpha_only ? a : (f * dn + a * (128u - dn)) >> 7) << sh;
+            }
+            u32 ca = (cc >> 16) & 31u, fa = (fc >> 16) & 31u;
+            s_l3.fog_clear = (o & ~(31u << 16)) | (((fa * dn + ca * (128u - dn)) >> 7) << 16);
+        } else s_l3.fog_clear = cc;
+    }
     /* Vertices and batches (plus one record per drawn polygon, for UI snapshots). */
     u32 nv = 0;
     int nb = 0, npr = 0;
@@ -866,7 +975,8 @@ static void build_3d(const SasrGxFrame *F)
         TexEnt *te = (textures_on && fmt) ? tc_get(P->tex, P->pltt) : NULL;
         u32 trans = (P->flags & GXP_TRANSLUCENT) ? 1u : 0u;
         u32 zw = !trans || ((attr >> 11) & 1u) ? 1u : (alpha == 31 && (fmt == 1 || fmt == 6)) ? (u32)ZW_OPAQUE_PIXELS : 0u;
-        Batch cur = { nv, 0, te, (P->tex >> 16) & 15u, mode, trans, zw, (attr >> 14) & 1u, trans ? (attr >> 24) & 63u : 0u };
+        Batch cur = { nv, 0, te, (P->tex >> 16) & 15u, mode, trans, zw, (attr >> 14) & 1u, trans ? (attr >> 24) & 63u : 0u,
+                      fog_on ? (attr >> 15) & 1u : 0u };
         float vw = (float)(P->vp[2] - P->vp[0] + 1), vh = (float)(P->vp[3] - P->vp[1] + 1);
         float sx = vw / 256.0f, ox = (2.0f * P->vp[0] + vw) / 256.0f - 1.0f;
         float sy = vh / 192.0f, oy = (2.0f * P->vp[1] + vh) / 192.0f - 1.0f;
@@ -900,7 +1010,7 @@ static void build_3d(const SasrGxFrame *F)
             int r0 = s_ndrange;
             if (decal_setup(D, F, P, pv, sx, ox, sy, oy) && decal_receivers(D, npr, bx)) {
                 D->tex = te;
-                Batch dec = { (u32)s_ndecal++, 0, te, cur.wrap, BATCH_DECAL, 1u, 0u, 0u, 0u };
+                Batch dec = { (u32)s_ndecal++, 0, te, cur.wrap, BATCH_DECAL, 1u, 0u, 0u, 0u, 0u };
                 s_batch[nb++] = dec;
                 continue;
             }
@@ -930,7 +1040,8 @@ static void build_3d(const SasrGxFrame *F)
         }
         Batch *last = nb ? &s_batch[nb - 1] : NULL;
         if (last && last->tex == cur.tex && last->wrap == cur.wrap && last->mode == cur.mode && last->trans == cur.trans &&
-            last->zwrite == cur.zwrite && last->zequal == cur.zequal && last->pid == cur.pid && last->first + last->count == cur.first)
+            last->zwrite == cur.zwrite && last->zequal == cur.zequal && last->pid == cur.pid && last->fog == cur.fog &&
+            last->first + last->count == cur.first)
             last->count += cur.count;
         else
             s_batch[nb++] = cur;
@@ -940,7 +1051,7 @@ static void build_3d(const SasrGxFrame *F)
     s_l3.nv = nv; s_l3.npoly = F->npoly; s_l3.nb = nb; s_l3.npr = npr; s_l3.disp3d = disp3d;
     s_l3.want_w = width_3d(F->xscale);
     s_l3.aref = (disp3d & 4u) ? ((float)(IO16(0x340) & 31u) + 0.5f) / 31.0f : 0.5f / 31.0f;
-    s_l3.clear = IO32(0x350);
+    s_l3.clear = fog_on ? s_l3.fog_clear : IO32(0x350);
     s_st.ms[T_BUILD3D] += now_ms() - t_start;
 }
 
@@ -1018,6 +1129,7 @@ static void draw_3d(void)
     p_glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GlVtx), (const void *)offsetof(GlVtx, r));
     p_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GlVtx), (const void *)offsetof(GlVtx, s));
     p3_begin(0.0f, 0.0f);
+    fog_begin();
     p_glEnable(GL_DEPTH_TEST);
     int blending = (disp3d & 8u) != 0;
     int idrule = s_stencil && !(g_sasr_glr_exp & 65536);
@@ -1780,7 +1892,7 @@ static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
                 ax = 256.0f * X->sx / (float)W; bx = 2.0f * (128.0f * X->sx + X->ox) / (float)W - 1.0f;
                 ay = 192.0f * X->sy / (float)H; by = 1.0f - 2.0f * (96.0f * X->sy + X->oy) / (float)H;
             }
-            Batch cur = { nv, R->count, R->tex, R->wrap, R->mode, R->trans, R->zwrite, R->zequal, 0u };   /* the UI layout draws without the ID rule */
+            Batch cur = { nv, R->count, R->tex, R->wrap, R->mode, R->trans, R->zwrite, R->zequal, 0u, 0u };   /* the UI layout draws without the ID rule */
             for (u32 k = 0; k < R->count; k++) {
                 GlVtx v = P->vtx[R->first + k];
                 /* Snap to the DS pixel grid first: the hardware rasterizes from integer screen
@@ -2153,6 +2265,34 @@ int sasr_glr_init(const SasrGlConfig *cfg)
         p_glUniform4f(P->br, 0.0f, 0.0f, 0.0f, 0.0f);
     }
     u3_br = s_p3[P3_TOON].br;
+    {
+        /* Fog variants: the same sources with FOG defined. */
+        static char vs[4096], fs0[8192], fs1[8192];
+        snprintf(vs, sizeof vs, "#define FOG\n%s", k_vs_3d);
+        snprintf(fs0, sizeof fs0, "#define FOG\n%s", k_fs_3d_std);
+        snprintf(fs1, sizeof fs1, "#define FOG\n%s", k_fs_3d);
+        s_p3f[P3_STD].p = link(vs, fs0, a3, 3);
+        s_p3f[P3_TOON].p = link(vs, fs1, a3, 3);
+        GLint ok0 = 0, ok1 = 0;
+        p_glGetProgramiv(s_p3f[0].p, GL_LINK_STATUS, &ok0);
+        p_glGetProgramiv(s_p3f[1].p, GL_LINK_STATUS, &ok1);
+        if (!ok0 || !ok1) { SLOG_W("GL: fog programs failed: no fog"); s_p3f[0].p = s_p3f[1].p = 0; }
+        for (int k = 0; k < 2 && s_p3f[0].p; k++) {
+            Prog3 *P = &s_p3f[k];
+            P->cfg = p_glGetUniformLocation(P->p, "u_cfg");
+            P->br = p_glGetUniformLocation(P->p, "u_br");
+            P->br_up = P->br_down = 0.0f;
+            s_f3[k].fog = p_glGetUniformLocation(P->p, "u_fog");
+            s_f3[k].fogc = p_glGetUniformLocation(P->p, "u_fogc");
+            s_f3[k].fogm = p_glGetUniformLocation(P->p, "u_fogm");
+            s_f3[k].key = -1;
+            p_glUseProgram(P->p);
+            p_glUniform1i(p_glGetUniformLocation(P->p, "u_tex"), 0);
+            p_glUniform1i(p_glGetUniformLocation(P->p, "u_toon"), 1);
+            p_glUniform1i(p_glGetUniformLocation(P->p, "u_fogt"), 2);
+            p_glUniform4f(P->br, 0.0f, 0.0f, 0.0f, 0.0f);
+        }
+    }
     s_prog2d = link(k_vs_2d, k_fs_2d, a2, 2);
     s_progsplit = link(k_vs_split, k_fs_split, a2, 2);
     s_progbg = link(k_vs_2d, k_fs_bg, a2, 2);
@@ -2194,6 +2334,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     p_glGenFramebuffers(N_PRES, s_pres_fbo);
 
     s_tex_toon = new_texture(32, 1, GL_NEAREST, NULL);
+    s_tex_fog = new_texture(64, 1, GL_LINEAR, NULL);
     for (int i = 0; i < 2; i++) ring_init(&s_ring_frame[i]);
     for (int e = 0; e < 2; e++) {
         for (int a = 0; a < SASR_ANCHORS; a++) ring_init(&s_ring_front[e][a]);

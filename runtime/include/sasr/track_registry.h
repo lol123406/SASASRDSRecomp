@@ -17,5 +17,7 @@ typedef struct {
 
 /* Declared expansions (scanned from the ROM image on first use). */
 int sasr_track_expansions(const SasrTrackExpansion **list);
+/* 1 while the selected track is an expansion (its record key's level >= 0x100). */
+int sasr_track_expansion_selected(void);
 
 #endif
