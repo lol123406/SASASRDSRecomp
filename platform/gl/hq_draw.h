@@ -1,0 +1,28 @@
+/* HQ track drawing for the GL renderer: the APK Forest model (sasr/forest.h) a SASR_GXN_TRACK
+ * native draw asks for, drawn into the 3D target with the game's camera (sasr/hq_track.h). */
+#ifndef SASR_HQ_DRAW_H
+#define SASR_HQ_DRAW_H
+
+#include "sasr_gl.h"
+#include "sasr/gx.h"
+#include "sasr/forest.h"
+
+typedef GLuint (*HqdLinkFn)(const char *vs, const char *fs, const char *const *attribs, int nattr);
+
+/* Compiles the program (attributes 0/1/2 = position, colour, texcoord, as the 3D batches). */
+int hqd_init(HqdLinkFn link);
+/* Makes m the uploaded model (uploads when its generation is new; keeps its own reference). */
+void hqd_use(SasrForestModel *m);
+/* Draws the opaque (translucent = 0) or blended (1) primitives of the uploaded model for native
+ * draw n. Leaves: program 0 bound, ARRAY/ELEMENT buffers unbound, culling off, colour mask all on,
+ * blend function SRC_ALPHA / ONE_MINUS_SRC_ALPHA, blending off. wmin > 0: the list is w-buffered
+ * (depth = w - 2 wmin, as the 3D batches; gl_renderer.c build_3d). Unlike the DS polygons (clipped
+ * by gx.c) the model is not clipped beforehand: depth must stay linear in w so the GPU's clipping
+ * interpolates it right, which also clips the model at w = wmin. Returns primitives drawn. */
+/* The w of the projection's near plane (> 0), or 0 when it has none (not a perspective one). */
+float hqd_near_w(const float proj[16]);
+int hqd_draw(const SasrGxNative *n, int translucent, float wmin);
+/* Drops the GL objects (context loss) or the model (track left). */
+void hqd_reset(void);
+
+#endif

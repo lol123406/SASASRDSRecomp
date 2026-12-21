@@ -1,0 +1,151 @@
+# APK Forest models (.sif / .sig): format and how they map onto the DS game
+
+The official Android release (`com.sega.ssasrsa`, Sumo) keeps its 3D models in `assets/packres.png`, a stored D0 pack
+(`runtime/src/apk.c` indexes it; `scripts/analysis/apk_packres.py list|extract` from Python). It holds
+`tracks/<theme>_<course>[_low].sif|sig` and `racers/<name>.sif|sig`. These are **Sumo Forest** files, the format of
+the renderer the Android port added. Everything below was decompiled from `libssasrsa.so` (GLES1, soft-float, with
+symbols) and checked on the files.
+
+Tools:
+- `scripts/apkgfx/forest.py info <sif>` prints a report. `obj <sif> <outdir> [--tree N] [--lod K] [--all-lods] [--skip NAME]`
+  exports OBJ/MTL with PNG textures.
+- `scripts/apkgfx/preview.py <obj> <png> [--views K --size N --yaw --pitch]` is a Pillow-only textured
+  software render, for checking an export without a 3D viewer.
+- Ghidra: project `ghidra/SSASRSA` (the .so imported with `-loader ElfLoader`). `scripts/ghidra/Decomp.java <out> <addr...>`
+  decompiles by address. Ghidra address = `extract/apk_analysis/symbols.txt` address + 0x10000.
+  `scripts/ghidra/DecompByName.java <out> <substr|=Name...>` decompiles by name.
+
+## Files
+- **.sif** is the structure. It may be wrapped as `'COMP' u32 size` + a zlib stream (all tracks are). After that it is a
+  Siff chunk stream: `{char tag[4]; u32 size; u32 used; u32 0x44332211}` with the payload at +16.
+  - `FORE` is `Siff::Forest::Header {u32 count; {u32 hash, names*, forest*, sig_off}[count]}`. `RELO` relocates
+    only those pointers (payload-relative).
+  - Tracks also have `PVD4`, probably the PVS, not decoded yet.
+- **.sig** holds raw GPU data: u16 index buffers, vertex buffers and DDS textures. Forest *i*'s GPU offsets
+  count from `sig + sig_off[i]`.
+- **Every pointer inside a forest is an offset from that forest's start.** The game relocates them while loading; the tools
+  just add the base.
+
+## Structures (offsets in bytes)
+**SuRenderForest:** `+0` nTrees, `+4` trees[] · `+8` nTexRes, `+0xC` texres[] · `+0x10/+0x14` 12-byte entries
+(pointer at +8) · `+0x18/+0x1C` textures · `+0x20` **blind data** (see Tracks).
+
+**SuRenderTree:**
+- Pose and branches: `+0` blind · `+8` nBranches, `+0xC` branches[] · default pose `+0x10` T[], `+0x14` R[]
+  (quaternion xyzw), `+0x18` S[] (one vec4 each per branch); local = T·R·S, world = parent·local.
+- Animation and attachments: `+0x1C` nTexTransforms · `+0x20/+0x24` collision meshes · `+0x28/+0x2C` lights ·
+  `+0x30` u16 cameras, `+0x32` u16 flags (1 = has LODs), `+0x34` cameras · `+0x38/+0x3C` emitters ·
+  `+0x40/+0x44` curves · `+0x48` texture transforms · `+0x4C/+0x50` anims {anim*, ptr, ?} ·
+  `+0x54/+0x58` float properties.
+
+**SuBranch:** u16 parent (0xFFFF = root), first child, next sibling, flags · `+8` hash · `+0xC` name* · `+0x10` blind.
+- **Flag 8 = mesh branch**, with `+0x14` mesh*.
+- **Flag 0x10 = LOD branch**, with `+0x14` count and `+0x18` entries `{f32 max distance, mesh* or 0, u16 subtree root or 0xFFFF}`.
+  The game picks by camera distance to the branch OBB (`SuLodBranch::GetCurrentLod`); the last entry's distance
+  is FLT_MAX.
+- **Flag 0x20 = LOD subtree root.** It is outside the child/sibling chain and is drawn only when a LOD entry picks it
+  (Sonic: `wheels_HD` at LOD 0; `SO_CAR_LD2` and `SO_CAR_LD3` = whole far cars). `forest.py --lod K` applies this.
+
+**SuRenderMesh:** `+0x10` nPrims, `+0x14` prims[] · skin: `+0x18` nBones, `+0x1C` bone → branch map, `+0x20`
+inverse bind matrices.
+
+**SuRenderPrimitive:** OBB (matrix +0, centre +0x40, extents +0x50) · `+0x60` properties · `+0x88` material ·
+`+0x8C` index count · `+0x90` u16 indices (sig) · `+0x98` vertex stream. Drawn as GL_TRIANGLES, GL_UNSIGNED_SHORT.
+
+**SuRenderVertexStream:** `+8` u16 stride · `+0xC` count · `+0x10` data (sig) · `+0x2C` flags.
+- Layout is float3 position, then float3 normal (flag 2), RGBA8 colour (flag 8), float2 UV (flag 0x10).
+- **0x200 = skinned.** Positions (and normals) are in the .sif at `+0x14` with stride 0x10 (0x20 with normals). Weights
+  are at `+0x18` and bone indices at `+0x1C`. The sig buffer then holds only colour and UV, and the CPU skins it
+  (`compute_skinning_p_ref`). The bind pose is the stored positions as they are (verified on Sonic and Super Sonic).
+- Seen: 0x13 (stride 32), 0x1B (36), 0x21B (12).
+
+**SuRenderMaterial** (`SuRenderMaterial::Set`, Ghidra 0x1aff0c; `forest.py` Material):
+- `+4` flags: 0x10 = **self-illuminated** (lighting off; colour = material colour × vertex colour). Otherwise it is lit
+  with the fixed-function lights (`SuRenderPrimitive::SetupHWLights`).
+- `+0x10` mode:
+  - 0 opaque.
+  - 1 alpha test ≥ 0.5.
+  - 2 blend (SRC_ALPHA, ONE_MINUS_SRC_ALPHA).
+  - 3 multiply (DST_COLOR, ZERO).
+  - 4 additive (SRC_ALPHA, ONE).
+- Modes 2-4 turn depth writes off and alpha-test at `+0x14` (float, 0.04 in every file seen). A vertex stream with
+  flag 0x100 turns mode 0 into 2. The instance render state (+0x70 bits 4-6) can override the mode (fades).
+- `+0x18` == 2: **no face culling**.
+- `+0x1C` colour 0xRRGGBBAA; alpha is also multiplied by the instance alpha (+0x70 bits 7-14, 128 = 1.0).
+- `+0x20` nTextures, `+0x24` SuRenderTexture[] `{u8 flags (bits 0-1 S wrap, bits 2-3 T wrap: 0 clamp, 1 repeat;
+  seen 0x85 both repeat, 0x84 S clamp + T repeat = road strips, 0x80 both clamp), …, +4 resource*}`.
+  Only the first texture is bound (GLES1, one unit).
+- Primitive `+0x60` (PrimitiveProperties) byte 0: texture matrix index into the instance's animated texture
+  matrices (0xFF = identity), used for scrolling water and similar.
+- Seen: Icicle Valley 123 opaque, 50 blend, 2 alpha test, 23 two-sided; Sonic's car body is two-sided.
+
+**SuRenderTextureResource (0x14):** {name*, GL id, w/h bitfield, size, DDS* (sig)}.
+- The DDS is uncompressed: magic, then a 124-byte header (height +0xC, width +0x10, mips +0x1C, bpp +0x58).
+- **The bytes are RGBA in memory order**: the game uploads them as GL_RGBA (or GL_RGB for 24 bpp). The DDS channel
+  masks claim BGRA and are wrong; ignore them. Full mip chains are stored.
+
+## Racers
+- `racers/<name>.sif` has three trees: 0 = kart + driver (`lod_static` car, `lod_skin` driver with about 13 bones,
+  wheels), 1 = the driver standing (Super Sonic etc., about 21 bones), 2 = an effect (star flash).
+- Sonic: LOD 0/1/2 = 930/506/369 triangles; textures up to 256².
+- Still to map: the DS racer model and its animation states.
+
+## Tracks
+**Coordinates are DS world space.** APK render vertices are DS fx32 world positions / 4096, with no transform. About
+half the DS collision vertices (`tc`, the rest are walls with no render mesh) sit within 0.5 units of an APK render
+vertex on 18 of 19 tracks. Check: `scripts/apkgfx/colcmp.py [name...]`.
+
+The forest blind data (forest `+0x20`) is `{u32 n; {u32 hash, u32 hash, u32 offset}[n]}`, offsets from the forest
+start. It holds the **same nav block** as the DS `tc` (header word 0 = 24), a collision grid (48x48, the
+same cells; `STTrack::Create`, `TrackCollisionFixup`) and a third blob. Blob order varies per file.
+
+**APK → DS track map** (nav point count; the 5 marked ≈ differ by 1-5 points but the geometry still matches):
+
+| APK | DS | | APK | DS |
+|---|---|---|---|---|
+| billyhatcher_iciclevalley | BH_easy | | jetsetradio_shibuyadowntown | JSRF_easy |
+| billyhatcher_lavalair ≈ | BH_Hard | | jetsetradio_highwayzero | JSRF_hard |
+| casinopark_bingoparty ≈ | CP_Hard | | samba_sunshinetour | SDA_easy |
+| finalfortress_turbineloop | ff_easy | | samba_jumpparade | SDA_medium |
+| finalfortress_thunderdeck | FF_hard | | samba_rockycoaster | SDA_hard |
+| houseofthedead_sewerscrapes ≈ | HOTD_Medium | | seasidehill_oceanruin ≈ | SSH_easy |
+| houseofthedead_deadlyroute | HOTD_hard | | seasidehill_whalelagoon | SSH_medium (*) |
+| supermonkeyball_treetops | SMB_easy | | supermonkeyball_monkeytarget ≈ | SMB_hard |
+| arena_houseofthedead | HOTD_arena | | arena_seasidehill | SeasideHill_arena |
+| arena_supermonkeyball | Monkey_Arena | | | |
+
+- **The APK has no models for 8 DS courses:** BH_medium, CP_easy, CP_Medium (Roulette Road), FF_medium, HOTD_Easy,
+  JSRF_medium, SMB_medium, SSH_Hard. Those stay DS.
+- (*) In Whale Lagoon, part of the root mesh sits about (−7.7, −5.4, −3.9) from the DS collision; the rest matches exactly.
+  Sumo nudged geometry there, so expect a few units of float or sink on that part with DS physics.
+- `_low` variants are the Android low-spec set. They match the same DS track, with smaller textures and simpler meshes.
+- A track has about 3 section trees (`g_section*`, `lodGroup*` LOD branches, props such as `SNOWY*`). The root
+  `g_track_root_0` holds the sky dome and sea. Icicle Valley = 15k triangles (25k vertices) across the 3 trees.
+  DS sections (`se`, chunk visibility per collision section) are another split; mapping DS section → APK branch
+  is still to do (by bounds, or the PVD4 chunk).
+
+## Runtime (tracks done 2026-12-21)
+1. Loader: `runtime/src/forest.c` (`sasr/forest.h`) on `sasr_apk_pack_find` + `runtime/src/inflate.c`. Vertices baked to
+   world space (default pose), primitives keep material state, LOD switches keep their per-entry distances.
+2. Track: `runtime/src/hle/hq_track.c`. When `hq.tracks` is on and `/Tracks/<dir>/` has an APK match, the chunk instances
+   (`FUN_020395e0` via the scene loop `FUN_01fff010`, `runtime/src/hle/fidelity.c`) still run (game-visible GX state is
+   unchanged) but their polygons are tagged `GXP_REPLACED`; one `SasrGxNative` marker carries the camera
+   (NNS glb camera 0x027E00F0, maps world/8 to view) and the projection/viewport captured after the first chunk draw.
+   `platform/gl/hq_draw.c` draws the model: opaque before the DS batches, blended before the first translucent DS batch.
+   W-buffered lists: APK depth is linear `w - 2*wref` with the same wref as the DS polygons.
+3. DS props the APK model contains (done, `hq_track.c`): the APK course is the DS layout remade, so most DS props
+   (`pNd`, owned by vtable 0x02104788 objects) are in it. Each is measured once at its first draw (vertices captured
+   from GX, world space) and its polygons tagged `GXP_REPLACED_PROP`:
+   - by name: DS model node hashes (`pNd` +0x438) are STHash of the node names, and the APK kept many props under the
+     same branch name (SNOWY1-4, DS_BALL#, ring#, chand#, GUNS, ...; 139 DS nodes match). The APK's own branch +8
+     hash is a different function: hash the name string;
+   - distant scenery (`do_d`, owned by STTrack) and props >= 20000 units (Turbine Loop's sky): the APK has a backdrop;
+   - geometry: surface distance (solid), yaw-free match against blended APK geometry (DS billboards face the camera,
+     APK ones are fixed quads), or box overlap with APK named objects (animated props).
+   Branch names: `g_*`, `lodGroup#`, `lod#`, `group#` are exporter containers; any other name is an object
+   (Anim_Tree_#, TURRET#, CLAW_#, chand#, ...). Kept: props the APK lacks (flames, light quads) and animated
+   machinery whose APK copy is in another pose (needs APK animation).
+4. Materials: modes above (done). Still open: the lit path's light setup (`SetupHWLights`) vs the DS light vectors;
+   texture matrices; branch animation (`SuAnimation::CreateFromFileInMemory`: types 0 Simple, 1 Cubic16,
+   2 Cubic8, 3/4 Cubic16Reduced(2), 6-10 others; evaluated per bone = branch, 0x30 bytes each).
+5. Racers: skinning + mapping the DS racer's pose/animation onto the APK skeleton (bone names Pelvis/Spine/…).

@@ -77,7 +77,7 @@ when the APK was found **and** the port supports it, so a missing APK always mea
 | Class | State |
 |---|---|
 | audio (music) | **Done.** The APK's MP3 themes replace the DS sequenced music. Sound effects and voices stay DS (`audio.wad` not decoded). |
-| tracks | Switch only. Needs a Forest model renderer (below). |
+| tracks | APK track model drawn in place of the DS track chunks (16 courses + 3 arenas; others stay DS). DS props the APK model contains are hidden (measured per prop). Format, map and renderer: docs/APK_FOREST_FORMAT.md. |
 | racers | Switch only. Same, plus skinning and the racer animation states. |
 
 Settings stub (no settings screen yet): host `-hq MASK` (bit 0 tracks, 1 racers, 2 audio), **F7 in the host window

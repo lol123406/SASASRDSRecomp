@@ -38,10 +38,26 @@ enum {
                                the game's screen-space 2D (letterbox bars, results text) */
     GXP_DROP_SHADOW = 8,    /* tag: emitted by the game's racer drop-shadow routine (hle/shadow.c), a
                                flat textured quad laid on the ground under a racer */
+    GXP_REPLACED = 16,      /* tag: geometry a native draw (SasrGxNative) replaces, e.g. the track's
+                               chunks when the APK track model is drawn (hle/hq_track.c). Still
+                               processed like the hardware (game-visible state unchanged); renderers
+                               that honour the native draw leave these polygons out */
+    GXP_REPLACED_PROP = 32, /* tag: a DS prop (scenery object) the native draw's model already
+                               contains (hle/hq_track.c measures it); left out like GXP_REPLACED */
 };
 /* Tags (GXP_DROP_SHADOW, ...) OR'ed into the flags of the polygons emitted while set: HLE hooks set
  * it around the game routines whose output a renderer may treat specially. */
 extern u8 g_sasr_gx_tag;
+/* Vertex capture for HLE analysis: while active, every vertex sent is also stored in view space
+ * (position matrix applied, before projection; floats, fx32 / 4096). Returns the number stored
+ * (at most cap); *total counts every vertex sent, *cutout those sent with see-through texels or
+ * polygon alpha (A3I5/A5I3, palette colour 0 transparent, alpha 1-30). */
+void sasr_gx_capture_begin(float *xyz, int cap);
+int sasr_gx_capture_end(int *total, int *cutout);
+/* Polygons in the list being built, and OR'ing a tag into those from 'first' on (not into
+ * screen-space ones): tags a draw after the fact. */
+u32 sasr_gx_poly_count(void);
+void sasr_gx_retag(u32 first, u8 tag);
 
 typedef struct {
     u32 first;              /* index into SasrGxFrame.vtx */
@@ -54,9 +70,25 @@ typedef struct {
     u32 tex;                /* TEXIMAGE_PARAM */
     u32 pltt;               /* PLTT_BASE */
 } SasrGxPoly;
+const SasrGxPoly *sasr_gx_build_poly(u32 i);   /* polygon i of the list being built */
+
+/* A native draw: something the renderer draws itself at this point of the list, with the game's
+ * camera at that moment (e.g. the APK track model). Polygons it replaces are tagged GXP_REPLACED. */
+enum { SASR_GXN_TRACK = 1 };
+#define SASR_GX_MAX_NATIVE 4
+typedef struct {
+    u32 kind;               /* SASR_GXN_* */
+    u32 at_poly;            /* number of list polygons before it */
+    u32 arg;                /* kind-specific (TRACK: model generation) */
+    u8 vp[4];               /* hardware viewport, as SasrGxPoly.vp */
+    float world_to_view[16];/* row vectors (v' = v * M), from world units (fx32 / 4096) */
+    float proj[16];         /* the projection as used for this list's polygons (widening included) */
+} SasrGxNative;
 
 typedef struct {
     u32 npoly, nvtx;
+    u32 nnative;
+    SasrGxNative native[SASR_GX_MAX_NATIVE];
     u32 swap_param;         /* SWAP_BUFFERS parameter: bit0 manual translucent sort, bit1 w-buffer */
     u32 frame_no;
     s32 xscale;             /* 20.12 horizontal widening applied to this frame's perspective
@@ -86,6 +118,10 @@ extern s32 g_sasr_gx_src_x;
  * the game reads stays capped at the hardware values. */
 extern int g_sasr_gx_budget;
 extern u32 g_sasr_gx_peak[2];    /* debug: largest list (polygons, vertex RAM) since the user reset it */
+
+/* Adds a native draw to the list being built (n->at_poly, vp and proj are filled in here).
+ * Returns 0 when the list has no room. */
+int sasr_gx_add_native(SasrGxNative *n);
 
 /* The list the renderers draw: the one most recently swapped in (at VBlank after SWAP_BUFFERS). */
 const SasrGxFrame *sasr_gx_render_frame(void);

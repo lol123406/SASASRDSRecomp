@@ -294,7 +294,7 @@ static void emit_polygon(const SasrGxVertex *in, int n)
     F->nvtx += (u32)cnt;
     P->attr = attr;
     P->proj = 0xFFu;
-    if (g_sasr_gx_tag) {
+    if (g_sasr_gx_tag & GXP_DROP_SHADOW) {
         /* Tagged: keep the projection it was drawn with (renderers may need view space). */
         u32 k = F->nproj;
         if (k > 0 && !memcmp(F->proj[k - 1], s_proj, sizeof(Mtx))) P->proj = (u8)(k - 1);
@@ -319,9 +319,34 @@ static void emit_polygon(const SasrGxVertex *in, int n)
     P->ybot = (u16)(ymax < 0 ? 0 : ymax > 191 ? 191 : ymax);
 }
 
+static float *s_cap;
+static int s_cap_n, s_cap_max, s_cap_total, s_cap_cut;
+
+void sasr_gx_capture_begin(float *xyz, int cap) { s_cap = xyz; s_cap_n = 0; s_cap_max = cap; s_cap_total = 0; s_cap_cut = 0; }
+int sasr_gx_capture_end(int *total, int *cutout)
+{
+    s_cap = NULL;
+    if (total) *total = s_cap_total;
+    if (cutout) *cutout = s_cap_cut;
+    return s_cap_n;
+}
+
+static void capture_vertex(void)
+{
+    s32 v[4];
+    xform4(s_pos, s_vx, s_vy, s_vz, 0x1000, v);
+    s_cap_total++;
+    u32 fmt = (s_teximage >> 26) & 7u, alpha = (s_attr_latched >> 16) & 31u;
+    if (fmt == 1 || fmt == 6 || (fmt >= 2 && fmt <= 4 && (s_teximage & (1u << 29))) || (alpha > 0 && alpha < 31)) s_cap_cut++;
+    if (s_cap_n >= s_cap_max) return;
+    float *o = s_cap + 3 * s_cap_n++;
+    o[0] = (float)v[0] / 4096.0f; o[1] = (float)v[1] / 4096.0f; o[2] = (float)v[2] / 4096.0f;
+}
+
 static void add_vertex(void)
 {
     if (s_prim_type < 0) return;
+    if (s_cap) capture_vertex();
     update_clip();
     SasrGxVertex V;
     s32 c[4];
@@ -377,6 +402,7 @@ static void close_frame(u32 param)
     s_build->npoly = 0;
     s_build->nvtx = 0;
     s_build->nproj = 0;
+    s_build->nnative = 0;
     s_vtx_count = 0;
     /* The budget applies per list (a change never splits one). */
     int b = g_sasr_gx_budget < 1 ? 1 : g_sasr_gx_budget > SASR_GX_MAX_BUDGET ? SASR_GX_MAX_BUDGET : g_sasr_gx_budget;
@@ -742,3 +768,25 @@ void sasr_gx_swap(void)
 const SasrGxFrame *sasr_gx_render_frame(void) { return s_render; }
 u64 sasr_gx_stat_commands(void) { return s_cmd_count; }
 u64 sasr_gx_stat_swaps(void) { return s_swap_count; }
+
+u32 sasr_gx_poly_count(void) { return s_build->npoly; }
+const SasrGxPoly *sasr_gx_build_poly(u32 i) { return i < s_build->npoly ? &s_build->poly[i] : NULL; }
+
+void sasr_gx_retag(u32 first, u8 tag)
+{
+    SasrGxFrame *F = s_build;
+    for (u32 i = first; i < F->npoly; i++)
+        if (!(F->poly[i].flags & GXP_SCREEN)) F->poly[i].flags |= tag;
+}
+
+int sasr_gx_add_native(SasrGxNative *n)
+{
+    SasrGxFrame *F = s_build;
+    if (F->nnative >= SASR_GX_MAX_NATIVE) return 0;
+    n->at_poly = F->npoly;
+    memcpy(n->vp, s_viewport, 4);
+    for (int i = 0; i < 16; i++) n->proj[i] = (float)s_proj[i] / 4096.0f;
+    F->native[F->nnative++] = *n;
+    return 1;
+}
+

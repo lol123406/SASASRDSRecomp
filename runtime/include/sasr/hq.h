@@ -6,8 +6,8 @@
  *
  *   SASR_HQ_AUDIO   music: the APK's MP3 themes replace the DS sequenced music (snd_music.c).
  *                   Sound effects and voices stay DS (the APK's audio.wad is not decoded yet).
- *   SASR_HQ_TRACKS  course models (packres tracks/NAME.sif + .sig): not implemented yet (needs a
- *                   Forest model renderer, docs/ANDROID_APK_NOTES.md "HQ assets").
+ *   SASR_HQ_TRACKS  course models (packres tracks/NAME.sif + .sig) drawn by the GL renderer in
+ *                   place of the DS track chunks (sasr/hq_track.h; 19 of the 27 DS courses).
  *   SASR_HQ_RACERS  racer models (packres racers/NAME.sif + .sig): not implemented yet (same).
  *
  * The settings menu is not finished: until it is, the switches are reached through sasr.cfg, the

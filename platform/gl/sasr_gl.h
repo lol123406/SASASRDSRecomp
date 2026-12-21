@@ -83,6 +83,16 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
 #define GL_NOTEQUAL 0x0205
 #define GL_KEEP 0x1E00
 #define GL_REPLACE 0x1E01
+#define GL_ELEMENT_ARRAY_BUFFER 0x8893
+#define GL_STATIC_DRAW 0x88E4
+#define GL_UNSIGNED_SHORT 0x1403
+#define GL_FRONT 0x0404
+#define GL_BACK 0x0405
+#define GL_CW 0x0900
+#define GL_CCW 0x0901
+#define GL_DST_COLOR 0x0306
+#define GL_LINEAR_MIPMAP_NEAREST 0x2701
+#define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
 
 /* X(return type, name, parameter list) */
 #define SASR_GL_FUNCS(X) \
@@ -105,6 +115,10 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(GLuint, glCreateProgram, (void)) \
     X(GLuint, glCreateShader, (GLenum)) \
     X(void, glDeleteTextures, (GLsizei, const GLuint *)) \
+    X(void, glDeleteBuffers, (GLsizei, const GLuint *)) \
+    X(void, glCullFace, (GLenum)) \
+    X(void, glFrontFace, (GLenum)) \
+    X(void, glDrawElements, (GLenum, GLsizei, GLenum, const void *)) \
     X(void, glDepthFunc, (GLenum)) \
     X(void, glDepthMask, (GLboolean)) \
     X(void, glDisable, (GLenum)) \
@@ -140,6 +154,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
     X(void, glUniform1i, (GLint, GLint)) \
     X(void, glUniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) \
+    X(void, glUniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat *)) \
     X(void, glUseProgram, (GLuint)) \
     X(void, glVertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void *)) \
     X(void, glViewport, (GLint, GLint, GLsizei, GLsizei))

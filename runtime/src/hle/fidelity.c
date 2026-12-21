@@ -38,6 +38,8 @@
 #include "sasr/runtime.h"
 #include "sasr/gx.h"
 #include "sasr/fidelity.h"
+#include "sasr/track_registry.h"
+#include "sasr/hq_track.h"
 
 #define TRACK_PTR    0x02114718u
 #define SCENE_PTR    0x027E0188u
@@ -218,6 +220,7 @@ void hle_scene_render(Cpu *c)
     s_inst_frame = 0;
     if (extra) g_sasr_time_frozen++;
     s_in_render = 1;
+    sasr_hqtrack_scene_begin();
     O_01FFF010(c);
     s_in_render = 0;
     sections_restore();
@@ -226,8 +229,10 @@ void hle_scene_render(Cpu *c)
         if (s_inst_frame > s_inst_max) s_inst_max = s_inst_frame;
         if (++s_frames >= (u32)g_sasr_fidelity_log) stat_report();
     }
-    /* The geometry budget follows the mode (applied by gx at the next list). */
-    g_sasr_gx_budget = g_sasr_fidelity.geom_budget;
+    /* The geometry budget follows the mode (applied by gx at the next list). Track expansions get
+     * the largest at every level: their geometry was not made to fit the DS's 2048 polygons (an
+     * M&M track is drawn whole, like M&M does), and dropped polygons are the scene's last ones. */
+    g_sasr_gx_budget = sasr_track_expansion_selected() ? SASR_GX_MAX_BUDGET : g_sasr_fidelity.geom_budget;
 }
 
 /* Instance vtable slot 5: (inst, VecFx32 *centre, fx32 *radius, fx32 *dist_scale) -> cull test? */
@@ -253,14 +258,27 @@ void hle_inst_bounds(Cpu *c)
 }
 
 /* Instance vtable slot 2: draw(inst, ?, distance, ?) */
+static void inst_draw_tagged(Cpu *c)
+{
+    /* HQ tracks: the DS chunks and the props the APK model contains still draw (same GX state for
+     * the game), tagged for the renderer. */
+    if (!s_in_render) { O_020395E0(c); return; }
+    u8 tag = sasr_hqtrack_inst_begin(c->r[0]);
+    u8 old = g_sasr_gx_tag;
+    g_sasr_gx_tag = (u8)(old | tag);
+    O_020395E0(c);
+    g_sasr_gx_tag = old;
+    sasr_hqtrack_inst_end();
+}
+
 void hle_inst_draw(Cpu *c)
 {
-    if (!g_sasr_fidelity.max_lod || !s_in_render) { O_020395E0(c); return; }
+    if (!g_sasr_fidelity.max_lod || !s_in_render) { inst_draw_tagged(c); return; }
     u32 inst = c->r[0];
     u32 pick = rd8(inst + INST_LODPICK), scale = rd32(inst + INST_DSCALE);
     if (pick) { wr32(inst + INST_LOD, 0); wr8(inst + INST_LODPICK, 0); }
     wr32(inst + INST_DSCALE, 0x1000u);   /* no "far" animation snapping */
-    O_020395E0(c);
+    inst_draw_tagged(c);
     if (pick) wr8(inst + INST_LODPICK, pick);
     wr32(inst + INST_DSCALE, scale);
 }

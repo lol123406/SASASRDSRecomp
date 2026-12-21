@@ -1,0 +1,82 @@
+/* Sumo Forest models (.sif structure + .sig GPU data) from the official Android release, flattened
+ * into a backend-neutral static model: one vertex array (world space, default pose), one u16 index
+ * array, primitives with their material state, and the LOD switches. Format: docs/APK_FOREST_FORMAT.md
+ * (reference parser scripts/apkgfx/forest.py).
+ *
+ * A model is immutable once loaded and reference counted: the game thread loads it, a renderer
+ * takes a reference while it uploads/draws, the last release frees it. Skinned primitives (racers)
+ * are not flattened yet (skipped, counted in nskipped). */
+#ifndef SASR_FOREST_H
+#define SASR_FOREST_H
+
+#include "sasr/cpu.h"
+
+typedef struct { float x, y, z; u8 r, g, b, a; float u, v; } SasrFoVtx;   /* 24 bytes */
+
+typedef struct {
+    char name[32];
+    u16 w, h;
+    u8 bpp;                 /* 32 = RGBA8, 24 = RGB8 (bytes in memory order) */
+    u8 nmip;                /* levels stored after level 0, each half the size */
+    const u8 *data;         /* level 0, inside the model's sig buffer */
+} SasrFoTex;
+
+enum { SASR_FO_OPAQUE, SASR_FO_ALPHATEST, SASR_FO_BLEND, SASR_FO_MULTIPLY, SASR_FO_ADDITIVE };
+
+typedef struct {
+    u32 vfirst, nvtx;       /* vertices in SasrForestModel.vtx */
+    u32 ifirst, nidx;       /* indices in SasrForestModel.idx, relative to vfirst */
+    s16 tex;                /* SasrForestModel.tex index, -1 = untextured */
+    u8 mode;                /* SASR_FO_* (a stream with flag 0x100 turns OPAQUE into BLEND) */
+    u8 two_sided, unlit;
+    u8 wrap;                /* texture wrap: bits 0-1 S, 2-3 T (0 clamp, 1 repeat, 2 mirrored repeat) */
+    u8 rgba[4];             /* material colour */
+    float aref;             /* alpha test threshold (ALPHATEST: 0.5) */
+    float centre[3], radius;  /* world bounding sphere */
+    s16 lod;                /* SasrForestModel.lod index this primitive belongs to, -1 = always */
+    u8 lod_entry;           /* drawn when that LOD switch picks this entry */
+    u8 tree;
+    const char *branch;     /* branch name (inside the sif buffer), "" when none */
+    s16 object;             /* SasrForestModel.obj index, -1 = scene geometry */
+} SasrFoPrim;
+/* A named object: a branch with its own name below the exporter's scene containers (g_*, lodGroup#,
+ * lod#, group#), e.g. TURRET1, chand2, Anim_Tree_552, SNOWY3; its primitives' world bounds. */
+typedef struct { float lo[3], hi[3]; } SasrFoObject;
+
+#define SASR_FO_MAX_LOD 8
+typedef struct {
+    float centre[3];        /* world centre of everything it switches */
+    u8 n;
+    float dist[SASR_FO_MAX_LOD];   /* entry i is used while camera distance < dist[i] */
+} SasrFoLod;
+
+typedef struct SasrForestModel {
+    int refs;               /* atomic */
+    u32 gen;                /* unique per load */
+    char name[48];
+    u8 *sif, *sig;          /* owned file buffers (inflated) */
+    SasrFoTex *tex; int ntex;
+    SasrFoVtx *vtx; u32 nvtx;
+    u16 *idx; u32 nidx;
+    SasrFoPrim *prim; int nprim;
+    SasrFoLod *lod; int nlod;
+    int nskipped;           /* primitives not flattened (skinned) */
+    SasrFoObject *obj; int nobj;
+    u32 *names; int nnames; /* sasr_sthash of every named branch with flattened primitives under it:
+                               the DS game hashes its model node names the same way, so a DS prop
+                               the APK kept under its name matches exactly (hle/hq_track.c) */
+    float bmin[3], bmax[3];
+} SasrForestModel;
+
+/* Parses a .sif/.sig pair already in memory; takes ownership of both malloc'ed buffers (also on
+ * failure). Either may still be 'COMP'-wrapped (zlib). Returns a model with one reference, or NULL. */
+SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size, const char *name);
+/* Loads "<base>.sif" + "<base>.sig" from the APK's packres ("tracks/samba_jumpparade"). */
+SasrForestModel *sasr_forest_load_apk(const char *base);
+
+void sasr_forest_ref(SasrForestModel *m);
+/* The DS game's STHash (names of entities, model nodes, textures; scripts/analysis/track_en.py). */
+u32 sasr_sthash(const char *s);
+void sasr_forest_release(SasrForestModel *m);
+
+#endif

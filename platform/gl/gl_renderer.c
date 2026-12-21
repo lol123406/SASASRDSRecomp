@@ -48,6 +48,8 @@
 #include "touch_overlay.h"
 #include "sasr/minimap.h"
 #include "gl_renderer.h"
+#include "hq_draw.h"
+#include "sasr/hq_track.h"
 
 #define SASR_GL_DEF(ret, name, args) PFN_##name p_##name;
 SASR_GL_FUNCS(SASR_GL_DEF)
@@ -321,7 +323,11 @@ int g_sasr_glr_exp;     /* debug experiments: bit 0 = glFinish after each sectio
                            bit 7 = UI layout: skip the lists, bit 8 = UI layout: skip the background,
                            bit 9 = every 3D batch through the toon program (no k_fs_3d_std),
                            bit 10 = log 3D batch areas (overdraw) + texture wrap changes every 60 lists,
-                           bit 11 = race: the DS minimap (engine B's screen) instead of the native one */
+                           bit 11 = race: the DS minimap (engine B's screen) instead of the native one,
+                           bit 17 = HQ track: no face culling, bit 18 = HQ track: draw the DS chunks
+                           instead (the native draw is ignored), HQ track debug: bit 19 untextured,
+                           bit 20 no blended parts, bit 21 no sky/sea (radius > 8000), bit 22 file
+                           order (no depth sort), bit 23 keep the DS props the APK model contains */
 SasrLayoutParams g_sasr_layout = { 0.42f, 0.015f, 0x2u, 1, 1, 1, 29, 0x1u, 1, 0, 1.0f };
 static u32 s_frame_counter, s_last_frame_no = ~0u;
 /* Work counters, logged every 600 frames: texture decodes / texels, 3D frames / polygons / draw
@@ -798,7 +804,12 @@ static int decal_receivers(Decal *D, int npr, const float bx[4])
 /* The 3D list split in two: build_3d reads the list, the 3D registers and texture VRAM while the
  * game is stopped (vertices, batches, UI records into s_vtx / s_batch / s_rec); draw_3d issues the
  * GL work from that while the game runs on. */
-static struct { int pending; u32 nv, npoly; int nb, npr, want_w; u32 disp3d, clear; float aref; } s_l3;
+static struct {
+    int pending; u32 nv, npoly; int nb, npr, want_w; u32 disp3d, clear; float aref;
+    /* HQ track (sasr/hq_track.h): the list's SASR_GXN_TRACK native draw and its model (one
+     * reference, taken here with the game stopped); its GXP_REPLACED polygons are left out. */
+    SasrForestModel *hq_model; SasrGxNative hq; float hq_wmin;
+} s_l3;
 static void build_3d(const SasrGxFrame *F)
 {
     double t_start = now_ms();
@@ -820,11 +831,29 @@ static void build_3d(const SasrGxFrame *F)
      * on the Shield only). Clamp NDC depth to >= -1 + 2^-10: only vertices within 0.05% of wmin
      * move, every other depth stays bit-identical (a global rescale flipped depth ties in the race). */
     int wbuf = (F->swap_param & 2u) != 0;
+    /* HQ track: drawn by hq_draw.c from its native draw; the DS chunks it replaces are left out. */
+    if (s_l3.hq_model) { sasr_forest_release(s_l3.hq_model); s_l3.hq_model = NULL; }
+    for (u32 i = 0; i < F->nnative && !(g_sasr_glr_exp & 0x40000); i++) {
+        if (F->native[i].kind != SASR_GXN_TRACK) continue;
+        s_l3.hq_model = sasr_hqtrack_acquire(F->native[i].arg);
+        if (s_l3.hq_model) s_l3.hq = F->native[i];
+        break;
+    }
+    /* exp 0x800000 (debug): keep the DS props the APK model contains. */
+    u8 skip_flags = s_l3.hq_model ? (u8)(GXP_REPLACED | ((g_sasr_glr_exp & 0x800000) ? 0 : GXP_REPLACED_PROP)) : 0;
     float wmin = 1e30f;
     if (wbuf) {
         for (u32 i = 0; i < F->nvtx; i++) if (F->vtx[i].w > 0 && (float)F->vtx[i].w < wmin) wmin = (float)F->vtx[i].w;
         wmin = wmin < 1e30f ? wmin / 4096.0f : 1.0f / 4096.0f;
+        /* With an HQ track: the reference w is the projection's near plane (<= every DS vertex,
+         * which gx.c clipped there), so the model, clipped by the GPU at w = wmin, keeps what is
+         * between the near plane and the nearest DS vertex (the road under the camera). */
+        if (s_l3.hq_model) {
+            float wn = hqd_near_w(s_l3.hq.proj);
+            if (wn > 0.0f && wn < wmin) wmin = wn;
+        }
     }
+    s_l3.hq_wmin = wbuf ? wmin : 0.0f;
     /* Vertices and batches (plus one record per drawn polygon, for UI snapshots). */
     u32 nv = 0;
     int nb = 0, npr = 0;
@@ -832,6 +861,7 @@ static void build_3d(const SasrGxFrame *F)
         const SasrGxPoly *P = &F->poly[s_order[k]];
         u32 attr = P->attr, mode = (attr >> 4) & 3u, alpha = (attr >> 16) & 31u;
         if (mode == 3 || alpha == 0) continue;            /* shadow volumes, wireframe: not yet */
+        if (P->flags & skip_flags) continue;
         u32 fmt = (P->tex >> 26) & 7u;
         TexEnt *te = (textures_on && fmt) ? tc_get(P->tex, P->pltt) : NULL;
         u32 trans = (P->flags & GXP_TRANSLUCENT) ? 1u : 0u;
@@ -939,6 +969,11 @@ static void draw_3d(void)
     if (!s_l3.pending) return;
     s_l3.pending = 0;
     double t_built = now_ms();
+    /* The uploaded HQ track stays for the next race on it; 10 s of lists without one frees its
+     * GL memory. */
+    static int s_hq_idle;
+    if (s_l3.hq_model) s_hq_idle = 0;
+    else if (++s_hq_idle == 600) hqd_reset();
     u32 nv = s_l3.nv, disp3d = s_l3.disp3d;
     int nb = s_l3.nb, want_w = s_l3.want_w;
     if (want_w > s_w3d) alloc_3d_targets(want_w);
@@ -959,7 +994,19 @@ static void draw_3d(void)
     p_glDepthMask(GL_TRUE);
     if (s_stencil) { p_glStencilMask(0xFFu); p_glClearStencil(0); }
     p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | (s_stencil ? GL_STENCIL_BUFFER_BIT : 0u));
-    if (!nb) { s_st.ms[T_DRAW3D] += now_ms() - t_built; return; }
+    SasrForestModel *hq = s_l3.hq_model;
+    s_l3.hq_model = NULL;
+    if (!nb && !hq) { s_st.ms[T_DRAW3D] += now_ms() - t_built; return; }
+    int hq_trans_done = !hq;
+    if (hq) {
+        /* HQ track: its opaque parts first, its blended parts before the list's translucent ones. */
+        hqd_use(hq);
+        p_glEnable(GL_DEPTH_TEST);
+        hqd_draw(&s_l3.hq, 0, s_l3.hq_wmin);
+        p_glDisable(GL_DEPTH_TEST);
+        p_glDepthMask(GL_TRUE);
+        s_p3_cur = -1;
+    }
 
     s_st.frames3d++; s_st.polys += s_l3.npoly; s_st.batches += (u32)nb;
     upload_toon();
@@ -974,7 +1021,19 @@ static void draw_3d(void)
     p_glEnable(GL_DEPTH_TEST);
     int blending = (disp3d & 8u) != 0;
     int idrule = s_stencil && !(g_sasr_glr_exp & 65536);
-    for (int b = 0; b < nb; b++) {
+    for (int b = 0; b <= nb; b++) {
+        if (!hq_trans_done && (b == nb || s_batch[b].trans)) {
+            hq_trans_done = 1;
+            if (s_stencil_live) { p_glDisable(GL_STENCIL_TEST); s_stencil_live = 0; }
+            if (hqd_draw(&s_l3.hq, 1, s_l3.hq_wmin)) {
+                s_p3_cur = -1;
+                p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo[(s_vbo_next + N_VBO - 1) % N_VBO]);
+                p_glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GlVtx), (const void *)offsetof(GlVtx, x));
+                p_glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GlVtx), (const void *)offsetof(GlVtx, r));
+                p_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GlVtx), (const void *)offsetof(GlVtx, s));
+            }
+        }
+        if (b == nb) break;
         const Batch *B = &s_batch[b];
         int st = idrule && B->trans && B->mode != BATCH_DECAL;
         if (st != s_stencil_live) {
@@ -989,6 +1048,7 @@ static void draw_3d(void)
         if (!(g_sasr_glr_exp & 2)) p3_batch(B, mode, aref);
     }
     if (s_stencil_live) { p_glDisable(GL_STENCIL_TEST); s_stencil_live = 0; }
+    sasr_forest_release(hq);
     p_glDisable(GL_BLEND);
     p_glDisable(GL_DEPTH_TEST);
     p_glDepthMask(GL_TRUE);
@@ -2097,6 +2157,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     s_progsplit = link(k_vs_split, k_fs_split, a2, 2);
     s_progbg = link(k_vs_2d, k_fs_bg, a2, 2);
     s_progdecal = link(k_vs_decal, k_fs_decal, a3, 3);
+    if (!hqd_init(link)) SLOG_W("GL: HQ track program failed: DS tracks only");
     if (s_progdecal) {
         ud_fs = p_glGetUniformLocation(s_progdecal, "u_fs"); ud_ft = p_glGetUniformLocation(s_progdecal, "u_ft");
         ud_fh = p_glGetUniformLocation(s_progdecal, "u_fh"); ud_col = p_glGetUniformLocation(s_progdecal, "u_col");
