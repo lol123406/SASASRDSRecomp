@@ -84,6 +84,7 @@ add_library(sasr_runtime STATIC
   runtime/src/hle/minimap.c
   runtime/src/hle/shadow.c
   runtime/src/hle/fidelity.c
+  runtime/src/hle/frame_tick.c
   runtime/src/hle/track_registry.c
   runtime/src/hle/heap.c
   runtime/src/hle/fe_natives.c

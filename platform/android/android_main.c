@@ -54,6 +54,7 @@
 #include "sasr/save.h"
 #include "sasr/sound.h"
 #include "sasr/fidelity.h"
+#include "sasr/frame_tick.h"
 #include "sasr/cheats.h"
 #include "sasr/apk.h"
 #include "sasr/hq.h"
@@ -154,6 +155,7 @@ static void surface_create(ANativeWindow *win)
         /* Video settings come from sasr.cfg (VIDEO SETTINGS screen); a property > 0 overrides it. */
         if (prop_int("debug.sasr.fidelity", 0) > 0) sasr_fidelity_set(prop_int("debug.sasr.fidelity", 0));
         g_sasr_fidelity_log = prop_int("debug.sasr.fidlog", 0);
+        g_sasr_tick_log = prop_int("debug.sasr.ticklog", 0);
         s_key_log = prop_int("debug.sasr.keylog", 0);
         g_sasr_cheats.item = prop_int("debug.sasr.item", 0);         /* sasr/cheats.h */
         g_sasr_cheats.rainbow = prop_int("debug.sasr.rainbow", 0) > 0;

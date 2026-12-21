@@ -3,6 +3,7 @@
 #include "sasr/video.h"
 #include "sasr/sound.h"
 #include "sasr/save.h"
+#include "sasr/frame_tick.h"
 
 #define NEVER (~(u64)0)
 
@@ -103,9 +104,11 @@ void sasr_advance(u32 cycles) { if (!g_sasr_time_frozen) run_until(s_now + cycle
 void sasr_idle(Cpu *c)
 {
     /* Halt: wake when any enabled interrupt is requested (regardless of IME / CPSR.I). */
+    double t0 = g_sasr_tick_log > 0 ? sasr_host_ms() : 0.0;
     while (!(IO32(0x210) & IO32(0x214))) {
         if (s_next == NEVER) sasr_panic("halt with no pending events: deadlock");
         run_until(s_next);
     }
+    if (g_sasr_tick_log > 0) g_sasr_idle_ms += sasr_host_ms() - t0;
     sasr_irq_dispatch(c);
 }

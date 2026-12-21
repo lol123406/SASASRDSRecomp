@@ -18,6 +18,7 @@
 #include "sasr/video.h"
 #include "sasr/gx.h"
 #include "sasr/fidelity.h"
+#include "sasr/frame_tick.h"
 #include "sasr/cheats.h"
 #include "sasr/inscript.h"
 #include "sasr/touchpad.h"
@@ -337,6 +338,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-dbgtrack") && i + 1 < argc) snprintf(g_sasr_cheats.track, sizeof g_sasr_cheats.track, "%s", argv[++i]);
         else if (!strcmp(argv[i], "-fidelity") && i + 1 < argc) sasr_fidelity_set(atoi(argv[++i]));   /* 1 = high fidelity scene */
         else if (!strcmp(argv[i], "-fidlog") && i + 1 < argc) g_sasr_fidelity_log = atoi(argv[++i]);  /* scene culling stats every N frames */
+        else if (!strcmp(argv[i], "-ticklog") && i + 1 < argc) g_sasr_tick_log = atoi(argv[++i]);     /* frame tick logic/render ms every N ticks */
         else if (!strcmp(argv[i], "-fidparts") && i + 1 < argc) {   /* level 1 with only some parts: 1 sections 2 LOD 4 radius 8 distance 16 budget */
             int m = atoi(argv[++i]);
             sasr_fidelity_set(1);

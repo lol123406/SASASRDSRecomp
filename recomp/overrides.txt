@@ -53,4 +53,8 @@
 # --- Analog controls (runtime/src/hle/analog.c, sasr/analog.h): the human racer's steering and gas
 #     from the sticks/triggers, the right stick turns the race camera; every other call runs unchanged.
 0x02027294  hle_racer_set_controls      # racer controls setter (racer, &steer fx32, flag bytes..)
+# --- Frame tick (runtime/src/hle/frame_tick.c, sasr/frame_tick.h): logic/render split, timing log;
+#     base of the 120 Hz extra render pass (docs/FRAME_INTERPOLATION.md). The original runs unchanged.
+0x02016788  hle_frame_tick              # frame tick: logic steps, then the render pass
+0x0205EB78  hle_render_begin            # first call of the tick's render pass
 0x020CD078  hle_mtx_lookat              # MTX_LookAt (pos, up, target, mtx): the scene view's eye orbits by the right stick
