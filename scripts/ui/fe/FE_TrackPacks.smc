@@ -1,0 +1,93 @@
+// Single race course select, page 2: the tracks of the installed track packs (Expansions/*.trk) as a
+// picture grid (grid.smh). Reached from the game's course select by going right past its last
+// column (or its arrow; fe/patches.py FE_Track_select_new), left past the first column goes back.
+// Single race only: a time trial would write to the records of the base track's course slot.
+module FE_TrackPacks;
+base FE_Race_rules;
+#include "grid.smh"
+
+global g_SelectedTrackIndex = u"g_SelectedTrackIndex";
+global g_ChangeOnly = 0x7b091f34;        // came from the results menu's CHANGE COURSE
+global g_Changed = 0xb48a4c81;           // tells it that something was picked
+global g_PromptRules = 0xcf2773eb;
+const COURSES = u"FE_Track_select_new";
+
+func item_count() { return Port_TrackCount(); }
+
+func draw_item(cell, k) {
+    n0_26(hashof(ICONS[cell]), tostring(PORTDIR + "TrackIcon_" + Port_TrackText(toint(k), 2)));
+    n0_17(hashof(TROPHIES[cell]));
+}
+
+func draw_name() {
+    n5_17(namebuf, tostring(Port_TrackText(toint(sel), 1)));
+    Obj_SetState(hashof(u"GP_NAME"), hashof(u"HIGH"));
+    n0_18(hashof(u"GP_NAME"), namebuf);
+}
+
+func describe() {
+    n5_17(aboutbuf, tostring(Port_TrackText(toint(sel), 1)));
+    n0_18(hashof(0xb2824ab8), aboutbuf);
+}
+
+func picture() {
+    n0_26(hashof(0x04a4a3b2), tostring(PORTDIR + "Track_" + Port_TrackText(toint(sel), 2)));
+}
+
+func edge_left(act) {
+    if (act) {
+        close();
+        g_ScreenStack[g_ScreenStackDepth] = COURSES;
+        Screen_Goto(COURSES);
+    }
+    return 1;
+}
+
+func pop_screen() {
+    g_ScreenStackDepth = g_ScreenStackDepth - 1;
+    Screen_Goto(hashof(g_ScreenStack[g_ScreenStackDepth]));
+}
+
+func back() {
+    Sfx_Play(u"Back");
+    close();
+    if (g_ChangeOnly) {
+        g_ChangeOnly = 0;
+        pop_screen();
+    } else {
+        g_SelectedTrackIndex = 0;
+        go_back(u"FE_char_select");
+    }
+}
+
+func confirm() {
+    Sfx_Play(u"Select");
+    close();
+    Port_PickTrack(toint(sel));
+    g_SelectedTrackIndex = Port_TrackSlot(toint(sel));
+    if (g_ChangeOnly) {
+        g_Changed = 1;
+        pop_screen();
+    } else {
+        Screen_Goto(u"SetupInGameData");
+    }
+}
+
+// Y / the RULES prompt: the race rules screen, as on the course select
+func extra_input() {
+    if (n3_7() || g_PromptRules == 1) {
+        Sfx_Play(u"Select");
+        close();
+        g_ScreenStackDepth = g_ScreenStackDepth + 1;
+        g_ScreenStack[g_ScreenStackDepth] = u"FE_Race_rules";
+        Screen_Goto(u"FE_Race_rules");
+        return 1;
+    }
+    return 0;
+}
+
+func Exit() { free_grid(); }
+
+main {
+    run_grid(Port_RaceTrack(1, 0), 1043267331, 1201200696);      // "SELECT COURSE"
+}

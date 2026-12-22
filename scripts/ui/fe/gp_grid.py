@@ -3,12 +3,15 @@
 1. Icons: Resource/SumoToolResources/PortTextures/GPCup_<key>.ntft/.ntfp, pal256 64x64 (picture in the
    top-left 56x56), loaded into a grid cell at run time with n0_26. Stock cups are cut from the
    game's own top-screen pictures (Topboximg_grandprix_<key>: the cup trophy in the middle);
-   GPCup_locked from Topboximg_locked. Extra cups: put a PNG (any size, square works best) in
-   scripts/ui/fe/cups/<key>.png (optional top picture <key>_top.png, else made from the icon) and
-   add the cup to CUPS in FE_Grand_Prix.smc.
+   GPCup_locked from Topboximg_locked. Track packs bring their own pictures (track_art.py) and
+   Expansions/*.cup; the "default" pictures here are for packs without any. An extra built-in cup:
+   a PNG scripts/ui/fe/cups/<key>.png (optional top picture <key>_top.png, else made from the icon)
+   and a row in CUPS in FE_Grand_Prix.smc.
 2. Scene: MenuScreen gets a bottom-screen scene GP_CUPS_BOT: 6 cells (3 x 2) with a frame, an
    icon and a trophy badge each, a cursor (states POS01..POS06), page arrows, the cup name and a
    page number. The top screen stays MAIN_MENU_TOP (cup picture + description).
+   The packs' course page (FE_TrackPacks.smc) uses the same scene.
+3. TrackSel (the game's course select) gets XP_ARROW, the way to that page.
 """
 import json
 import os
@@ -78,10 +81,21 @@ def make_icons(out_mods):
                 top = ntft.load(os.path.join(src, 'Topboximg_grandprix_sg1000'), 256, 128)
                 top.paste(pic.resize((99, 99), Image.LANCZOS), (107 - 49, 0), pic.resize((99, 99), Image.LANCZOS))
             ntft.save(top, os.path.join(out_mods, PORTDIR, 'Topboximg_grandprix_' + name))
+    default_pictures(src, dst, made)
     for key, tex in made.items():
         ntft.save(tex, os.path.join(dst, 'GPCup_' + key))
     print('gp_grid: %d cup icons -> %s/GPCup_*' % (len(made), PORTDIR))
     return made
+
+
+def default_pictures(src, dst, made):
+    """Pictures for packs that bring none: the stock checker background / an empty logo."""
+    top = ntft.load(os.path.join(src, 'Topboximg_locked'), 256, 128)
+    ntft.save(top, os.path.join(dst, 'Topboximg_grandprix_default'))
+    ntft.save(top, os.path.join(dst, 'Track_default'))
+    ntft.save(made['locked'], os.path.join(dst, 'TrackIcon_default'))
+    ntft.save(Image.new('RGBA', (128, 64), (0, 0, 0, 0)), os.path.join(dst, 'TrackLogo_default'))
+    made['default'] = made['locked']
 
 
 # ---------------------------------------------------------------- scene art
@@ -175,6 +189,7 @@ def add_scene(doc, work):
     arrows = [txtr('GP_ARROW_L', 'GP_ARROW_L_TEX', 196, 0, 62, 16, 16),
               txtr('GP_ARROW_R', 'GP_ARROW_R_TEX', 196, 240, 62, 16, 16)]
     name = text('GP_NAME', 196, 18, 163)
+    tracks[-1]['keys'].append(key('HIGH', 10, 18, 152))      # clear of the RULES prompt (FE_TrackPacks)
     page = text('GP_PAGE', 196, 206, 163)
     # intro / outro (n0_8 anim pairs, the same names as the menu lists): slide in from the right in
     # 8 frames (the game's own panels take 5-8; 20 felt slow, user report)
@@ -185,18 +200,39 @@ def add_scene(doc, work):
     doc['scenes']['scenes'].append({'name': 'GP_CUPS_BOT', 'width': 256, 'height': 192, 'roots': roots})
 
 
+def add_arrow(doc, work):
+    """TrackSel: XP_ARROW at the right edge of the course grid (moves with the grid's panel)."""
+    img = arrow_png(False)
+    img.save(os.path.join(work, 'textures', 'XP_ARROW_TEX.png'))
+    doc['textures']['textures'].append(
+        {'name': 'XP_ARROW_TEX', 'format': 'pal16', 'color0_transparent': True, 'size': [16, 16],
+         'image_size': [16, 16], 'png': 'textures/XP_ARROW_TEX.png', 'flag': 1})
+    doc['objects']['objects'].append({'name': 'XP_ARROW', 'type': 'TXTR', 'texture': 'XP_ARROW_TEX',
+                                      'palette': PAL, 'layer': 190, 'u28': 1})
+    doc['keyframes']['tracks'].append({'object': 'XP_ARROW', 'width': 16, 'height': 16,
+                                       'keys': [key('KEYFRAME_0', 0, 240, 68)]})
+    for o in doc['objects']['objects']:
+        if o['name'] == '0x2729f2ee':
+            o['children'].append('XP_ARROW')
+
+
 def apply(out_mods, work_root):
     make_icons(out_mods)
-    src = os.path.join(ROOT, 'extract', 'ui', 'MenuScreen')
-    work = os.path.join(work_root, 'MenuScreen')
+    edit_scene(out_mods, work_root, 'MenuScreen', add_scene)
+    edit_scene(out_mods, work_root, 'TrackSel', add_arrow)
+
+
+def edit_scene(out_mods, work_root, name, edit):
+    src = os.path.join(ROOT, 'extract', 'ui', name)
+    work = os.path.join(work_root, name)
     if os.path.isdir(work):
         shutil.rmtree(work)
     shutil.copytree(src, work)
     doc = json.load(open(os.path.join(work, 'siff.json'), encoding='utf-8'))
-    add_scene(doc, work)
+    edit(doc, work)
     dat, rel = siff.encode_doc(doc, siff.Ctx(work))
     out = os.path.join(out_mods, doc['source'])
     os.makedirs(os.path.dirname(out), exist_ok=True)
     open(out + '.dat', 'wb').write(siff.lz10_compress(dat))
     open(out + '.rel', 'wb').write(rel)
-    print('gp_grid: scene GP_CUPS_BOT -> %s.dat' % doc['source'])
+    print('gp_grid: %s.dat' % doc['source'])

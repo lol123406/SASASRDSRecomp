@@ -181,7 +181,8 @@ HUD position list `POS01..06`, AI slots.
 ## Port additions (2026-12-19)
 - **Script native library 12** (`runtime/src/hle/fe_natives.c` overrides the dispatcher `F_02054450`; other ids
   go to the game's): `Port_Get/Set(id[, v])`, `Port_Count`, `Port_Save`, `Port_Defaults(group)`,
-  `Port_Unmapped`, `Port_Version`; ints only. Settings store `sasr/portcfg.h` (video, controller map), file
+  `Port_Unmapped`, `Port_Version`; 12:16-23 = track packs (`Port_TrackText`, `Port_CupText`, `Port_RaceTrack`...).
+  A native returns a string as type 6 with a guest pointer (kept in `sasr_port_ram`, after the game heap). Settings store `sasr/portcfg.h` (video, controller map), file
   `sasr.cfg`.
 - **`smosc.py`**: a small C-like language → listings (`module`, `base`, `global NAME = hash`, `const`, `var`,
   `func`, `main`, `#include`, natives by name or `nL_F`, `u"NAME"` = lookup2 hash, 8-digit hex = uint).
@@ -191,7 +192,8 @@ HUD position list `POS01..06`, AI slots.
   string edits (`siff_text.py`, every language; header strings live in GlobalBG), generates the GP grid
   (`fe/gp_grid.py`).
 - Screens built so far: `FE_VideoOptions`, `FE_ControlOptions` (remap), `FE_Extras` (main menu stub), all on
-  `fe/optlist.smh` (OptionsMenu scene rows as a scrolling list); `FE_Grand_Prix` (icon grid, scene GP_CUPS_BOT).
+  `fe/optlist.smh` (OptionsMenu scene rows as a scrolling list); `FE_Grand_Prix` (cups) and `FE_TrackPacks`
+  (single race page 2), both on `fe/grid.smh` (paged icon grid, scene GP_CUPS_BOT).
 - Pictures: `scripts/ui/ntft.py` reads/writes `.ntft` (LZ11 texels) + `.ntfp` (BGR555 palette); `n0_26(object,
   path)` loads them into the object's texture (same format and size as that scene texture). Natives seen:
   `n0_16`/`n0_17` show/hide, `n0_18(obj, textbuf)`, `n0_25(obj, scene texture)`, `n0_8(group, keyA, keyB, 0)`
@@ -203,4 +205,4 @@ HUD position list `POS01..06`, AI slots.
 - Most global/identifier names are uncracked (`smos_crack.py`; aliases stand in).
 - Natives: only the ones above are named; the input button order of lib 3, and lib 0/9 detail, are still to be done.
 - SSRT writer for GP cups and per-course data.
-- Shop pages (AGENT_LOG menu overhaul F); course select paging the same way as the GP grid.
+- Shop pages (AGENT_LOG menu overhaul F); racer select paging the same way as the GP grid.

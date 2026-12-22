@@ -51,6 +51,29 @@ def check(mods, row):
             assert texture in names and cmd < length and param < length, name
 
 
+def check_menu(mods, tracks):
+    def entry(path):
+        return dict(line.split(' ', 1) for line in path.read_text().splitlines() if line[0] != '#')
+
+    def picture(name, texels):
+        base = mods / mk.mkds_menu.PORT / name
+        assert len(lz_decompress(base.with_suffix('.ntft').read_bytes())) == texels, name
+        assert base.with_suffix('.ntfp').stat().st_size, name
+
+    cups = sorted((entry(p) for p in (mods / 'Expansions').glob('*.cup')), key=lambda c: int(c['order']))
+    assert [t for c in cups for t in c['tracks'].split()] == tracks
+    for c in cups:
+        assert 0 < len(c['title']) < 48
+        picture('GPCup_' + c['picture'], 64 * 64)
+        picture('Topboximg_grandprix_' + c['picture'], 256 * 128)
+    for t in tracks:
+        e = entry(mods / 'Expansions' / (t + '.trk'))
+        assert 0 < len(e['title']) < 48
+        picture('Track_' + e['picture'], 256 * 128)
+        picture('TrackIcon_' + e['picture'], 64 * 64)
+        picture('TrackLogo_' + e['logo'], 128 * 64)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
@@ -60,8 +83,8 @@ def main():
         with (root / (pack + '.csv')).open(newline='') as f:
             rows = list(csv.DictReader(f))
         assert [r['source'] for r in rows] == courses
-        assert [int(r['slot']) for r in rows] == mk.SLOTS[:len(rows)]
-        assert (root / pack / 'FrontEnd/FrontEndScripts.sbn').stat().st_size
+        if pack == 'mkds':
+            check_menu(root / pack, [r['expansion'] for r in rows])
         for row in rows:
             check(root / pack, row)
         print(pack, len(rows), flush=True)

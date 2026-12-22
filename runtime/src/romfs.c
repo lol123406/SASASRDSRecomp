@@ -284,6 +284,20 @@ void hle_fs_load_table(Cpu *c)
 
 int sasr_romfs_mods_added(void) { return s_table_grown; }
 
+/* realloc of the ROM image with room to spare: a pack adds a thousand files one by one, and each
+ * plain realloc may copy the whole image (4 s of startup for the Mario Kart pack). */
+static u8 *grow_rom(u8 *rom, size_t need)
+{
+    static u8 *owned;
+    static size_t cap;
+    if (rom == owned && need <= cap) return rom;
+    size_t want = need + (8u << 20);
+    u8 *p = realloc(rom, want);
+    if (!p) p = realloc(rom, want = need);
+    if (p) { owned = p; cap = want; }
+    return p;
+}
+
 static int add_new_files(u8 **rom, size_t *size, const char *root)
 {
     NewFile *nf = NULL;
@@ -358,7 +372,7 @@ static int add_new_files(u8 **rom, size_t *size, const char *root)
             FILE *f = fopen(path, "rb");
             long len = -1;
             if (f) { fseek(f, 0, SEEK_END); len = ftell(f); fseek(f, 0, SEEK_SET); }
-            u8 *grown = len >= 0 ? realloc(*rom, at + (size_t)len) : NULL;
+            u8 *grown = len >= 0 ? grow_rom(*rom, at + (size_t)len) : NULL;
             if (grown) {
                 memset(grown + *size, 0xFF, at - *size);
                 if (len && fread(grown + at, 1, (size_t)len, f) != (size_t)len) SLOG_W("mods: short read %s", nf[i].rel);
@@ -418,7 +432,7 @@ static int add_new_files(u8 **rom, size_t *size, const char *root)
         size_t fnt_at = (*size + 0x1FFu) & ~(size_t)0x1FF;
         size_t fat_at = (fnt_at + o + 0x1FFu) & ~(size_t)0x1FF;
         size_t end = fat_at + nfat2 * 8u;
-        u8 *grown = realloc(*rom, end);
+        u8 *grown = grow_rom(*rom, end);
         if (grown) {
             memset(grown + *size, 0xFF, end - *size);
             memcpy(grown + fnt_at, out, o);
@@ -474,7 +488,7 @@ int sasr_romfs_apply_overrides(u8 **rom, size_t *size, const char *dir)
         const char *how = "in place";
         if ((u32)len > cap) {                                   /* append at the end, 512-aligned */
             size_t at = (g_rom_size + 0x1FFu) & ~(size_t)0x1FF;
-            u8 *grown = realloc(*rom, at + (size_t)len);
+            u8 *grown = grow_rom(*rom, at + (size_t)len);
             if (!grown) { SLOG_W("mods: out of memory for %s", path); free(data); continue; }
             memset(grown + g_rom_size, 0xFF, at - g_rom_size);
             *rom = grown; *size = at + (size_t)len;

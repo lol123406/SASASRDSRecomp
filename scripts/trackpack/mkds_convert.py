@@ -1,4 +1,4 @@
-"""Build selectable SASR race packs from extracted Mario Kart DS and CTGP-DS archives."""
+"""Build SASR track packs (mod folders, listed by the port's menus) from extracted Mario Kart DS and CTGP-DS archives."""
 import argparse
 import csv
 import math
@@ -8,6 +8,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mkds_menu
 import mmkr_convert as m
 from mmkr_convert import FX, add, sub, mul, dot, cross, norm
 from nds_extract import lz_decompress
@@ -16,7 +17,6 @@ DONORS = Path(m.ROOT) / 'extract/donor'
 NITRO = 'cross bank beach mansion desert town pinball ridge snow clock mario airship stadium garden koopa rainbow'
 RETRO = ('mario_sfc momo_64 peach_agb luigi_gc donut_sfc frappe_64 koopa_agb baby_gc '
          'noko_sfc choco_64 luigi_agb kinoko_gc choco_sfc hyudoro_64 sky_agb yoshi_gc')
-SLOTS = [6, 7, 8, 0, 1, 2, 3, 4, 5, *range(9, 24)]
 BASE = 'ff_easy'
 CANNON = 15
 LOOP = 19
@@ -28,8 +28,7 @@ PLATFORMS = {0xCA: ['koopa_block'], 0xCB: ['gear_white'], 0xCC: ['bridge'], 0xD0
 
 
 def packs():
-    yield 'mkds_nitro', [s + '_course' for s in NITRO.split()]
-    yield 'mkds_retro', ['old_' + s for s in RETRO.split()]
+    yield 'mkds', [s + '_course' for s in NITRO.split()] + ['old_' + s for s in RETRO.split()]
     for start, end in [(0x37, 0x47), (0x47, 0x57), (0x57, 0x67), (0x67, 0x72), (0x78, 0x88)]:
         yield f'ctgp_{start:02x}', [f'{i:02X}' for i in range(start, end)]
     yield 'mkds_extra', 'test1_course test_circle dokan_course donkey_course luigi_course nokonoko_course wario_course old_mario_gc'.split()
@@ -308,7 +307,7 @@ def entities(s, scale, nav, boosts, jumps):
 
 
 def convert(job):
-    mods, slot, source, name, scale = job
+    mods, source, name, scale = job
     rom = mods.name.split('_')[0]
     folder = DONORS / rom / 'data/Course' / (source + '.carc.d')
     s = sections((folder / 'course_map.nkm').read_bytes())
@@ -342,7 +341,7 @@ def convert(job):
     m.write_minimap(mods, name, BASE, points)
     (out / 'Track.pkg').write_bytes(('\r\n'.join(pkg)+'\r\n').encode())
     m.xp_pack.register(mods, name, BASE)
-    return [mods.name, slot, source, name, len(tris), len(nav), items, len(boosts), colours]
+    return [mods.name, source, name, len(tris), len(nav), items, len(boosts), colours]
 
 
 def main():
@@ -360,9 +359,9 @@ def main():
                 continue
             mods = args.output / pack
             tasks = []
-            for slot, source in zip(SLOTS, courses):
+            for source in courses:
                 name = ('ct_' + source.lower() if pack.startswith('ctgp') else 'mk_' + source.removesuffix('_course'))
-                tasks.append((source, pool.submit(convert, (mods, slot, source, name, args.scale))))
+                tasks.append((source, pool.submit(convert, (mods, source, name, args.scale))))
             rows = []
             for source, task in tasks:
                 try:
@@ -372,11 +371,12 @@ def main():
                     errors.append((pack, source, str(exc)))
                     print('ERROR', *errors[-1], flush=True)
             if rows:
-                old = m.xp_pack.set_slots(mods, {row[1]: row[3] for row in rows})
+                if pack == 'mkds' and len(rows) == len(courses):
+                    mkds_menu.write(mods, [row[2] for row in rows])
                 with (args.output / (pack+'.csv')).open('w', newline='') as f:
                     writer = csv.writer(f)
-                    writer.writerow('pack slot source expansion triangles nav pickups boosts colours replaces'.split())
-                    writer.writerows(row + [old[row[1]]] for row in rows)
+                    writer.writerow('pack source expansion triangles nav pickups boosts colours'.split())
+                    writer.writerows(rows)
     if errors:
         raise SystemExit(f'{len(errors)} failed conversions')
 

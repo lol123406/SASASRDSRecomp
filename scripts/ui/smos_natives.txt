@@ -48,3 +48,11 @@
 12:4 Port_Defaults
 12:5 Port_Unmapped
 12:6 Port_Version
+12:16 Port_TrackCount
+12:17 Port_TrackText
+12:18 Port_TrackSlot
+12:19 Port_CupCount
+12:20 Port_CupText
+12:21 Port_PickCup
+12:22 Port_PickTrack
+12:23 Port_RaceTrack

@@ -65,18 +65,19 @@ The SASR extraction in `extract/files` supplies the base level, menus, audio, sk
 .\.venv\Scripts\python.exe scripts/research/nds_extract.py 'game/Mario Kart DS CTGP.nds' extract/donor/ctgp --narc
 .\.venv\Scripts\python.exe -I scripts/trackpack/mkds_convert.py build/mkds_packs
 .\.venv\Scripts\python.exe -I scripts/trackpack/check_mkds.py build/mkds_packs
-.\build\host_xp\sasr_host.exe 'game/Sonic and Sega All Stars Racing.nds' -mods build/mkds_packs/mkds_nitro -window
+.\build\host_xp\sasr_host.exe 'game/Sonic and Sega All Stars Racing.nds' -mods build/mkds_packs/mkds -window
 ```
 
-Use one pack directory at a time. Each supplies its own FrontEndScripts.sbn and registers up to 16 tracks.
-The original menu labels and unlocks remain. Select Turbine Loop (slot 6) for the first entry.
-Each adjacent CSV lists the remaining original registry names, slots, donor IDs and conversion counts.
-Rebuild an individual pack with `--pack ctgp_37` or another directory name. The checker expects all eight.
+The packs hold no menu scripts: the port's built-in menus list them ("Menus" below), so several packs can be merged
+into one mod folder (at most 128 tracks). They need a build with the pack menus (2026-12-21 or later). In a visible
+window the host adds `build/portdata` (the menus) itself; for `-glhidden` runs merge `build_fe.py --out` output into
+the mod folder. Each adjacent CSV lists donor IDs and conversion counts. Rebuild one pack with `--pack mkds`. The
+checker expects all seven. (Older output with `mkds_nitro` / `mkds_retro` and a FrontEndScripts.sbn replaces the
+built-in menus: regenerate.)
 
 | Directory | Race entries | Count |
 | --- | --- | ---: |
-| mkds_nitro | Original DS cups, starting at Figure-8 Circuit | 16 |
-| mkds_retro | Retro cups, starting at SNES Mario Circuit 1 | 16 |
+| mkds | The 32 retail courses: 8 cups, names, pictures (`mkds_menu.py`) | 32 |
 | ctgp_37 | 37 through 46 | 16 |
 | ctgp_47 | 47 through 56 | 16 |
 | ctgp_57 | 57 through 66 | 16 |
@@ -106,6 +107,21 @@ Rebuild an individual pack with `--pack ctgp_37` or another directory name. The 
   `build/turbine_input.txt` extended to `10400:A:9000` finished Figure-8 Circuit in 1:38.866
   and reached lap 3 on CTGP 37 by frame 14500. Contact sheets are in `build/mkds_nitro.png`
   and `build/ctgp_37.png`. Intro and results cameras can clip through geometry. Android untested.
+
+### Menus for track packs (2026-12-21)
+- `Expansions/<name>.trk` (`base`, optional `title`, `picture`, `logo`) and `Expansions/<any>.cup` (`title`, `about`,
+  `picture`, `order`, `tracks a b c d`), read by `track_registry.c`. Pictures: pal256 `.ntft/.ntfp` in
+  `Resource/SumoToolResources/PortTextures/` (sizes in `scripts/trackpack/mkds_menu.py`); without them the
+  `*_default` pictures of `gp_grid.py` show.
+- Grand Prix: the cups follow the game's six on the paged grid (always open). The save has six cup slots, and the
+  game's trophy/unlock functions ignore a cup index past them, so pack cups save no trophy.
+- Single race: going right past the last column of the course select (or tapping its arrow) opens `FE_TrackPacks`.
+  Not in time trials: those records belong to the base track's course slot.
+- `g_SelectedTrackIndex` stays the base track's real slot. The picked cup/track lives in the runtime
+  (`Port_PickCup`, `Port_PickTrack`; `Port_RaceTrack(mode, race)` answers), and `SetupInGameData` / `FE_Loading`
+  (patches.py) use its registry name, title and pictures.
+- Host-verified: full cup of 4 races, results, retry, change course, back to a game cup after a pack race, time trial
+  and no-pack menus. No CTGP cups yet; their track names are the last ~95 strings of CTGP's `Main2D_us/common.bmg`.
 
 ### M&M Kart Racing (YMZE, `extract/donor/mmkr`)
 - 11 tracks in `data/tracks/` (abstract, alien, alien_c, arctic, choco, city, collos, farm, forest,

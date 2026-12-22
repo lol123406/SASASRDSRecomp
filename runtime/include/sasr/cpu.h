@@ -66,6 +66,8 @@ extern u8 g_dtcm[SASR_DTCM_SIZE];
 #define SASR_XRAM_BASE 0x0C000000u
 extern u8 *g_xram;
 extern u32 g_xram_size;
+/* Guest memory for the port's own data (e.g. script strings), outside the game heap; 0 = expansion RAM off. */
+u32 sasr_port_ram(u32 *size);
 
 /* Slow path: I/O, VRAM, palette, OAM, GBA slot, BIOS... implemented by the runtime. */
 u32 sasr_mem_slow_r32(u32 addr);

@@ -1,0 +1,218 @@
+// Icon grid screen, 3 x 2 cells a page (scene GP_CUPS_BOT that fe/gp_grid.py adds to MenuScreen; top
+// screen = the game's MAIN_MENU_TOP: picture + description). Used by FE_Grand_Prix and FE_TrackPacks.
+// The screen supplies:
+//   item_count()                 number of items
+//   draw_item(i, k)              icon (ICONS[i]) and badge (TROPHIES[i]) of item k in cell i
+//   draw_name()                  name line under the grid for item sel
+//   describe(), picture()        top screen text / picture for item sel
+//   confirm(), back()            leave the screen
+//   edge_left()                  left on the first page's first column: 1 = handled
+//   extra_input()                other buttons: 1 = handled
+global g_ScreenStackDepth = 0xcbfbea43;
+global g_ScreenStack = 0x87cda544;
+global g_GameMode = 0xf06bdd7f;
+global g_MenuMemory = 0x5096dccb;
+global g_PromptBack = 0xcc10b6c8;      // FE_Background's touch BACK / OK prompts
+global g_PromptOK = 0x9c529ad1;
+
+const CELLS = [u"GP_CELL0", u"GP_CELL1", u"GP_CELL2", u"GP_CELL3", u"GP_CELL4", u"GP_CELL5"];
+const CELL_BG = [u"GP_CELL0_BG", u"GP_CELL1_BG", u"GP_CELL2_BG", u"GP_CELL3_BG", u"GP_CELL4_BG", u"GP_CELL5_BG"];
+const ICONS = [u"GP_CELL0_ICON", u"GP_CELL1_ICON", u"GP_CELL2_ICON", u"GP_CELL3_ICON", u"GP_CELL4_ICON", u"GP_CELL5_ICON"];
+const TROPHIES = [u"GP_CELL0_TROPHY", u"GP_CELL1_TROPHY", u"GP_CELL2_TROPHY", u"GP_CELL3_TROPHY", u"GP_CELL4_TROPHY", u"GP_CELL5_TROPHY"];
+const POS = [u"POS01", u"POS02", u"POS03", u"POS04", u"POS05", u"POS06"];
+const TEXDIR = "Resource/SumoToolResources/texture/";
+const PORTDIR = "Resource/SumoToolResources/PortTextures/";
+const TOP = 0x6e9460c3;                  // MAIN_MENU_TOP group: picture 0x04a4a3b2, text 0xb2824ab8
+const PER_PAGE = 6;
+
+var done, sel, page, i, c, n, row, col, tx, ty, pagebuf, namebuf, aboutbuf;
+
+func page_of(k) {
+    n = 0;
+    while (k >= (n + 1) * PER_PAGE) { n = n + 1; }
+    return n;
+}
+func page_count() { return page_of(item_count() - 1) + 1; }
+
+func draw_page() {
+    i = 0;
+    while (i < PER_PAGE) {
+        c = page * PER_PAGE + i;
+        if (c < item_count()) {
+            n0_16(hashof(CELLS[i]));
+            draw_item(i, c);
+        } else {
+            n0_17(hashof(CELLS[i]));
+        }
+        i = i + 1;
+    }
+    if (page > 0 || edge_left(0)) { n0_16(hashof(u"GP_ARROW_L")); } else { n0_17(hashof(u"GP_ARROW_L")); }
+    if (page + 1 < page_count()) { n0_16(hashof(u"GP_ARROW_R")); } else { n0_17(hashof(u"GP_ARROW_R")); }
+    if (page_count() > 1) {
+        n5_17(pagebuf, tostring(page + 1) + "/" + tostring(page_count()));
+    } else {
+        n5_17(pagebuf, "");
+    }
+    n0_18(hashof(u"GP_PAGE"), pagebuf);
+}
+
+func draw_cursor() {
+    n0_16(hashof(u"GP_CURSOR"));
+    Obj_SetState(hashof(u"GP_CURSOR"), hashof(POS[sel - page * PER_PAGE]));
+    draw_name();
+}
+
+// cursor to item k: page, cursor, then the top screen's picture swap (out, change, in)
+func go(k) {
+    Sfx_Play(u"Move");
+    sel = k;
+    n = page_of(k);
+    if (n != page) { page = n; draw_page(); }
+    draw_cursor();
+    n0_8(TOP, 0xd3484b63, u"KEYFRAME_1", 0);
+    while (!n0_12(TOP)) { yield; }
+    describe();
+    picture();
+    n0_8(TOP, u"KEYFRAME_1", 0x4e9d1b25, 0);
+    while (!n0_12(TOP)) { yield; }
+}
+
+func move(dc, dr) {
+    i = sel - page * PER_PAGE;
+    row = 0;
+    if (i >= 3) { row = 1; }
+    col = i - row * 3;
+    if (dr != 0) {
+        row = row + dr;
+        if (row < 0 || row > 1) { return; }
+        n = page * PER_PAGE + row * 3 + col;
+        if (n >= item_count()) {
+            n = item_count() - 1;
+            if (n < page * PER_PAGE + row * 3) { return; }
+        }
+        go(n);
+        return;
+    }
+    col = col + dc;
+    if (col < 0) {
+        if (page == 0) { edge_left(1); return; }
+        n = (page - 1) * PER_PAGE + row * 3 + 2;
+    } else if (col > 2) {
+        if (page + 1 >= page_count()) { return; }
+        n = (page + 1) * PER_PAGE + row * 3;
+        if (n >= item_count()) { n = item_count() - 1; }
+    } else {
+        n = page * PER_PAGE + row * 3 + col;
+        if (n >= item_count()) { return; }
+    }
+    go(n);
+}
+
+func outro() {
+    n0_8(TOP, 0xcf96ea4e, 0x06d2f3e6, 0);
+    n0_8(u"GP_GRID", 0xcf96ea4e, 0x06d2f3e6, 0);
+    Script_Call(u"FE_Background", 0xa04afa68, 0);
+    Script_Call(u"FE_Background", 0xe405d8cc, 0);
+    n0_17(hashof(u"GP_CURSOR"));
+    Sfx_Play(u"Pagech");
+    while (!n0_12(TOP) || !n0_12(u"GP_GRID")) { yield; }
+    yield 1;
+}
+
+func close() {
+    outro();
+    Scene_Detach(hashof(u"MAIN_MENU_TOP"));
+    Scene_Detach(hashof(u"GP_CUPS_BOT"));
+    done = 1;
+}
+
+// Back to a named screen (front_globals: pop the screen stack down to it).
+func go_back(target) {
+    i = g_ScreenStackDepth - 1;
+    while (i > 0 && g_ScreenStack[i] != target) { i = i - 1; }
+    if (g_ScreenStack[i] == target) {
+        g_ScreenStackDepth = i;
+    } else {
+        if (g_ScreenStackDepth > 1) { g_ScreenStackDepth = g_ScreenStackDepth - 1; }
+        g_ScreenStack[g_ScreenStackDepth] = target;
+    }
+    Screen_Goto(hashof(target));
+}
+
+// Touch (as the game's menus: n3_24 = new tap, n0_30 = tap on a scene object): a cell selects its
+// item, the selected one again starts it; the page arrows turn the page.
+func touch() {
+    tx = toint(n3_25());
+    ty = toint(n3_26());
+    if (n0_30(tx, ty, hashof(u"GP_ARROW_L"))) {
+        if (page > 0) { go((page - 1) * PER_PAGE); } else { edge_left(1); }
+        return;
+    }
+    if (page + 1 < page_count() && n0_30(tx, ty, hashof(u"GP_ARROW_R"))) { go((page + 1) * PER_PAGE); return; }
+    i = 0;
+    while (i < PER_PAGE) {
+        c = page * PER_PAGE + i;
+        if (c < item_count() && n0_30(tx, ty, hashof(CELL_BG[i]))) {
+            if (c == sel) { confirm(); } else { go(c); }
+            return;
+        }
+        i = i + 1;
+    }
+}
+
+func update() {
+    if (n3_16()) { move(0, -1); return; }
+    if (n3_17()) { move(0, 1); return; }
+    if (n3_18()) { move(-1, 0); return; }
+    if (n3_19()) { move(1, 0); return; }
+    if (extra_input()) { return; }
+    if (Input_Confirm()) { confirm(); return; }
+    if (Input_Back()) { back(); return; }
+    if (g_PromptBack == 1) { back(); return; }
+    if (g_PromptOK == 1) { confirm(); return; }
+    if (n3_24()) { touch(); return; }
+}
+
+func free_grid() {
+    n5_14(pagebuf);
+    n5_14(namebuf);
+    n5_14(aboutbuf);
+}
+
+// first = the item under the cursor; title = header string id; prompt = FE_Background's extra
+// button prompt (string id) or nil
+func run_grid(first, title, prompt) {
+    done = 0;
+    sel = first;
+    if (sel == nil) { sel = 0; }
+    if (sel < 0 || sel >= item_count()) { sel = 0; }
+    page = page_of(sel);
+    pagebuf = n5_13(16);
+    namebuf = n5_13(56);
+    aboutbuf = n5_13(56);
+    Scene_Load("Resource/SumoToolResources/Assets/MenuScreen", 1);
+    Scene_Attach(hashof(u"MAIN_MENU_TOP"), 0);
+    Scene_Attach(hashof(u"GP_CUPS_BOT"), 1);
+    n0_33(u"MAIN_MENU_TOP", 0xfe084742, u"Global\\Sumopixel_8");
+    n0_33(u"GP_CUPS_BOT", 0xfe084742, u"Global\\Sumopixel_8");
+    n0_7(hashof(u"MAIN_MENU_TOP"));
+    n0_7(hashof(u"GP_CUPS_BOT"));
+    n0_16(hashof(TOP));
+    n0_16(hashof(u"GP_GRID"));
+    n0_17(hashof(0x776e4739));
+    describe();
+    draw_page();
+    draw_name();
+    n0_8(TOP, 0x87ea5032, 0xd5af5591, 0);
+    n0_8(u"GP_GRID", 0x87ea5032, 0xd5af5591, 0);
+    Script_Call(u"FE_Background", 0x1694ff5b, [title, nil, nil]);
+    Script_Call(u"FE_Background", 0x03157e2c, [-1686986603, 1088744511, prompt, nil]);
+    picture();
+    Sfx_Play(u"Pagech");
+    while (!n0_12(TOP) || !n0_12(u"GP_GRID")) { yield; }
+    draw_cursor();
+    while (!done) {
+        update();
+        yield;
+    }
+}

@@ -5,7 +5,9 @@
 
 #include "sasr/cpu.h"
 
-#define SASR_TRACK_EXPANSIONS_MAX 64
+#define SASR_TRACK_EXPANSIONS_MAX 128
+#define SASR_TRACK_CUPS_MAX 32
+#define SASR_TRACK_TEXT 48            /* longest text + 1 */
 
 typedef struct {
     char name[20];        /* registry name = folder under Tracks/ */
@@ -13,10 +15,29 @@ typedef struct {
     u32 stage, level;     /* world and level copied from the base record */
     s32 track_index;      /* base record's track index (records, ghosts) */
     int registered;       /* inserted into the game's registry */
+    char title[SASR_TRACK_TEXT];     /* menu name ("title" line, else the registry name) */
+    char picture[SASR_TRACK_TEXT];   /* PortTextures/Track_<picture>, TrackIcon_<picture>; "" = none */
+    char logo[SASR_TRACK_TEXT];      /* PortTextures/TrackLogo_<logo>; "" = none */
+    int order;            /* menu order: position in the cups, then by file */
 } SasrTrackExpansion;
+
+/* A Grand Prix cup of expansion tracks, from "/Expansions/<name>.cup". */
+typedef struct {
+    char title[SASR_TRACK_TEXT], about[SASR_TRACK_TEXT];
+    char picture[SASR_TRACK_TEXT];   /* PortTextures/GPCup_<picture>, Topboximg_grandprix_<picture> */
+    int order;
+    int track[4];         /* indices into the expansion list */
+} SasrTrackCup;
 
 /* Declared expansions (scanned from the ROM image on first use). */
 int sasr_track_expansions(const SasrTrackExpansion **list);
+int sasr_track_cups(const SasrTrackCup **list);
+/* The menus' choice (scripts/ui/fe): a cup or a single-race track, -1 = one of the game's own.
+ * race_track(mode, race): the expansion to race in $g_GameMode mode (2 Grand Prix: race 0..3 of the
+ * picked cup, 1 single race: the picked track, others none), or -1. */
+void sasr_track_pick_cup(int cup);
+void sasr_track_pick_track(int track);
+int sasr_track_race_track(int mode, int race);
 /* 1 while the selected track is an expansion (its record key's level >= 0x100). */
 int sasr_track_expansion_selected(void);
 

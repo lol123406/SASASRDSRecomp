@@ -41,6 +41,7 @@ void hle_heap_layout(Cpu *c);
 #define HEAP_MAGIC   0x1EA7BEEFu
 #define HEAP_BLOCK   0x2B2C00u          /* the game's block size and layout limit */
 #define XRAM_DEFAULT (8u << 20)         /* extra for arena 1 */
+#define PORT_RAM     0x10000u           /* after the block: the port's own guest data */
 
 u8 *g_xram;
 u32 g_xram_size;
@@ -54,12 +55,19 @@ static void decide(void)
     const char *e = getenv("SASR_XRAM_MB");
     u32 extra = e && *e ? (u32)atoi(e) << 20 : sasr_romfs_mods_added() ? XRAM_DEFAULT : 0u;
     if (!extra) return;
-    u32 size = (HEAP_BLOCK + extra + 0xFFFFu) & ~0xFFFFu;
+    u32 size = ((HEAP_BLOCK + extra + 0xFFFFu) & ~0xFFFFu) + PORT_RAM;
     g_xram = calloc(1, size);
     if (!g_xram) { SLOG_W("heap: no host memory for %u KB expansion RAM, DS heap kept", size >> 10); return; }
     g_xram_size = size;
     s_extra = extra;
     SLOG_I("heap: game heap in expansion RAM at %08X (%u KB; race arena +%u KB)", SASR_XRAM_BASE, size >> 10, extra >> 10);
+}
+
+u32 sasr_port_ram(u32 *size)
+{
+    decide();
+    if (size) *size = s_extra ? PORT_RAM : 0u;
+    return s_extra ? SASR_XRAM_BASE + g_xram_size - PORT_RAM : 0u;
 }
 
 /* FUN_020383BC(size): the heap block. */

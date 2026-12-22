@@ -23,11 +23,18 @@
  *  and only the folder differs.
  *
  * Expansions are declared by files "/Expansions/<name>.trk" (normally added by the mod folder):
- *     base  ff_easy      # registry name of the base track (required)
- * <name> (at most 19 characters) is the folder: "Tracks/<name>/Track.pkg". The menus reach it
- * through Race_SetTrack("<name>", slot) (e.g. an edited SetupInGameData table, scripts/ui/smos.py). */
+ *     base     ff_easy            # registry name of the base track (required)
+ *     title    FIGURE-8 CIRCUIT   # menu name (default: <name>)
+ *     picture  mk_cross           # Resource/SumoToolResources/PortTextures/Track_<..>, TrackIcon_<..>
+ *     logo     mkds               # .../TrackLogo_<..>
+ * and Grand Prix cups of them by "/Expansions/<any>.cup": title, about, picture (GPCup_<..>,
+ * Topboximg_grandprix_<..>), order (number, sorts the cups) and "tracks a b c d".
+ * <name> (at most 19 characters) is the folder: "Tracks/<name>/Track.pkg". The port's menus
+ * (scripts/ui/fe) list them through the lib 12 natives (fe_natives.c) and race them with
+ * Race_SetTrack("<name>", slot of the base track); $g_SelectedTrackIndex stays a real slot. */
 #include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "sasr/runtime.h"
 #include "sasr/romfs.h"
@@ -44,6 +51,8 @@ void O_0203421C(Cpu *c);
 
 static SasrTrackExpansion s_xp[SASR_TRACK_EXPANSIONS_MAX];
 static int s_nxp, s_scanned;
+static SasrTrackCup s_cup[SASR_TRACK_CUPS_MAX];
+static int s_ncup, s_pick_cup = -1, s_pick_track = -1;
 
 /* FUN_0203B034: one-at-a-time hash over signed chars, A-Z folded to lower case; "" -> -1. */
 static u32 st_hash_fold(const char *s)
@@ -60,37 +69,136 @@ static u32 st_hash_fold(const char *s)
     return (h ^ (h >> 11)) * 0x8001u;
 }
 
+/* Next "key value..." line of a text file ('#' starts a comment): value = rest of the line, trimmed. */
+static int next_line(const u8 *d, u32 size, u32 *o, char key[32], char *val, size_t nval)
+{
+    while (d && *o < size) {
+        char line[256];
+        u32 l = 0;
+        while (*o < size && d[*o] != '\n') { if (l + 1 < sizeof line) line[l++] = (char)d[*o]; (*o)++; }
+        (*o)++;
+        line[l] = 0;
+        char *hash = strchr(line, '#');
+        if (hash) *hash = 0;
+        int at = 0;
+        if (sscanf(line, "%31s %n", key, &at) != 1 || !line[at]) continue;
+        snprintf(val, nval, "%s", line + at);
+        for (size_t n = strlen(val); n && isspace((unsigned char)val[n - 1]); n--) val[n - 1] = 0;
+        return 1;
+    }
+    return 0;
+}
+
+static int find_track(const char *name)
+{
+    for (int i = 0; i < s_nxp; i++) if (!strcmp(s_xp[i].name, name)) return i;
+    return -1;
+}
+
+static void scan_cup(const char *p)
+{
+    char key[32], val[256];
+    u32 size = 0, o = 0;
+    const u8 *d = sasr_romfs_file(p, &size);
+    SasrTrackCup *x = &s_cup[s_ncup];
+    memset(x, 0, sizeof *x);
+    int n = 0;
+    while (next_line(d, size, &o, key, val, sizeof val)) {
+        if (!strcmp(key, "title")) snprintf(x->title, sizeof x->title, "%.47s", val);
+        else if (!strcmp(key, "about")) snprintf(x->about, sizeof x->about, "%.47s", val);
+        else if (!strcmp(key, "picture")) snprintf(x->picture, sizeof x->picture, "%.47s", val);
+        else if (!strcmp(key, "order")) x->order = atoi(val);
+        else if (!strcmp(key, "tracks")) {
+            for (char *t = strtok(val, " \t"); t; t = strtok(0, " \t")) {
+                int i = find_track(t);
+                if (i < 0) { SLOG_W("tracks: %s: no track %s", p, t); return; }
+                if (n < 4) x->track[n++] = i;
+            }
+        }
+    }
+    if (n != 4 || !x->title[0]) { SLOG_W("tracks: %s: needs a title and 4 tracks", p); return; }
+    s_ncup++;
+}
+
+static int by_cup_order(const void *a, const void *b)
+{
+    const SasrTrackCup *x = a, *y = b;
+    return x->order != y->order ? (x->order < y->order ? -1 : 1) : strcmp(x->title, y->title);
+}
+
+static int by_track_order(const void *a, const void *b)
+{
+    const SasrTrackExpansion *x = a, *y = b;
+    return x->order != y->order ? (x->order < y->order ? -1 : 1) : strcmp(x->name, y->name);
+}
+
+/* Put the track list in menu order (the cups' tracks first) and point the cups at the new places. */
+static void sort_menu(void)
+{
+    static char names[SASR_TRACK_CUPS_MAX][4][20];
+    qsort(s_cup, (size_t)s_ncup, sizeof s_cup[0], by_cup_order);
+    for (int i = 0; i < s_nxp; i++) s_xp[i].order = 0x10000;
+    for (int c = s_ncup - 1; c >= 0; c--)
+        for (int k = 3; k >= 0; k--) {
+            memcpy(names[c][k], s_xp[s_cup[c].track[k]].name, 20);
+            s_xp[s_cup[c].track[k]].order = c * 4 + k;
+        }
+    qsort(s_xp, (size_t)s_nxp, sizeof s_xp[0], by_track_order);
+    for (int c = 0; c < s_ncup; c++)
+        for (int k = 0; k < 4; k++) s_cup[c].track[k] = find_track(names[c][k]);
+}
+
 static void scan(void)
 {
     if (s_scanned) return;
     s_scanned = 1;
     int n = sasr_romfs_count();
-    for (int i = 0; i < n && s_nxp < SASR_TRACK_EXPANSIONS_MAX; i++) {
+    for (int i = 0; i < n; i++) {
         const char *p = sasr_romfs_path_index(i);
         if (!p || !sasr_romfs_match("/Expansions/*.trk", p)) continue;
+        if (s_nxp >= SASR_TRACK_EXPANSIONS_MAX) { SLOG_W("tracks: more than %d expansions, %s skipped", s_nxp, p); continue; }
         const char *stem = strrchr(p, '/') + 1;
         size_t len = strlen(stem) - 4;
         SasrTrackExpansion *x = &s_xp[s_nxp];
         memset(x, 0, sizeof *x);
         if (len == 0 || len >= sizeof x->name) { SLOG_W("tracks: %s: name must be 1-19 characters", p); continue; }
         memcpy(x->name, stem, len);
-        u32 size = 0;
+        snprintf(x->title, sizeof x->title, "%s", x->name);
+        u32 size = 0, o = 0;
         const u8 *d = sasr_romfs_file(p, &size);
-        for (u32 o = 0; d && o < size;) {                     /* "key value" lines, '#' comments */
-            char line[128];
-            u32 l = 0;
-            while (o < size && d[o] != '\n') { if (l + 1 < sizeof line) line[l++] = (char)d[o]; o++; }
-            o++;
-            line[l] = 0;
-            char *hash = strchr(line, '#');
-            if (hash) *hash = 0;
-            char key[32], val[64];
-            if (sscanf(line, "%31s %63s", key, val) != 2) continue;
-            if (!strcmp(key, "base")) snprintf(x->base, sizeof x->base, "%s", val);
+        char key[32], val[256];
+        while (next_line(d, size, &o, key, val, sizeof val)) {
+            if (!strcmp(key, "base")) snprintf(x->base, sizeof x->base, "%.19s", val);
+            else if (!strcmp(key, "title")) snprintf(x->title, sizeof x->title, "%.47s", val);
+            else if (!strcmp(key, "picture")) snprintf(x->picture, sizeof x->picture, "%.47s", val);
+            else if (!strcmp(key, "logo")) snprintf(x->logo, sizeof x->logo, "%.47s", val);
         }
         if (!x->base[0]) { SLOG_W("tracks: %s: no 'base' line", p); continue; }
         s_nxp++;
     }
+    for (int i = 0; i < n && s_ncup < SASR_TRACK_CUPS_MAX; i++) {
+        const char *p = sasr_romfs_path_index(i);
+        if (p && sasr_romfs_match("/Expansions/*.cup", p)) scan_cup(p);
+    }
+    sort_menu();
+    if (s_nxp) SLOG_I("tracks: %d expansion tracks, %d cups", s_nxp, s_ncup);
+}
+
+int sasr_track_cups(const SasrTrackCup **list)
+{
+    scan();
+    if (list) *list = s_cup;
+    return s_ncup;
+}
+
+void sasr_track_pick_cup(int cup)     { s_pick_cup = cup >= 0 && cup < s_ncup ? cup : -1; }
+void sasr_track_pick_track(int track) { s_pick_track = track >= 0 && track < s_nxp ? track : -1; }
+
+int sasr_track_race_track(int mode, int race)
+{
+    if (mode == 1) return s_pick_track;
+    if (mode == 2 && s_pick_cup >= 0 && race >= 0 && race < 4) return s_cup[s_pick_cup].track[race];
+    return -1;
 }
 
 int sasr_track_expansions(const SasrTrackExpansion **list)
