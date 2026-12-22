@@ -51,6 +51,11 @@ def register(mods, name, base):
 def set_slot(mods, slot, name):
     """Point course-select slot `slot` at registry name `name` (SetupInGameData k1). Returns the old name.
     Rebuilds <mods>/FrontEnd/FrontEndScripts.sbn from the ROM's scripts."""
+    return set_slots(mods, {slot: name})[slot]
+
+
+def set_slots(mods, replacements):
+    """Write several course-select overrides in one pass from the ROM table."""
     tmp = os.path.join(mods, '.xp_pack_tmp')
     os.makedirs(tmp, exist_ok=True)
     smos = [sys.executable, '-I', os.path.join(ROOT, 'scripts', 'ui', 'smos.py')]
@@ -59,8 +64,9 @@ def set_slot(mods, slot, name):
     text = open(lst, encoding='utf-8').read()
     m = re.search(r'^\.const k1 = (.*)$', text, re.M)
     table = ast.literal_eval(m.group(1))
-    old = table[slot][0]
-    table[slot][0] = name
+    old = {slot: table[slot][0] for slot in replacements}
+    for slot, name in replacements.items():
+        table[slot][0] = name
     text = text[:m.start(1)] + json.dumps(table) + text[m.end(1):]
     open(lst, 'w', encoding='utf-8').write(text)
     os.makedirs(os.path.join(mods, 'FrontEnd'), exist_ok=True)

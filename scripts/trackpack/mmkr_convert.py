@@ -641,6 +641,49 @@ def write_minimap(mods, name, base, pts_xyz):
     return f'{len(tiles)} map tiles, {s:.1f} world units per pixel'
 
 
+def materials(model, texs, pals, colours, solid=False):
+    tex_by_name, pal_by_name = {t.name: t for t in texs}, dict(pals)
+    mats = []
+    bank_tex, bank_pal, tex_key = [], [], {}
+    for mt in model.mats:
+        dif = [x * 1.0 for x in rgb_parts(mt.dif_amb & 0x7FFF)]
+        amb = [x * 1.0 for x in rgb_parts((mt.dif_amb >> 16) & 0x7FFF)]
+        t = tex_by_name.get(mt.tex)
+        if t is None and solid and not mt.tex:
+            # A white texel preserves untextured vertex colours through the texture remapper.
+            if 'solid' not in tex_key:
+                bank_tex.append(('solid', 3 << 26, bytes(32)))
+                bank_pal.append(('solid_pl', b'\xff\x7f' * 16))
+                tex_key['solid'] = 'solid'
+            mats.append(dict(tex='solid', pal='solid_pl', w=8, h=8,
+                             poly_attr=(mt.poly_attr & 0x001FB0F0) | 0x08000000,
+                             dl_teximage=0, dif=dif, amb=amb, tscale=(1, 1)))
+            continue
+        if t is None:
+            mats.append(None); continue
+        flip = (mt.teximage >> 18) & 3
+        key = (mt.tex, mt.pal, flip)
+        if key not in tex_key:
+            nm = f'{len(tex_key):02d}{mt.tex}'[:15]
+            pal = pal_by_name.get(mt.pal, b'')
+            if t.fmt in (5, 7):
+                im = dstex.decode(t.fmt, t.w, t.h, t.data, pal, t.idx, t.color0)
+                fmt, data, pdata, c0 = dstex.encode_pal(im, colours)
+            else:
+                fmt, data, c0 = t.fmt, t.data, t.color0
+                pdata = pal
+            param = fmt << 26 | dstex.size_bits(t.w) << 20 | dstex.size_bits(t.h) << 23 | int(c0) << 29 | flip << 18
+            bank_tex.append((nm, param, data))
+            bank_pal.append((nm[:12] + '_pl', pdata))
+            tex_key[key] = nm
+        nm = tex_key[key]
+        poly = (mt.poly_attr & 0x001FB0F0) | 0x08000000      # no hardware lights; alpha, culling, fog (bit 15) kept
+        mats.append(dict(tex=nm, pal=nm[:12] + '_pl', w=t.w, h=t.h, poly_attr=poly,
+                         dl_teximage=mt.teximage & 0x00030000, dif=dif, amb=amb,
+                         tscale=getattr(mt, 'tscale', (1.0, 1.0))))
+    return mats, bank_tex, bank_pal
+
+
 def cut_strip(typ, vs, size):
     """Cut a long triangle / quad strip into pieces no wider than size (2 vertices repeat per cut)."""
     if typ < 2:
@@ -832,35 +875,7 @@ def main():
     # --- render model -> chunks
     models, texs, pals = nsbmd.load(os.path.join(MM, f'{a.track}_track.bin'))
     model = models[0]
-    tex_by_name, pal_by_name = {t.name: t for t in texs}, dict(pals)
-    mats = []
-    bank_tex, bank_pal, tex_key = [], [], {}
-    for mt in model.mats:
-        dif = [x * 1.0 for x in rgb_parts(mt.dif_amb & 0x7FFF)]
-        amb = [x * 1.0 for x in rgb_parts((mt.dif_amb >> 16) & 0x7FFF)]
-        t = tex_by_name.get(mt.tex)
-        if t is None:
-            mats.append(None); continue
-        flip = (mt.teximage >> 18) & 3
-        key = (mt.tex, mt.pal, flip)
-        if key not in tex_key:
-            nm = f'{len(tex_key):02d}{mt.tex}'[:15]
-            pal = pal_by_name.get(mt.pal, b'')
-            if t.fmt in (5, 7):
-                im = dstex.decode(t.fmt, t.w, t.h, t.data, pal, t.idx, t.color0)
-                fmt, data, pdata, c0 = dstex.encode_pal(im, a.colours)
-            else:
-                fmt, data, c0 = t.fmt, t.data, t.color0
-                pdata = pal
-            param = fmt << 26 | dstex.size_bits(t.w) << 20 | dstex.size_bits(t.h) << 23 | int(c0) << 29 | flip << 18
-            bank_tex.append((nm, param, data))
-            bank_pal.append((nm[:12] + '_pl', pdata))
-            tex_key[key] = nm
-        nm = tex_key[key]
-        poly = (mt.poly_attr & 0x001FB0F0) | 0x08000000      # no hardware lights; alpha, culling, fog (bit 15) kept
-        mats.append(dict(tex=nm, pal=nm[:12] + '_pl', w=t.w, h=t.h, poly_attr=poly,
-                         dl_teximage=mt.teximage & 0x00030000, dif=dif, amb=amb,
-                         tscale=getattr(mt, 'tscale', (1.0, 1.0))))
+    mats, bank_tex, bank_pal = materials(model, texs, pals, a.colours)
     prims = []
     for mi, me in sbc_material_order(model.render):
         mat = mats[mi] if mi is not None else None

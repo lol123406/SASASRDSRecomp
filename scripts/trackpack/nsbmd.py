@@ -182,7 +182,7 @@ def load(path):
 
 
 def parse(d):
-    assert d[:4] == b'BMD0', d[:4]
+    assert d[:4] in (b'BMD0', b'BTX0'), d[:4]
     nblocks = u16(d, 0xE)
     models, texs, pals = [], [], []
     for i in range(nblocks):

@@ -90,9 +90,18 @@ Rebuild an individual pack with `--pack ctgp_37` or another directory name. The 
 - KTPS anchors the grid. Follow the first closed EPAT cycle, subdivide EPOI segments, sample the
   nearest floor and use CPOI gate spans for approximate widths. Generate a minimap, cameras, a
   gradient sky, OBJI 0x65 pickups and boost pads. Every section draws the full model.
-- Limits include one CPU route, standard SASR laps, generic road friction, static textures, no
-  separate MapObj scenery or hazards, no scripted launches, moving platforms or loop physics.
-  Gaps may block progress. Battle, mission, credits and duplicate D archives are outside these packs.
+- **All 32 retail tracks can be lapped by the AI (2026-12-21).** Host, 19000 frames, `-mmlog -1` positions against the
+  nav route: every AI racer laps, falls are rare. Six tracks had trapped every AI racer; the fixes in `mkds_convert.py`:
+  - *Cannons* (KTPC + KCL 0F: airship, pinball) = `JumpLauncher` -> `JumpTarget`. The launcher (update 0x020179D8) fires
+    for a racer within 500 units (largest axis) that is past the plane of the second nav point before it and higher
+    than 10 below it. So it goes just under the last floor before the cannon mouth, not at the mouth.
+  - *Moving platforms* (`PLATFORMS`: 0xCA lava blocks, 0xCB gears, 0xCC drawbridge, 0xD0 turntable, 0xD1 rolling
+    log) are baked in at rest as model + floor (sliding blocks at the middle of their PATH). They do not move yet.
+  - *Loops* (KCL 13, rainbow): nav position and up vector follow the nearest loop face, and a pair of `TriggerLocator`
+    `Effect=StickyTrack` zones encloses each stretch with up.y < 0.5 (3 nav points before, 4 after), named as
+    SASR's own (`STICKY`). Without the zones karts climb the loop and fall off at the top.
+- Limits include one CPU route, standard SASR laps, generic road friction (no offroad slowdown), static textures, no
+  separate MapObj scenery or hazards. Battle, mission, credits and duplicate D archives are outside these packs.
 - Verified all 115 packages structurally. Host software run with `-fixedrtc -nosave` and
   `build/turbine_input.txt` extended to `10400:A:9000` finished Figure-8 Circuit in 1:38.866
   and reached lap 3 on CTGP 37 by frame 14500. Contact sheets are in `build/mkds_nitro.png`
