@@ -46,13 +46,26 @@ MM_SKY = {
     'vulcanoes': (0x0D51, 0x0D51, 1), 'nascar': (0x7D6B, 0x7D6B, 1), 'alien_c': (0x7C21, 0x7C2A, 1),
     'abstract': (0x635D, 0x635D, 1), 'collos': (0x12D9, 0x12D9, 0),
 }
-MM_FOG_SHIFT, MM_FOG_OFFSET = 7, 0x12C
-# Units: M&M's view is in collision units (perspective near 0x64, far 0x64000 = 100.0, w scale 1:
-# depth 4096 per unit), so its fog starts 37.5 units out and is full at 69.5 (a nascar lap is ~93).
-# Ours: world = collision x 10 x scale, and SASR's camera scales world by 1/8 (world_to_view 0.125,
-# w scale 1), i.e. 512 depth units per world unit: SASR's FogOffset is the fog start in world units.
-MM_FAR = 100.0                    # M&M's far plane, collision units: nothing further is drawn
-MM_DEPTH_TO_SASR = lambda S: 10 * S * 512 / 4096   # M&M depth units -> SASR depth units
+# Units: M&M runs in model units (the track is drawn at scale 1; its loader scales the collision floats
+# by 10): perspective near 0x64, far 0x64000 = 100.0 (collos 0x190000 = 400), w scale 1, depth 4096 per
+# unit. Its fog starts 37.5 units out and is solid 32 units later: about three road widths of view, which
+# keeps a frame under the DS's 2048 polygons although the whole model is sent.
+# Ours: world = model x scale, SASR's camera scales world by 1/8 (512 depth units per world unit), so
+# FogOffset is the fog start in world units and the fog runs over 32768 >> FogSlope of them.
+MM_FOG_START, MM_FOG_SPAN = 37.5, 32.0
+MAX_BOOST_PADS = 64     # SASR's limit per race: a 65th corrupts memory while the track loads
+MM_COLLOS_FAR = 400.0
+
+
+def fog_params(units):
+    """Fog of M&M's shape at `units` world units per model unit -> (FogOffset, FogSlope, solid distance)."""
+    slope = max(0, min(10, round(math.log2(32768 / (MM_FOG_SPAN * units)))))
+    span = 32768 >> slope
+    start = round(MM_FOG_START / MM_FOG_SPAN * span)
+    return min(0x7FFF, start), slope, start + span
+
+
+STRIP_MAX = 60.0                  # model units: longer strips are cut, so chunks stay compact
 
 # Base track prefix -> its world's minimap folder (BG/<world>/MAP_BG*_<level>.pkg).
 BASE_WORLD = {'bh': 'BILLYH', 'cp': 'CP', 'ff': 'FINALF', 'hotd': 'HOTD', 'jsrf': 'JSRF', 'sda': 'SDA',
@@ -117,8 +130,10 @@ def height_at(tri, x, z):
 # ----------------------------------------------------------------------------- nav
 
 
-def build_nav(track, floors, scale, reverse):
-    """Control lines (ordered road cross-sections) -> nav points in world space."""
+def build_nav(track, floors, scale, reverse, lines=None):
+    """Control lines (ordered road cross-sections) -> nav points in world space. lines: cross-sections
+    already ordered and oriented (fit_route), instead of the file's."""
+    given = lines
     lines = read_floats(os.path.join(MM, f'{track}_control_lines.dat'), 4)
     lines = [((a, -b), (c, -d)) for a, b, c, d in lines]               # model xz
     wp = read_floats(os.path.join(MM, f'{track}_waypoints_1.dat'), 2)
@@ -136,7 +151,13 @@ def build_nav(track, floors, scale, reverse):
         a, b = lines[i]
         if f[0] * (b[1] - a[1]) - f[1] * (b[0] - a[0]) < 0:
             lines[i] = (b, a)
-    pts, prev_y = [], None
+    if given:
+        lines = [((a[0], a[2]), (b[0], b[2])) for a, b in given]
+        mids = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in lines]
+        prev_y = (given[0][0][1] + given[0][1][1]) / 2
+    else:
+        prev_y = None
+    pts = []
     for i, (x, z) in enumerate(mids):
         hits = [(h, t) for t in floors for h in [height_at(t, x, z)] if h is not None]
         if not hits:
@@ -173,6 +194,126 @@ def build_nav(track, floors, scale, reverse):
         return p[1]
     edges = [tuple((e[0], edge_y(e, p), e[1]) for e in ln) for p, _, ln in pts]
     return nav, [mul(p[0], scale) for p in pts], edges
+
+
+def read_walls(track):
+    """<track>_coll_data.dat -> [(id, points)]: the walls M&M's cars bounce off. u32 count, then per point
+    float x, y, height and s8 group id; id >= 0 = closed loop, < 0 = open line. The car update
+    (0x02009FE0) hits the nearest segment within 1.5 units and +-5 units of its height."""
+    d = open(os.path.join(MM, f'{track}_coll_data.dat'), 'rb').read()
+    groups = {}
+    for i in range(struct.unpack_from('<I', d)[0]):
+        x, y, h, g = struct.unpack_from('<3fb', d, 4 + 13 * i)
+        groups.setdefault(g, []).append((x, h, -y))
+    # alien_c and collos switch every group from the third on and off (+8; 0x0202E624, 0x02030018) with
+    # moving gates that are not converted: left in, they would be invisible walls across the road.
+    return list(groups.items())[:2 if track in ('alien_c', 'collos') else None]
+
+
+def wall_segments(walls):
+    return [(p[i], p[(i + 1) % len(p)], g) for g, p in walls for i in range(len(p) if g >= 0 else len(p) - 1)]
+
+
+def cross_param(a, b, c, d):
+    """Where segment a-b meets c-d in plan: the parameter along a-b, or None."""
+    ux, uz, vx, vz = b[0] - a[0], b[2] - a[2], d[0] - c[0], d[2] - c[2]
+    det = ux * vz - uz * vx
+    if abs(det) < 1e-9:
+        return None
+    t = ((c[0] - a[0]) * vz - (c[2] - a[2]) * vx) / det
+    q = ((c[0] - a[0]) * uz - (c[2] - a[2]) * ux) / det
+    return t if 0 <= t <= 1 and 0 <= q <= 1 else None
+
+
+def in_loop(p, loop):
+    c = False
+    for a, b in zip(loop, loop[1:] + loop[:1]):
+        if (a[2] > p[2]) != (b[2] > p[2]) and p[0] < (b[0] - a[0]) * (p[2] - a[2]) / (b[2] - a[2]) + a[0]:
+            c = not c
+    return c
+
+
+def fit_route(edges, segs, floors):
+    """Control lines run past the walls and across islands: cut each at the walls and keep one drivable
+    piece per line, so the route (its middle) changes as little as possible along the lap."""
+    options = []
+    for a, b in edges:
+        lo, hi = min(a[1], b[1]) - 8, max(a[1], b[1]) + 8
+        cuts = [0.0, 1.0]
+        for c, d, _ in segs:
+            t = cross_param(a, b, c, d)
+            if t is not None and lo < (c[1] + d[1]) / 2 < hi:
+                cuts.append(t)
+        cuts.sort()
+        at = lambda t: tuple(a[k] + (b[k] - a[k]) * t for k in range(3))
+        ln, opts = math.dist(a, b), []
+        for t0, t1 in zip(cuts, cuts[1:]):
+            m = at((t0 + t1) / 2)
+            if (t1 - t0) * ln > 3 and any(h is not None and abs(h - m[1]) < 8 for t in floors for h in [height_at(t, m[0], m[2])]):
+                opts.append((at(t0), at(t1), m, (t1 - t0) * ln))
+        options.append(opts or [(a, b, at(0.5), ln)])
+
+    def step(p, q):                                     # wall crossings are what must not happen
+        hit = sum(1 for c, d, _ in segs if abs((c[1] + d[1]) / 2 - p[2][1]) < 8
+                  and cross_param(p[2], q[2], c, d) is not None)
+        return math.dist(p[2], q[2]) + 200 * hit - q[3] / 2
+    best = None
+    for first in options[0]:                            # shortest closed path through the pieces
+        cost, back = [step(options[-1][0], first) * 0], []
+        prev = [first]
+        for opts in options[1:] + [[first]]:
+            row = [min((cost[i] + step(p, q), i) for i, p in enumerate(prev)) for q in opts]
+            back.append([i for _, i in row]); cost = [c for c, _ in row]; prev = opts
+        if best is None or cost[0] < best[0]:
+            path, i = [], 0
+            for opts, b in zip(reversed(options), reversed(back)):
+                i = b[i]; path.append(opts[i] if opts is not options[0] else first)
+            best = (cost[0], path[::-1])
+    lines = [(o[0], o[1]) for o in best[1]]
+    # Where the width jumps, the middles can still cut a corner: narrow the wider line around the point
+    # nearest its middle that both neighbours reach.
+    n = len(lines)
+    at = lambda ln, t: tuple(ln[0][k] + (ln[1][k] - ln[0][k]) * t for k in range(3))
+    clear = lambda p, q: not any(abs((c[1] + d[1]) / 2 - p[1]) < 8 and cross_param(p, q, c, d) is not None for c, d, _ in segs)
+    for i in range(n):
+        if clear(at(lines[i], 0.5), at(lines[(i + 1) % n], 0.5)):
+            continue
+        for w in sorted((i, (i + 1) % n), key=lambda x: -math.dist(*lines[x])):
+            before, after = at(lines[w - 1], 0.5), at(lines[(w + 1) % n], 0.5)
+            ts = [t for t in (k / 40 for k in range(4, 37)) if clear(before, at(lines[w], t)) and clear(at(lines[w], t), after)]
+            if ts:
+                t = min(ts, key=lambda t: abs(t - 0.5)); h = min(t, 1 - t)
+                lines[w] = (at(lines[w], t - h), at(lines[w], t + h))
+                break
+    return lines
+
+
+def outline_gaps(walls, segs, route):
+    """Links that close the holes between M&M's open wall lines along the road's edge. Karts left through
+    them, fell and respawned in a loop. Only ends with nothing behind them count: lane dividers and
+    obstacles have the outline behind them."""
+    ends = [(g, pts[k]) for g, pts in walls if g < 0 for k in (0, -1)]
+    n, links, used = len(route), [], set()
+    for ln, i, j in sorted((math.dist(ends[i][1], ends[j][1]), i, j) for i in range(len(ends)) for j in range(i)):
+        (ga, p), (gb, q) = ends[i], ends[j]
+        if ln > 45 or ln < 0.5 or ga == gb or i in used or j in used:
+            continue
+        m = mul(add(p, q), 0.5)
+        k = min((k for k in range(n) if abs(route[k][1] - m[1]) < 8), default=None,
+                key=lambda k: math.dist((route[k][0], route[k][2]), (m[0], m[2])))
+        if k is None:
+            continue
+        r, along = route[k], sub(route[(k + 1) % n], route[k - 1])
+        lk = (q[0] - p[0], 0.0, q[2] - p[2])
+        if abs(dot(norm(lk), norm((along[0], 0.0, along[2])))) < 0.7 or any(
+                cross_param(p, q, u, v) is not None and abs(u[1] - m[1]) < 8 for u, v in zip(route, route[1:] + route[:1])):
+            continue
+        away = norm((m[0] - r[0], 0.0, m[2] - r[2]))
+        if any(cross_param(m, add(m, mul(away, 30)), c, d) is not None and abs((c[1] + d[1]) / 2 - m[1]) < 8 for c, d, _ in segs):
+            continue
+        used |= {i, j}
+        links.append((-1000 - len(links), [p, q]))
+    return links
 
 
 def nearest_index(pts, p):
@@ -270,7 +411,7 @@ def write_tnd(batches, scale_shift=None):
     mn = [min(p[k] for p in allp) for k in range(3)]
     mx = [max(p[k] for p in allp) for k in range(3)]
     amax = max(max(abs(c) for c in mn), max(abs(c) for c in mx))
-    shift = scale_shift or max(0, math.ceil(math.log2(max(1.0, amax * FX / 32000))))
+    shift = scale_shift if scale_shift is not None else max(0, math.ceil(math.log2(max(1.0, amax * FX / 32000))))
     q = lambda c: max(-32768, min(32767, round(c * FX / (1 << shift))))
     cmds, marks = [], []                        # marks: (material, index of TEXIMAGE cmd, index of DIF_AMB cmd)
     for mat, prims in batches:
@@ -303,7 +444,7 @@ def write_tnd(batches, scale_shift=None):
     bq = lambda c: round(c * FX / (1 << bshift))
     bb = [bq(mn[k]) for k in range(3)] + [bq(mx[k] - mn[k]) + 1 for k in range(3)]
     ctr = [(mn[k] + mx[k]) / 2 for k in range(3)]
-    rad = math.dist(mn, mx) / 2
+    rad = max(math.dist(ctr, p) for p in allp) + (1 << shift) / FX   # the game's cull sphere; + vertex rounding
     hdr = bytearray(0x4BC)
     struct.pack_into('<4I', hdr, 0, 0xD1000009, shift, 0, bshift)
     struct.pack_into('<6h', hdr, 0x10, *bb)
@@ -500,6 +641,61 @@ def write_minimap(mods, name, base, pts_xyz):
     return f'{len(tiles)} map tiles, {s:.1f} world units per pixel'
 
 
+def cut_strip(typ, vs, size):
+    """Cut a long triangle / quad strip into pieces no wider than size (2 vertices repeat per cut)."""
+    if typ < 2:
+        return [(typ, vs)]
+    out, start = [], 0
+    while True:
+        lo, hi, end = list(vs[start][0]), list(vs[start][0]), len(vs)
+        for i in range(start, len(vs)):
+            lo, hi = list(map(min, lo, vs[i][0])), list(map(max, hi, vs[i][0]))
+            if i - start >= 4 and (i - start) % 2 == 0 and i + 2 < len(vs) and math.dist(lo, hi) > size:
+                end = i                             # an even cut keeps the winding
+                break
+        out.append((typ, vs[start:end]))
+        if end == len(vs):
+            return out
+        start = end - 2
+
+
+def spatial_chunks(prims, k):
+    """Split [(material, type, verts)] into at most k spatially compact groups (order kept within each).
+
+    The game culls a track chunk as a whole, by its bounding sphere, so what it submits per frame is
+    polygons x the chance that the sphere is in view: split the group with the largest polygons x box
+    diagonal, each time at the x, z or size cut that lowers that sum the most (size: a few huge polygons
+    would otherwise keep all their small neighbours in view)."""
+    items = []
+    for i, (_, typ, wv) in enumerate(prims):
+        ps, nv = [v[0] for v in wv], len(wv)
+        lo, hi = [min(q[a] for q in ps) for a in range(3)], [max(q[a] for q in ps) for a in range(3)]
+        npoly = max(1, (nv // 3, nv // 4, nv - 2, (nv - 2) // 2)[typ])
+        items.append((i, npoly, lo, hi))
+
+    def sweep(seq):                                 # cost of every prefix
+        lo, hi, npoly, out = [math.inf] * 3, [-math.inf] * 3, 0, []
+        for _, c, l, h in seq:
+            lo, hi, npoly = list(map(min, lo, l)), list(map(max, hi, h)), npoly + c
+            out.append(npoly * math.dist(lo, hi))
+        return out
+
+    groups = [(sweep(items)[-1], items)]
+    while len(groups) < k:
+        j = max((g for g in range(len(groups)) if len(groups[g][1]) > 1), key=lambda g: groups[g][0], default=None)
+        if j is None:
+            break
+        best = None
+        for key in (lambda it: it[2][0] + it[3][0], lambda it: it[2][2] + it[3][2], lambda it: math.dist(it[2], it[3])):
+            o = sorted(groups[j][1], key=key)
+            left, right = sweep(o), sweep(o[::-1])[::-1]
+            for c in range(1, len(o)):
+                if best is None or left[c - 1] + right[c] < best[0]:
+                    best = (left[c - 1] + right[c], (left[c - 1], o[:c]), (right[c], o[c:]))
+        groups[j:j + 1] = best[1:]
+    return [[prims[i] for i in sorted(it[0] for it in g)] for _, g in groups]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('track')
@@ -507,10 +703,11 @@ def main():
     ap.add_argument('--name')
     ap.add_argument('--base', default='ff_easy')
     ap.add_argument('--slot', type=int)
-    ap.add_argument('--chunks', type=int, default=8)
+    ap.add_argument('--chunks', type=int, default=32, help='track chunks = sections (the game holds 32)')
     ap.add_argument('--scale', type=float, default=20.0)
     ap.add_argument('--colours', type=int, default=256, choices=(16, 256))
     ap.add_argument('--reverse', action='store_true')
+    ap.add_argument('--view', type=float, default=3.2, help='view distance / fog, x M&M\'s own')
     ap.add_argument('--allvis', action='store_true', help='every section draws every chunk')
     ap.add_argument('--wall', type=float, default=20.0, help='edge wall height, model units')
     a = ap.parse_args()
@@ -524,6 +721,9 @@ def main():
     typed = {k: coll_mesh(a.track, '_' + k) for k in ('boosts', 'jumps', 'slides', 'slowdowns')}
     floors_m = [t for t in main_tris + sum(typed.values(), []) if abs(tri_normal(t)[1]) >= 0.45]
     nav, navw, edges = build_nav(a.track, floors_m, S, a.reverse)
+    walls = read_walls(a.track)
+    segs = wall_segments(walls)
+    nav, navw, _ = build_nav(a.track, floors_m, S, a.reverse, fit_route(edges, segs, floors_m))
     K = max(1, min(a.chunks, 32))
     n = len(nav)
     chunk_of_nav = [i * K // n for i in range(n)]
@@ -546,23 +746,70 @@ def main():
                 w = [w[0], w[2], w[1]]
             surf = 0x1FE
         ctris.append((tuple(tuple(round(v * FX) for v in p) for p in w), surf))
-    # M&M bounds the drivable area by its control lines, not by wall geometry: put collision-only
-    # walls along both ends of every control line (from the floor up a.wall model units).
+    # Walls: M&M's own (its collision mesh is floor only). A loop's segment faces the nearest route point
+    # in sight (one rule per loop is wrong where the track crosses itself: alien, abstract); obstacles in
+    # the road face outwards. An open line is a barrier with a face on each side.
+    def add_wall(p0, p1, face, lo, hi):
+        q = [mul(v, S) for v in ((p0[0], p0[1] - lo, p0[2]), (p1[0], p1[1] - lo, p1[2]),
+                                 (p1[0], p1[1] + hi, p1[2]), (p0[0], p0[1] + hi, p0[2]))]
+        for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3])):
+            if dot(tri_normal(t), face) < 0:
+                t = (t[0], t[2], t[1])
+            ctris.append((tuple(tuple(round(v * FX) for v in p) for p in t), 0x1FE))
+
+    route = [mul(p, 1 / S) for p in navw]
+    walls = walls + outline_gaps(walls, segs, route)
+    wall_floors = [t for t in floors_m if abs(tri_normal(t)[1]) > 0.3]
+    n_walls = n_blind = 0
+    for g, pts in walls:
+        obstacle = g >= 0 and not any(in_loop(p, pts) for p in route)
+        for p0, p1, _ in wall_segments([(g, pts)]):
+            ln = math.dist((p0[0], p0[2]), (p1[0], p1[2]))
+            if ln < 1e-3:
+                continue
+            out = ((p1[2] - p0[2]) / ln, 0.0, -(p1[0] - p0[0]) / ln)
+            # a road may pass over the wall (bridges): stop the wall under that floor
+            hi = a.wall
+            for k in range(int(ln / 3) + 2):
+                q = add(p0, mul(sub(p1, p0), k / (int(ln / 3) + 1)))
+                for off in (-1.5, 1.5):
+                    x, z = q[0] + out[0] * off, q[2] + out[2] * off
+                    ys = (height_at(t, x, z) for t in wall_floors
+                          if min(v[0] for v in t) <= x <= max(v[0] for v in t) and min(v[2] for v in t) <= z <= max(v[2] for v in t))
+                    hi = min([hi] + [y - q[1] - 1 for y in ys if y is not None and y > q[1] + 4])
+            if g >= 0:
+                m = add(mul(add(p0, p1), 0.5), mul(out, 0.05))
+                if obstacle:
+                    flip = in_loop(m, pts)
+                else:
+                    see = next((p for p in sorted(route, key=lambda p: math.dist((p[0], p[2]), (m[0], m[2])))[:60]
+                                if abs(p[1] - m[1]) < 8 and not any(
+                                    (c, d) != (p0, p1) and abs((c[1] + d[1]) / 2 - m[1]) < 8
+                                    and cross_param(add(m, mul(sub(p, m), 0.02)), p, c, d) is not None for c, d, _ in segs)), None)
+                    if see is None:
+                        flip = in_loop(m, pts) != (sum(in_loop(p, pts) for p in route) * 2 > n)
+                        n_blind += 1
+                    else:
+                        flip = dot(sub(see, m), out) < 0
+                if flip:
+                    out = mul(out, -1)
+                add_wall(p0, p1, out, 4, hi)
+            else:
+                for o in (out, mul(out, -1)):
+                    add_wall(add(p0, mul(o, 0.5)), add(p1, mul(o, 0.5)), o, 4, hi)
+            n_walls += 1
+    # Where M&M has no wall between the road and the control-line ends, those ends stop the kart.
     n_edge_walls = 0
     for side in (0, 1):
         for i in range(len(edges)):
             p0, p1 = edges[i][side], edges[(i + 1) % len(edges)][side]
             if math.dist((p0[0], p0[2]), (p1[0], p1[2])) > 60:   # gaps (start/finish wrap) stay open
                 continue
-            lo0, lo1 = p0[1] - 2, p1[1] - 2
-            q = [mul(v, S) for v in ((p0[0], lo0, p0[2]), (p1[0], lo1, p1[2]), (p1[0], lo1 + a.wall, p1[2]), (p0[0], lo0 + a.wall, p0[2]))]
-            c = mul(add(q[0], q[2]), 0.5)
-            near = navw[nearest_index(navw, c)]
-            for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3])):
-                if dot(tri_normal(t), sub(near, c)) < 0:
-                    t = (t[0], t[2], t[1])
-                ctris.append((tuple(tuple(round(v * FX) for v in p) for p in t), 0x1FE))
-                n_edge_walls += 1
+            m, near = mul(add(p0, p1), 0.5), route[i]
+            if any(cross_param(near, m, c, d) is not None and abs((c[1] + d[1]) / 2 - near[1]) < 10 for c, d, _ in segs):
+                continue
+            add_wall(p0, p1, sub(near, m), 2, a.wall)
+            n_edge_walls += 1
     # Apron floor: the control-line strip itself, just under the mesh floor, so the gaps between
     # the modelled road and the edge walls (verges, turn run-off) cannot be fallen through.
     n_apron = 0
@@ -614,19 +861,28 @@ def main():
         mats.append(dict(tex=nm, pal=nm[:12] + '_pl', w=t.w, h=t.h, poly_attr=poly,
                          dl_teximage=mt.teximage & 0x00030000, dif=dif, amb=amb,
                          tscale=getattr(mt, 'tscale', (1.0, 1.0))))
-    chunks = [dict() for _ in range(K)]
+    prims = []
     for mi, me in sbc_material_order(model.render):
         mat = mats[mi] if mi is not None else None
         if mat is None:
             continue
         for typ, vs in mesh_prims(model.meshes[me].dl, model.up_scale, mat['tscale'], mat['dif'], mat['amb']):
-            wv = [(mul(p, S), st, c) for p, st, c in vs]
-            ctr = mul(add(add(wv[0][0], wv[len(wv) // 2][0]), wv[-1][0]), 1 / 3)
-            chunks[chunk_at(ctr)].setdefault(id(mat), (mat, []))[1].append((typ, wv))
-    # --- sections: section s draws every chunk with geometry within M&M's view distance (its far plane,
-    # past the full fog) of the section's route, plus one behind and two ahead. A fixed window alone
-    # leaves holes where far geometry is in view (across nascar's infield).
-    view = MM_FAR * 10 * S
+            prims += [(mat, ty, [(mul(p, S), st, c) for p, st, c in part]) for ty, part in cut_strip(typ, vs, STRIP_MAX)]
+    # Chunks are spatial, sections follow the route: the game only links them through the `se` masks.
+    chunks = []
+    for group in spatial_chunks(prims, K):
+        ch = {}
+        for mat, typ, wv in group:
+            ch.setdefault(id(mat), (mat, []))[1].append((typ, wv))
+        chunks.append(ch)
+    chunks += [dict() for _ in range(K - len(chunks))]
+    # One vertex scale for all chunks, so vertices shared across a chunk edge round alike (no cracks).
+    amax = max(abs(c) for _, _, wv in prims for v in wv for c in v[0])
+    vshift = max(0, math.ceil(math.log2(max(1.0, amax * FX / 32000))))
+    # --- sections: section s draws every chunk that reaches out of the solid fog around the section's
+    # route; what is behind or beside the camera is left to the game's own per-chunk frustum culling.
+    fog_start, fog_slope, fog_solid = fog_params(S * a.view)
+    view = (fog_solid if MM_SKY.get(a.track, (0, 0, 1))[2] else MM_COLLOS_FAR * S * a.view) * 1.05
     spheres = []
     for ch in chunks:
         sp = []
@@ -642,9 +898,7 @@ def main():
     masks = []
     for s in range(K):
         pts = [navw[i] for i in range(n) if chunk_of_nav[i] == s]
-        m = 0
-        for d in (-1, 0, 1, 2):
-            m |= 1 << ((s + d) % K)
+        m = 1 << s                                  # the game always shows chunk s in section s
         for c in range(K):
             if a.allvis or any(math.dist(p, cc) - r <= view for cc, r in spheres[c] for p in pts):
                 m |= 1 << c
@@ -661,7 +915,7 @@ def main():
             m0 = next(m for m in mats if m)
             p = navw[[i for i in range(n) if chunk_of_nav[i] == k][0]]
             batches = [(m0, [(0, [(p, (0, 0), 0x7FFF)] * 3)])]
-        tnd, tnm, bbox, sph = write_tnd(batches)
+        tnd, tnm, bbox, sph = write_tnd(batches, vshift)
         total_dl += len(tnd)
         open(os.path.join(out_dir, f't{k + 1}d'), 'wb').write(tc_build.lz11_compress(tnd))
         open(os.path.join(out_dir, f't{k + 1}m'), 'wb').write(tnm)
@@ -691,12 +945,17 @@ def main():
             off = (j - 1.5) / 4 * width * 0.8
             ents.append(ent('Pickup', f'{name}_box{r}_{j}', (p[0] + side[0] * off, p[1] + 70, p[2] + side[2] * off)))
     boosts = typed['boosts']
-    seen = []
-    for t in boosts:                                         # one pad per boost face cluster
-        c = mul(mul(add(add(t[0], t[1]), t[2]), 1 / 3), S)
-        if all(math.dist(c, s) > 150 for s in seen):
-            seen.append(c)
-            ents.append(ent('BoostPad', f'{name}_boost{len(seen)}', c))
+    gap = 150                                                # one pad per boost face cluster
+    while True:
+        seen = []
+        for t in boosts:
+            c = mul(mul(add(add(t[0], t[1]), t[2]), 1 / 3), S)
+            if all(math.dist(c, s) > gap for s in seen):
+                seen.append(c)
+        if len(seen) <= MAX_BOOST_PADS:
+            break
+        gap *= 1.1
+    ents += [ent('BoostPad', f'{name}_boost{i + 1}', c) for i, c in enumerate(seen)]
     for i in range(12):                                      # replay cameras beside the road
         p, side, width = navp[i * n // 12]
         pos = (p[0] + side[0] * width * 0.9, p[1] + 180, p[2] + side[2] * width * 0.9)
@@ -706,8 +965,7 @@ def main():
     if sky and ents:                                         # the track's own sky (see MM_SKY)
         clear, fog, fog_on = sky
         set_props(ents[0], H, [('FogEnabled', 5, fog_on), ('FogColour', 3, fog), ('BackgroundColour', 3, clear),
-                               ('FogOffset', 0, min(0x7FFF, round(MM_FOG_OFFSET * MM_DEPTH_TO_SASR(S)))),
-                               ('FogSlope', 0, max(0, min(10, round(MM_FOG_SHIFT - math.log2(MM_DEPTH_TO_SASR(S))))))])
+                               ('FogOffset', 0, fog_start), ('FogSlope', 0, fog_slope)])
     open(os.path.join(out_dir, 'en'), 'wb').write(track_en.build(ents))
     mpx = write_minimap(a.mods, name, a.base, [p for p, _, _ in navp])
     print(f'minimap: BG/{name}, {mpx}')
@@ -718,7 +976,7 @@ def main():
         print(f'slot {a.slot}: {xp_pack.set_slot(a.mods, a.slot, name)} -> {name}')
     texb = sum(len(d) for _, _, d in bank_tex) + sum(len(d) for _, d in bank_pal)
     lap = nav[-1][12] / FX
-    print(f'{name}: {len(ctris)} collision tris ({sum(1 for _, s in ctris if s == 0x1FE)} walls, {n_edge_walls} from control lines, {n_apron} apron), {n} nav points, '
+    print(f'{name}: {len(ctris)} collision tris ({n_walls} wall segments, {n_blind} facing by loop, {n_edge_walls} at control-line ends, {n_apron} apron), {n} nav points, '
           f'lap {lap:.0f}, {K} chunks, display lists {total_dl} bytes, textures {len(bank_tex)} = {texb} bytes, '
           f'{len(ents)} entities')
     # Budgets. Main memory: with a mod folder that adds files the game heap moves to expansion RAM

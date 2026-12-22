@@ -102,7 +102,11 @@ Rebuild an individual pack with `--pack ctgp_37` or another directory name. The 
 - 11 tracks in `data/tracks/` (abstract, alien, alien_c, arctic, choco, city, collos, farm, forest,
   nascar, vulcanoes). `<t>_track.bin` = LZ10 NSBMD (MDL0 + TEX0), `<t>_track.nsbca` (animation).
 - Collision: `<t>_vertices.dat` (u32 count + float xyz) / `<t>_faces.dat` (u32 count + u16
-  indices); separate `_boosts`, `_jumps`, `_slides`, `_slowdowns` vertex/face pairs; `_coll_data.dat`.
+  indices); separate `_boosts`, `_jumps`, `_slides`, `_slowdowns` vertex/face pairs. **These meshes are floor only.**
+- **Walls: `<t>_coll_data.dat`** = u32 count, then 13-byte records float x, y, height, s8 group. Model point =
+  (x, height, -y). Group >= 0 = closed loop, < 0 = open line. The car update (0x02009FE0) takes the nearest segment
+  within +-5 units of height and hits within 1.5. Each group has a runtime enable flag (+8); alien_c and collos switch
+  groups from the third on and off with moving gates (0x0202E624, 0x02030018).
 - AI: `<t>_waypoints_1..4.dat` (float), checkpoints `<t>_control_lines.dat` (float segments).
 - Minimap `data/maps/map<i+1>.*` (Nitro BG, 256x192 4bpp illustrated pictures, route drawn in), i = the track's
   index in the ARM9 name table at 0x020615F4: forest, choco, city, arctic, alien, farm, vulcanoes, nascar, alien_c,
@@ -234,28 +238,35 @@ count/capacity/pointer. **Both arrays are allocated with capacity 32 (`F_020341F
   that too. Registry names are at most 19 characters.
 
 ### M&M converter (working 2026-12-21: `scripts/trackpack/mmkr_convert.py`)
-`python scripts/trackpack/mmkr_convert.py <track> <mods_dir> [--slot N] [--colours 16|256] [--chunks 8] [--scale 20] [--reverse] [--allvis] [--wall 20]`
+`python scripts/trackpack/mmkr_convert.py <track> <mods_dir> [--slot N] [--colours 16|256] [--chunks 32] [--view 3.2] [--scale 20] [--reverse] [--allvis] [--wall 20]`
 writes `<mods>/Tracks/xp_mm_<track>/` (Track.pkg, tt, t1..N d/m, tc, se, en) and registers the pack (xp_pack `register`).
 `--slot` puts it in a Grand Prix slot for testing.
 - **Axes:** model = (10x, 10z, -10y) of the collision floats (exact fit). Control lines / waypoints (px, py) → model (px, -py).
   World = model x 20 (scale): widths 340-700, laps 19k-75k units.
 - **Nav:**
-  - One point per control line midpoint; the direction comes from waypoints_1.
-  - y and up come from the floor under the point; width = control line length.
+  - One point per control line; the direction comes from waypoints_1. Control lines are ~50% wider than the road and
+    can span two roads, so `fit_route` cuts them at the walls and takes the middle of one drivable piece per line
+    (shortest closed route). The route crosses no wall on any of the 11 tracks (before: city 8, forest/farm/choco 2).
+  - y and up come from the floor under the point; width = length of the fitted piece.
   - **Control line endpoints are not consistently ordered**: the converter puts endpoint 0 on the left of travel.
     Without this, the edge walls zig-zag across the road.
 - **Collision:**
-  - Floors: M&M floor faces, winding flipped up; surf = chunk.
-  - Walls: M&M walls, plus collision-only edge walls along both control-line ends (M&M bounds the road by control lines;
-    its own meshes hold only ~20 walls on nascar).
+  - Floors: M&M floor faces, winding flipped up; surf = section.
+  - Walls: M&M's own `_coll_data` walls. Each segment faces the nearest route point in sight (one inside/outside rule per
+    loop is wrong where a track crosses itself: alien); obstacles face outwards; open lines get a face on each side. 20 units
+    high, but always below the floor that passes over them (`height_at`), or they poke through the upper road.
+  - `outline_gaps` links the ends of M&M's outline where it is open to nothing (abstract 6, choco 1, arctic 1). Walls at
+    the control-line ends remain only where M&M has no wall in between.
   - An **apron floor** (the control-line strip, 0.3 model units under the mesh) stops falls in the verges between the road
     mesh and the edge walls.
 - **Visuals:**
-  - The track is split into K chunks by nav index (nascar ~5.3k triangles). Section masks: s-1..s+2 plus every
-    chunk with geometry within M&M's far plane (100 collision units = 20000 world) of the section's route.
-    That is every chunk on all 11 tracks: M&M draws its whole track each frame. The fixed window alone left a
-    hole across nascar's infield (far chunks not drawn).
-  - Polygon budget: a whole M&M track overflows the DS's 2048-polygon RAM (nascar peaks ~3150; the overflow
+  - **Chunks are spatial, sections follow the route** (2026-12-21). A track holds at most 32 of each and `se` masks are the
+    only link. `spatial_chunks` splits the primitives (strips cut at 60 model units) so that the sum of polygons x box
+    diagonal is smallest; the game then frustum-culls every chunk by its sphere (tNd +0x1C). Chunk s is always drawn in
+    section s. All chunks share one vertex shift, so shared edges round alike (no cracks).
+  - Section mask = chunks within the view distance of the section's route. Fog and view distance are M&M's x `--view`
+    (default 3.2: fog starts at 2400 world units, solid at 4448). M&M's own (1.0) is ~3 road widths of view.
+  - Polygon budget: a whole M&M track overflowed the DS's 2048-polygon RAM with the old far view (nascar peaked ~3150; the overflow
     drops the list's last polygons). Expansions get their own geometry budget (`SASR_GX_XP_BUDGET`, x9 = 18432 polygons) at every fidelity level
     (`sasr_track_expansion_selected()` in fidelity.c's render hook); SASR's own tracks keep the DS budget at
     level 0. Polygon attributes keep bit 15 (fog) from M&M's materials.
@@ -268,9 +279,9 @@ writes `<mods>/Tracks/xp_mm_<track>/` (Track.pkg, tt, t1..N d/m, tc, se, en) and
     - SASR: the camera scales world by 1/8 (world_to_view 0.125) and the projection has w scale 1, so depth =
       512 per world unit: **FogOffset is the fog start in world units** (BH_medium 400, ff 2000, 32000 = off in
       practice), and the fog runs over 32768 >> FogSlope world units.
-    - M&M: perspective near 0x64, far 0x64000 = 100.0, w scale 1, in **collision units** (a nascar lap ~93):
-      fog 37.5 -> 69.5, far plane 100. Ours = collision x 10 x scale, so FogOffset = 0x12C x 1.25 x scale
-      (7500 at scale 20), FogSlope = 7 - log2(1.25 x scale) (2).
+    - M&M: perspective near 0x64, far 0x64000 = 100.0 (collos 400), w scale 1, in **model units** (the track is drawn at
+      identity scale; the loader multiplies the collision floats by 10): fog 37.5 -> 69.5. Ours = model x scale (`fog_params`).
+      An earlier version of this file read these as collision units, 10x too far.
   - Fog is drawn by both port renderers since 2026-12-21 (`sasr/fog.h`): software as the hardware's
     post-pass, GL per fragment.
 - **Sky (2026-12-21):** SASR sets its clear colour with **alpha 1** (FUN_02038FF8 -> G3X_SetClearColor(c, 1, ...)),
@@ -293,7 +304,8 @@ writes `<mods>/Tracks/xp_mm_<track>/` (Track.pkg, tt, t1..N d/m, tc, se, en) and
     the base world's map as before. The DS view and the native map both load it.
   - Host (nascar): racer icons sit on the line in both the native map and the DS bottom screen.
   - Synthetic item rows at 15/45/75% of the lap, since M&M item positions are unknown.
-  - BoostPads at `_boosts` clusters; 12 ReplayCameras (IntroCam on 0/4/8).
+  - BoostPads at `_boosts` clusters, **at most 64** (a 65th corrupts memory while loading; alien_c has 134 clusters,
+    so the spacing grows until they fit); 12 ReplayCameras (IntroCam on 0/4/8).
 - **Result (nascar, `--slot 6 --colours 16`, host):**
   - Full 3-lap GP race: correct textures, items collected, laps count, FINISH, results screen
     (laps 28.0/23.5/23.6 s), AI finishes.
@@ -339,31 +351,38 @@ writes `<mods>/Tracks/xp_mm_<track>/` (Track.pkg, tt, t1..N d/m, tc, se, en) and
     The override `hle_fs_load_table` (romfs.c) skips the cache once the mod folder added files. Unmodded = unchanged.
 - **Open:**
   - One replay camera sits inside scenery. M&M's extra models (props in `<t>_track.bin`) are dropped.
-  - **Forest/city overflow even the x3 budget (measured 2026-12-21, host, frames 0-26000, `-fidlog 600`):**
-    track models are 14,316 (forest, 20 meshes) and 19,985 (city, 36 meshes) polygons, vs nascar 5,320. Every frame
-    submits about the whole model. Peak list 6144 = the cap on both. Windows with RAM-full drops: forest 42/316
-    race windows (worst ~3.8k polys/frame dropped, so ~10k needed), city 86/316 (worst ~11k/frame, so ~17k needed).
-    City shows black holes in the road (dump 18000).
-    - The far plane is not the lever: the track spans ~1100 model units (~22,000 world), M&M's far is 20,000, and
-      clamping our projection far 4000 -> 2500 view units changed nothing (identical counts).
-    - **M&M has no mesh visibility (ARM9 read 2026-12-21).** The model is one node with one mesh per material
-      (20 forest, 36 city), each spanning the whole track. CStage1 draw (vtable 0x0206373C, slot 3 = 0x02027E18)
-      sets a global trans/scale/rot and calls NNS_G3dDraw (0x02036C28) once on the whole track. Projection
-      (0x0201E25C): MTX_PerspectiveW(sin 0x800, cos 0xDDB = 60 deg vfov, aspect 4:3, near 0x64, far 100.0).
-      A route sweep with that frustum (before back-face culling) puts p90/max in view at forest 8.6k/10.3k,
-      city 10.3k/14.1k, nascar 2.6k/2.7k: the original overflows the DS's 2048 too and the hardware drops the
-      late-drawn materials. Nothing to convert into sections.
+  - **Forest/city polygon load (2026-12-21).** Models: forest 14,316, city 19,985, nascar 5,320 polygons. With the
+    10x-too-far view, forest and city overflowed the x3 budget (peaks 8251 / 14591).
+    - M&M has no mesh visibility: one node, one mesh per material, one NNS_G3dDraw of the whole track (CStage1 draw
+      0x02027E18). It relies on the far plane (projection 0x0201E25C, 60 deg vfov, 4:3): max polygons in view are forest 994,
+      city 1434, nascar 915, so **M&M does not overflow the DS**. (An earlier note here said it does: unit error.)
     - **Fixed (2026-12-21): expansion cap x9.** gx.h `SASR_GX_MAX_BUDGET` 9 (capacity; untouched BSS costs no
       memory, gx reset now clears frame headers only) and `SASR_GX_XP_BUDGET` 9; fidelity level 1 stays x3.
       `sasr_gx_budget_raise()` (called at the scene hook) applies it to the list in progress, so a race's
       first list is not built at x1. Host, frames 0-26000: peaks forest 8251 / city 14591 polygons
       (29352 vertex RAM), **0 drops in every window**, city holes gone. Cost, city x3 vs x9 run side by side
-      (whole host frame): median 2.79 -> 2.82 ms, p90 3.46 -> 3.66, max 4.01 -> 4.61. Shield GPU/CPU cost
-      not measured.
+      (whole host frame): median 2.79 -> 2.82 ms, p90 3.46 -> 3.66, max 4.01 -> 4.61.
+    - **Shield, city, x3 vs x9 A/B (2026-12-21, armv7 builds of 37be6cd, same input.txt, nosave, fixedrtc;
+      26 race windows):** peaks match the host per window (deterministic). Game frame (emulation + handoff)
+      median 22.55 -> 22.91 ms, max 25.52 -> 27.70; emulation 18.96 -> 19.43; latch 1.79 -> 2.24 (max 3.43 ->
+      6.75). **x9 is not the problem: city is ~19 ms of emulation even at x3** (Turbine Loop ~13-14), also in
+      windows with < 700 polygons in view: the game submits the whole model (~21k polygons) every frame and gx
+      transforms/clips all of it. Audio underruns grow throughout (already at x3).
+      Profile (sprof, armv7): gx ~45%, sasr_video_line 11%.
+    - **Fixed at the source (2026-12-21): spatial chunks + M&M's fog/view.** Submitted polygons per frame, host, city with
+      the same (old) walls so the player drives the same way: 19,454 -> 7,328. Peak list 14591 -> 8837. **Shield** (same APK
+      a74657f5, frames 10200-15600, 3 baseline runs): game frame median 23.3-24.0 -> 18.4 ms, max ~27 -> 22.7; emulation
+      19.7 -> 15.5; audio underruns down 70%. City is still above 16.7 ms. The app's data folder there is
+      `/sdcard/games/sasr/` (mods, input.txt, saves), not `Android/data`.
+    - Check: every face of the old packs is in the new ones (city, forest, nascar); 0 RAM-full drops on all 11.
+  - **Walls (2026-12-21, user saw karts drive through scenery).** Test: host `-mmlog -1` logs every racer each update; count
+    path segments that cross an M&M wall at the route's height, ~8900 updates. City before: 342 crossings (player 204). After:
+    0 on city, forest, arctic, collos, vulcanoes, alien_c; abstract 3, farm 4, alien 5, nascar 11 (small pit obstacles),
+    choco 29 (thin lane dividers inside the road). The outer walls hold; the player crossed none except 2 on choco.
+  - A throttle-only player parks against a wall on city and collos, so timing runs need steering or a wall-less test pack.
   - Texture translation is ignored; jumps/slides/slowdowns are plain floor.
   - The start line is assumed at control line 0 (check per track).
-  - Polygon count at fidelity 0 is not measured.
-  - The other 10 tracks have not been run.
+  - All 11 tracks race on the host (19000 frames, throttle only). M&M's moving gates and hazards are not converted.
 
 ### Entity file `en` (decoded 2026-12-19; tool `scripts/analysis/track_en.py`, `--check` parses all 29 tracks byte-exactly)
 `u32 count`, then per entity `u32 type, u32 name, s32 mode, fx32 x,y,z, u32 rot[3], u32 nprops`,
