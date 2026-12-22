@@ -121,13 +121,13 @@ built-in menus: regenerate.)
   - Debug: `SASR_LOG_RACER=N` logs the player every N updates, `-N` also every AI racer each update.
   - Left: the AI still falls off Rainbow Road's unfenced bends (about 7 times a race), and now and then on Banshee
     Boardwalk and the GBA beach/sky tracks.
-- **Second round after the user raced all tracks (2026-12-22), host-verified, not yet on a device:**
+- **Second round after the user raced all tracks (2026-12-22), on the Odin 3 since d9824d9:**
   - *Sound was dead with any pack*: sound addresses were cut to 27 bits, but the expansion RAM (0x0C000000) needs 28
     (`snd_hw.c`, `snd_driver.c`). **Test packs with `-wav`, not only `-noaudio`.**
   - *Boost panels* are MKDS's own faces (KCL kinds 7, 18, 19), not SASR pads: `Expansions/<name>.pad` = u32 count, then per
-    triangle fx32 throw + 9 fx32 corners. `ride_panels` calls the game's pad boost on contact and keeps its timer up
-    (60 frames as in MKDS). Kind 12 throws up: the racer update pulls racers down, so the arc is held for 8 updates.
-  - *Music*: `mkds_music.py` adds MKDS's 26 course songs to the game's archive (`sdat.py`, `Audio/ssr.sdat`, the same file in
+    triangle fx32 throw + fx32 forward speed + 9 fx32 corners. `ride_panels` calls the game's pad boost on contact and keeps its timer up
+    (60 frames as in MKDS). Kind 12 throws up, see the third round.
+  - *Music*: `mkds_music.py` adds MKDS's 28 course songs to the game's archive (`sdat.py`, `Audio/ssr.sdat`, the same file in
     every MKDS/CTGP pack); `music SEQ_mk_<n>` in the `.trk` picks one (`hle_track_load`: STTrack +0x50 = sequence number,
     normally by world through 0x02106708 -> 0x02106780). FUN_02059AC8 loads a song into a 0x20800-byte heap: too small for
     MKDS's largest (138 KB), so `hle_snd_heap_create` moves it to expansion RAM at 0x30000. CTGP tracks take turns
@@ -141,6 +141,19 @@ built-in menus: regenerate.)
     `picture` = the track's name), preview pictures without wrong palettes (the game keeps an empty tile in front).
   - *World*: the base stays Turbine Loop (world 5, level 0); the only world code left is a rare lightning flash whose sound
     is not loaded. Pack tracks are not in time trial, so its records and ghosts are not written.
+- **Third round (2026-12-22), confirmed by the user on the Odin 3; loudness raised once more after that (.pad records grew from 40 to 44 bytes: app and packs must be updated together):**
+  - *Mini jumps* (kind 12: GBA Bowser Castle 2, SNES Choco Island 2, GBA Sky Garden) flew too far. The surface variant is
+    bits 5-7 of the KCL attribute, not 13-15 (every pad had the strongest throw), and MKDS also holds the kart to a forward
+    speed per variant until it lands (0x0216559C: 7, 6.25, 4, 6.5, 3.75). `ride_panels` now flies the whole arc; racers slower
+    than the pad are pushed (one respawning before the pit fell in 26 times). 37 throws in a race, none fell in.
+  - *Songs* were always MKDS's own banks and waves, but written for 16 channels; the game gives music 8, so 23 of the 28 lost
+    notes. The pack's song has channels 16-31 of the driver (`sasr_sound_own_channels`); the DS's 16 stay as they were
+    (unmodded sound byte-identical).
+  - *Loudness*: `music SEQ_mk_27 1.89`: the number is the gain (`mkds_music.LEVELS`), with a soft limit on peaks. Equal RMS
+    was still "a little too quiet" on the Odin 3: MKDS's songs carry more bass, up to 5 dB quieter on small speakers. Now set by
+    BS.1770 loudness at race volume (-5.2 dB), half of it above 300 Hz only, never louder than the game's loudest (-13.9 LUFS).
+  - Measure with `SASR_SND_SOLO=1 -wav FILE` (imported song only). Remember the archive volume of a sequence is linear.
+  - Not imported: MKDS's ambient sounds. They belong to map objects (crowds, waterfalls), so they come with those.
 - Limits include one CPU route, standard SASR laps, generic road friction (no offroad slowdown), static textures, no
   separate MapObj scenery or hazards. Battle, mission, credits and duplicate D archives are outside these packs.
 - Verified all 115 packages structurally. Host software run with `-fixedrtc -nosave` and

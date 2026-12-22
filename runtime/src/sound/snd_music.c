@@ -173,6 +173,14 @@ int sasr_sound_find_seq(const char *name)
     return q ? q->index : -1;
 }
 
+static int s_own_seq = -1;
+
+void sasr_sound_own_channels(int seq, float level)
+{
+    s_own_seq = seq;
+    snd_hw_set_own_level(level);
+}
+
 static int identify(u32 seq, u32 off)
 {
     const u8 *ram = off ? NULL : sasr_ram_ptr(seq);
@@ -481,6 +489,11 @@ void snd_music_player(int player, int active, int paused, int db)
         s->target = db <= -723 ? 0.0f : s_level * powf(10.0f, (float)db / 200.0f);
         if (s->gain == 0.0f && s->idx == 0) s->gain = s->target;   /* first value: no ramp from silence */
     }
+}
+
+int snd_music_own_channels(int player)
+{
+    return (unsigned)player < PLAYERS && s_own_seq >= 0 && s_pl_seq[player] >= 0 && s_seq[s_pl_seq[player]].index == s_own_seq;
 }
 
 int snd_music_replaces(int player) { return (unsigned)player < PLAYERS && stream_of(player) != NULL; }

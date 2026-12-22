@@ -13,6 +13,7 @@
  * this game's ARM7 binary (snd_tables.c); the BIOS pitch/volume tables are generated (snd_tables.c).
  * Player and track keep the driver's byte layout because SND_COMMAND_PLAYER_PARAM / TRACK_PARAM
  * write their fields by offset; guest pointers are stored as 32-bit guest addresses. */
+#include <stdlib.h>
 #include <string.h>
 #include "snd_internal.h"
 
@@ -95,7 +96,7 @@ typedef struct {
 
 typedef struct { u8 enable, id; u32 tick, period; u64 when; } Alarm;
 
-static ExChan s_ch[SND_CHANNELS];
+static ExChan s_ch[SND_ALL_CHANNELS];
 static Player s_pl[PLAYERS];
 static Track s_tr[TRACKS];
 static s8 s_tr_owner[TRACKS];               /* player whose sequence allocated the track (-1 none) */
@@ -104,7 +105,7 @@ static u32 s_locked, s_weak_locked;
 static u32 s_shared;                        /* guest SNDSharedWork, 0 until SHARED_WORK */
 static u32 s_rand_state;
 static int s_master_pan;
-static u8 s_org_vol[SND_CHANNELS], s_org_pan[SND_CHANNELS];
+static u8 s_org_vol[SND_ALL_CHANNELS], s_org_pan[SND_ALL_CHANNELS];
 static int s_surround;
 static u64 s_next_frame;
 
@@ -181,7 +182,7 @@ static void hw_setup(int ch, u32 fmt_bits, int pan, int vol, int div)
     s_org_pan[ch] = (u8)pan;
     if (s_master_pan >= 0) pan = s_master_pan;
     s_org_vol[ch] = (u8)vol;
-    if (s_surround > 0 && ((1 << ch) & 0xFFF5)) vol = surround_decay(vol, pan);
+    if (s_surround > 0 && (0xFFF5FFF5u >> ch & 1u)) vol = surround_decay(vol, pan);
     snd_hw_write_cnt(ch, fmt_bits | ((u32)pan << 16) | ((u32)div << 8) | (u32)vol);
 }
 
@@ -214,7 +215,7 @@ static void stop_channel(int ch, int hold)
 static void set_channel_volume(int ch, int vol, int div)
 {
     s_org_vol[ch] = (u8)vol;
-    if (s_surround > 0 && ((1 << ch) & 0xFFF5)) vol = surround_decay(vol, (int)((snd_hw_cnt(ch) >> 16) & 0x7Fu));
+    if (s_surround > 0 && (0xFFF5FFF5u >> ch & 1u)) vol = surround_decay(vol, (int)((snd_hw_cnt(ch) >> 16) & 0x7Fu));
     snd_hw_write_cnt(ch, (snd_hw_cnt(ch) & 0xFFFF0000u) | (((u32)div << 8) | (u32)vol));
 }
 
@@ -225,14 +226,14 @@ static void set_channel_pan(int ch, int pan)
     s_org_pan[ch] = (u8)pan;
     if (s_master_pan >= 0) pan = s_master_pan;
     u32 c = (snd_hw_cnt(ch) & ~0x00FF0000u) | ((u32)(pan & 0xFF) << 16);
-    if (s_surround > 0 && ((1 << ch) & 0xFFF5)) c = (c & ~0xFFu) | (u32)(surround_decay(s_org_vol[ch], pan) & 0xFF);
+    if (s_surround > 0 && (0xFFF5FFF5u >> ch & 1u)) c = (c & ~0xFFu) | (u32)(surround_decay(s_org_vol[ch], pan) & 0xFF);
     snd_hw_write_cnt(ch, c);
 }
 
 static void set_master_pan(int pan)
 {
     s_master_pan = pan;
-    for (int i = 0; i < SND_CHANNELS; i++) {
+    for (int i = 0; i < SND_ALL_CHANNELS; i++) {
         u32 p = pan >= 0 ? (u32)pan : s_org_pan[i];
         snd_hw_write_cnt(i, (snd_hw_cnt(i) & ~0x00FF0000u) | ((p & 0xFFu) << 16));
     }
@@ -241,8 +242,8 @@ static void set_master_pan(int pan)
 static void set_surround_decay(int decay)
 {
     s_surround = decay;
-    for (int i = 0; i < SND_CHANNELS; i++) {
-        if (!((1 << i) & 0xFFF5)) continue;
+    for (int i = 0; i < SND_ALL_CHANNELS; i++) {
+        if (!(0xFFF5FFF5u >> i & 1u)) continue;
         int pan = (int)((snd_hw_cnt(i) >> 16) & 0x7Fu);
         snd_hw_write_cnt(i, (snd_hw_cnt(i) & ~0xFFu) | (u32)(surround_decay(s_org_vol[i], pan) & 0xFF));
     }
@@ -262,7 +263,7 @@ static void free_ex(ExChan *c) { if (c) c->cbTrack = -1; }
 
 static void update_ex_channels(void)
 {
-    for (int i = 0; i < SND_CHANNELS; i++) {
+    for (int i = 0; i < SND_ALL_CHANNELS; i++) {
         ExChan *c = &s_ch[i];
         if (!c->sync) continue;
         if (c->sync & SYNC_STOP) stop_channel(i, 0);
@@ -281,7 +282,7 @@ static void update_ex_channels(void)
             if (c->sync & SYNC_PAN) set_channel_pan(i, c->pan);
         }
     }
-    for (int i = 0; i < SND_CHANNELS; i++) {
+    for (int i = 0; i < SND_ALL_CHANNELS; i++) {
         ExChan *c = &s_ch[i];
         if (!c->sync) continue;
         if (c->sync & SYNC_START) snd_hw_write_cnt(i, snd_hw_cnt(i) | SND_CNT_START);
@@ -348,7 +349,7 @@ static int ex_lfo_update(ExChan *c, int step)
 
 static void ex_channel_main(int step)
 {
-    for (int i = 0; i < SND_CHANNELS; i++) {
+    for (int i = 0; i < SND_ALL_CHANNELS; i++) {
         ExChan *c = &s_ch[i];
         if (!c->active) continue;
         if (c->start) {
@@ -454,13 +455,15 @@ static int ex_volume_cmp(const ExChan *a, const ExChan *b)
     return 0;
 }
 
+static u32 s_notes, s_lost, s_cut;           /* logged when a song stops */
+
 static ExChan *alloc_ex(u32 mask, int priority, int strong, int cbTrack)
 {
     mask &= ~s_locked;
     if (!strong) mask &= ~s_weak_locked;
     ExChan *best = NULL;
-    for (int i = 0; i < SND_CHANNELS; i++) {
-        int cand = g_snd_alloc_order[i];
+    for (int i = 0; i < SND_ALL_CHANNELS; i++) {
+        int cand = g_snd_alloc_order[i & 15] + (i & 16);
         if (!(mask & (1u << cand))) continue;
         ExChan *c = &s_ch[cand];
         if (!best) { best = c; continue; }
@@ -468,6 +471,7 @@ static ExChan *alloc_ex(u32 mask, int priority, int strong, int cbTrack)
         if (c->priority != best->priority || ex_volume_cmp(best, c) < 0) best = c;
     }
     if (!best || priority < best->priority) return NULL;
+    if (best->active && best->envStatus != ENV_RELEASE) s_cut++;
     ch_callback(best, 0);
     best->sync = SYNC_STOP;
     best->active = 0;
@@ -504,7 +508,7 @@ static void unlock_channel(u32 mask, u32 weak)
 
 static void invalidate_wave(u32 start, u32 end)
 {
-    for (int i = 0; i < SND_CHANNELS; i++) {
+    for (int i = 0; i < SND_ALL_CHANNELS; i++) {
         ExChan *c = &s_ch[i];
         if (c->active && c->type == CH_PCM && start <= c->data && c->data <= end) {
             c->start = 0;
@@ -593,10 +597,10 @@ static int note_on(ExChan *c, int key, int velocity, int length, u32 bank, const
         break;
     }
     case 2:
-        if (c->id >= 8 && c->id <= 13) { c->type = CH_PSG; c->duty = in->wave[0]; c->wave.timer = 8006; ex_start(c, length); ok = 1; }
+        if ((c->id & 15) >= 8 && (c->id & 15) <= 13) { c->type = CH_PSG; c->duty = in->wave[0]; c->wave.timer = 8006; ex_start(c, length); ok = 1; }
         break;
     case 3:
-        if (c->id >= 14) { c->type = CH_NOISE; c->wave.timer = 8006; ex_start(c, length); ok = 1; }
+        if ((c->id & 15) >= 14) { c->type = CH_NOISE; c->wave.timer = 8006; ex_start(c, length); ok = 1; }
         break;
     default: break;
     }
@@ -717,6 +721,10 @@ static void player_stop_track(Player *p, int i)
 
 static void player_stop(Player *p)
 {
+    if (s_notes) {
+        SLOG_I("SND: song over: %u notes, %u found no channel, %u cut by another", s_notes, s_lost, s_cut);
+        s_notes = s_lost = s_cut = 0;
+    }
     for (int i = 0; i < TRACKS_PER_PLAYER; i++) player_stop_track(p, i);
     p->flags &= (u8)~PF_ACTIVE;
 }
@@ -801,9 +809,11 @@ static void track_play_note(Track *t, Player *p, int key, int velocity, int leng
         case 3: allowed = 0xC000; break;
         default: return;
         }
-        allowed &= t->channelMask;
+        if (snd_music_own_channels(p->playerId)) allowed <<= 16;
+        else allowed &= t->channelMask;
         c = alloc_ex(allowed, p->prio + t->priority, (t->flags & TF_CHMASK) != 0, (int)(t - s_tr));
-        if (!c) return;
+        s_notes++;
+        if (!c) { s_lost++; return; }
         if (!note_on(c, key, velocity, (t->flags & TF_TIE) ? -1 : length, p->bank, &in)) {
             c->priority = 0;
             free_ex(c);
@@ -1316,13 +1326,16 @@ static void command(u32 id, u32 a0, u32 a1, u32 a2, u32 a3)
  * hardware start happens in the next interval's update_ex_channels). */
 static void update_music_mute(void)
 {
+    static int solo = -1;               /* SASR_SND_SOLO=1: only an imported song is heard, for measuring */
+    if (solo < 0) solo = getenv("SASR_SND_SOLO") != NULL;
     u32 m = snd_hw_mute();
-    for (int i = 0; i < SND_CHANNELS; i++) {
+    for (int i = 0; i < SND_ALL_CHANNELS; i++) {
         const ExChan *c = &s_ch[i];
         if (c->cbTrack >= 0) {
             int pl = s_tr_owner[(int)c->cbTrack];
             if (pl >= 0 && snd_music_replaces(pl)) m |= 1u << i; else m &= ~(1u << i);
         } else if (!snd_hw_active(i)) m &= ~(1u << i);
+        if (solo && i < SND_CHANNELS) m |= 1u << i;
     }
     snd_hw_set_mute(m);
 }
@@ -1370,7 +1383,7 @@ void sasr_snd_reset(void)
     memset(s_tr, 0, sizeof s_tr);
     memset(s_tr_owner, -1, sizeof s_tr_owner);
     memset(s_alarm, 0, sizeof s_alarm);
-    for (int i = 0; i < SND_CHANNELS; i++) { s_ch[i].id = (u8)i; s_ch[i].cbTrack = -1; s_ch[i].next = -1; }
+    for (int i = 0; i < SND_ALL_CHANNELS; i++) { s_ch[i].id = (u8)i; s_ch[i].cbTrack = -1; s_ch[i].next = -1; }
     for (int i = 0; i < PLAYERS; i++) s_pl[i].playerId = (u8)i;
     s_locked = s_weak_locked = 0;
     s_shared = 0;

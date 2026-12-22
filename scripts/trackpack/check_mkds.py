@@ -37,9 +37,9 @@ def check(mods, row):
     assert sum(e['type'] == track_en.sthash(b'Pickup') for e in entities) == int(row['pickups'])
     assert sum(e['type'] == track_en.sthash(b'ReplayCamera') for e in entities) == mk.mkds_cams.COUNT
     pad = (mods / 'Expansions' / (name + '.pad')).read_bytes()
-    assert struct.unpack_from('<I', pad)[0] == int(row['boosts']) == (len(pad) - 4) // 40
+    assert struct.unpack_from('<I', pad)[0] == int(row['boosts']) == (len(pad) - 4) // 44
     trk = dict(line.split(' ', 1) for line in (mods / 'Expansions' / (name + '.trk')).read_text().splitlines() if line[0] != '#')
-    assert trk['music'] in SONGS[mods], (name, trk['music'])
+    assert trk['music'].split()[0] in SONGS[mods], (name, trk['music'])
     tt = lz_decompress((folder / 'tt').read_bytes())
     magic, nt, np, page = struct.unpack_from('<4I', tt)
     assert magic == 0xE1000001 and page == mk.m.XTEX_MAGIC and nt == np > 0

@@ -1,4 +1,4 @@
-/* The 16 DS sound channels and the mixer (GBATEK "DS Sound").
+/* The 16 DS sound channels (and 16 more like them, SND_ALL_CHANNELS) and the mixer (GBATEK "DS Sound").
  *
  * Channel state advances in emulated bus cycles: a channel's timer register gives the sample
  * period ((0x10000 - TMR) * 2 cycles), so where a channel is, and when a one-shot sound ends, is a
@@ -12,6 +12,7 @@
  * 0-127, master volume 0-127. Sample data is read from main RAM at mix time; the driver calls
  * snd_hw_mix_to(now) before anything that changes channel registers or lets the ARM9 refill a
  * stream buffer (alarms), so data is consumed in the order the hardware would consume it. */
+#include <math.h>
 #include <string.h>
 #include "snd_internal.h"
 
@@ -31,9 +32,10 @@ typedef struct {
     u32 lfsr;
 } HwChan;
 
-static HwChan s_ch[SND_CHANNELS];
+static HwChan s_ch[SND_ALL_CHANNELS];
 static u32 s_soundcnt;
 static u32 s_mute;                      /* channels left out of the mix (replacement music) */
+static float s_own_level = 1.0f;        /* of channels 16-31 */
 static u64 s_mix_time;                  /* channels are advanced up to this cycle */
 static u64 s_out_next;                  /* next output sample time: whole cycles ... */
 static u32 s_out_frac;                  /* ... plus a 32-bit fraction */
@@ -241,10 +243,10 @@ static void ch_advance(int i, u64 dt)
         while (n--) if (!ch_step(c)) return;
     } else if (c->fmt == 2) {
         while (n--) if (!ch_step(c)) return;
-    } else if (i >= 8 && i < 14) {
+    } else if ((i & 15) >= 8 && (i & 15) < 14) {
         c->pos = (s32)((u32)c->pos + (u32)n);
         c->prev = c->cur = psg_level(c);
-    } else if (i >= 14) {
+    } else if ((i & 15) >= 14) {
         u32 x = c->lfsr;
         s32 out = c->cur;
         while (n--) {
@@ -265,6 +267,14 @@ static inline s32 ch_sample(const HwChan *c)
     return c->cur;
 }
 
+/* An imported song brought to the level of the game's own, its peaks rounded off instead of cut. */
+static s32 own_level(s32 v)
+{
+    float x = (float)v * s_own_level, a = fabsf(x);
+    if (a > 22000.0f) a = 22000.0f + 10000.0f * (1.0f - expf((22000.0f - a) / 10000.0f));
+    return (s32)(x < 0 ? -a : a);
+}
+
 void snd_hw_mix_to(u64 now)
 {
     if (now < s_mix_time) return;
@@ -274,8 +284,8 @@ void snd_hw_mix_to(u64 now)
     u32 mvol = s_soundcnt & 0x7Fu, enabled = (s_soundcnt >> 15) & 1u;
     while (s_out_next <= now) {
         u64 t = s_out_next;
-        s32 L = 0, R = 0;
-        for (int i = 0; i < SND_CHANNELS; i++) {
+        s32 L = 0, R = 0, own_l = 0, own_r = 0;
+        for (int i = 0; i < SND_ALL_CHANNELS; i++) {
             HwChan *c = &s_ch[i];
             if (!c->on) continue;
             if (t > s_mix_time) ch_advance(i, t - s_mix_time);
@@ -284,9 +294,11 @@ void snd_hw_mix_to(u64 now)
             v = (v * (s32)(c->cnt & 0x7Fu)) >> 7;
             v >>= g_snd_vol_shift[(c->cnt >> 8) & 3u];
             s32 pan = (s32)((c->cnt >> 16) & 0x7Fu);
+            if (i >= SND_CHANNELS) { own_l += (v * (128 - pan)) >> 7; own_r += (v * pan) >> 7; continue; }
             L += (v * (128 - pan)) >> 7;
             R += (v * pan) >> 7;
         }
+        if (own_l | own_r) { L += own_level(own_l); R += own_level(own_r); }
         s_mix_time = t;
         if (g_snd_music_streams) snd_music_mix(&L, &R);
         if (enabled) {
@@ -305,7 +317,7 @@ void snd_hw_mix_to(u64 now)
     }
     __atomic_store_n(&s_ring_w, w, __ATOMIC_RELEASE);
     if (now > s_mix_time) {
-        for (int i = 0; i < SND_CHANNELS; i++) if (s_ch[i].on) ch_advance(i, now - s_mix_time);
+        for (int i = 0; i < SND_ALL_CHANNELS; i++) if (s_ch[i].on) ch_advance(i, now - s_mix_time);
         s_mix_time = now;
     }
 }
@@ -355,6 +367,7 @@ void snd_hw_set_tmr(int ch, u16 tmr)
 int snd_hw_active(int ch) { return (s_ch[ch].cnt & SND_CNT_START) != 0; }
 void snd_hw_set_mute(u32 mask) { s_mute = mask; }
 u32 snd_hw_mute(void) { return s_mute; }
+void snd_hw_set_own_level(float level) { s_own_level = level; }
 void snd_hw_set_master(u32 soundcnt) { s_soundcnt = soundcnt; }
 u32 snd_hw_master(void) { return s_soundcnt; }
 
@@ -368,7 +381,7 @@ void sasr_snd_debug_dump(void)
     SLOG_E("snd: now %llu mix_time %llu out_next %llu.%08x step %llu.%08llx master %08X", (unsigned long long)s_dbg_now,
            (unsigned long long)s_mix_time, (unsigned long long)s_out_next, s_out_frac,
            (unsigned long long)(s_out_step >> 32), (unsigned long long)(s_out_step & 0xFFFFFFFFu), s_soundcnt);
-    for (int i = 0; i < SND_CHANNELS; i++) {
+    for (int i = 0; i < SND_ALL_CHANNELS; i++) {
         const HwChan *c = &s_ch[i];
         if (c->on) SLOG_E("  ch %d cnt %08X sad %08X tmr %04X pnt %u len %u period %u acc %u pos %d end %d loop %d", i, c->cnt, c->sad,
                           c->tmr, c->pnt, c->len, c->period, c->acc, c->pos, c->end, c->loop);

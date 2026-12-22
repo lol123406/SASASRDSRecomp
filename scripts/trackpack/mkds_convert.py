@@ -32,7 +32,8 @@ NOT_FLOOR = (*WALL, *FALL, 14)
 MK_GRAVITY = 0.17
 MK_JUMP, SASR_SPEED, SASR_GRAVITY = 7.5**2 / MK_GRAVITY, 15, 0.18
 THROW = 12                              # jump pad: sets the vertical speed by variant (gKartSurfaceKind12VerticalSpeeds)
-THROW_SPEEDS = (1.5, 2, 3, 0.5, 4, 4, 4, 4)
+THROW_SPEEDS = (1.5, 2, 3, 0.5, 4)
+THROW_AHEAD = (7, 6.25, 4, 6.5, 3.75)   # forward speed limit until the kart lands (data_0216559c)
 BIGGEST = 2500      # longest collision edge, MKDS units
 LOOP = 19
 # TriggerLocator names of SASR's own StickyTrack zones, in order: 1 + 2 = first zone's start and end, ...
@@ -87,18 +88,20 @@ def collision(data, skip=(4, 14, CANNON, 22), variants=False):
         r = add(p, mul(v, length / FX / dv))
         if dot(cross(sub(q, p), sub(r, p)), n) < 0:
             q, r = r, q
-        yield (p, q, r), n, kind + ((attr >> 13) * 32 if variants else 0)
+        yield (p, q, r), n, kind + ((attr >> 5 & 7) * 32 if variants else 0)
 
 
 def panels(data, scale, gravity):
     """The .pad file of a track (track_registry.c): the faces MKDS boosts karts on (kinds 7, 18 and the loop, 19) and
-    those that throw them up (12, speed by variant). A throw keeps its height: speed^2 / gravity scaled like the track."""
+    those that throw them up (12, speed by variant). A throw keeps its height and
+    length: speed^2 / gravity scaled like the track."""
+    speed = math.sqrt(gravity * SASR_GRAVITY / MK_GRAVITY * scale)
     out = []
     for tri, _, kind in collision(data, variants=True):
         kind, variant = kind % 32, kind // 32
         if kind in (7, JUMP_PAD, LOOP, THROW):
-            up = (THROW_SPEEDS[variant] * math.sqrt(gravity * SASR_GRAVITY / MK_GRAVITY * scale)) if kind == THROW else 0
-            out.append(struct.pack('<10i', round(up * FX), *(round(c * scale * FX) for p in tri for c in p)))
+            up, ahead = (THROW_SPEEDS[variant] * speed, THROW_AHEAD[variant] * speed) if kind == THROW else (0, 0)
+            out.append(struct.pack('<11i', round(up * FX), round(ahead * FX), *(round(c * scale * FX) for p in tri for c in p)))
     return struct.pack('<I', len(out)) + b''.join(out)
 
 
@@ -612,7 +615,7 @@ def convert(job):
     (mods / 'Audio/tracks' / (name + '.xml')).write_text(NO_SOUNDS, newline='\r\n')
     pads = panels(kcl, scale, gravity)
     (mods / 'Expansions' / (name + '.pad')).write_bytes(pads)
-    return [mods.name, source, name, len(tris), len(nav), items, len(pads) // 40, colours, trimmed]
+    return [mods.name, source, name, len(tris), len(nav), items, len(pads) // 44, colours, trimmed]
 
 
 def main():

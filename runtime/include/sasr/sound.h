@@ -27,6 +27,9 @@ extern int g_sasr_audio_interp;             /* 1 (default): linear interpolation
 
 /* Number of a sequence of /Audio/ssr.sdat by name, -1 = none. */
 int sasr_sound_find_seq(const char *name);
+/* The sequence (-1 = none) written for all 16 DS channels (Mario Kart DS's songs have up to 15 parts). The game
+ * keeps 8 for its effects, so this one plays on 16 channels of its own, `level` times as loud. */
+void sasr_sound_own_channels(int seq, float level);
 
 /* ---- consumer side (any one thread) ----
  * Copies up to `frames` stereo frames (interleaved L/R) and zero-fills the rest. Returns the

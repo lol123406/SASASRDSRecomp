@@ -7,7 +7,8 @@
 #include "sasr/runtime.h"
 #include "sasr/sound.h"
 
-#define SND_CHANNELS 16
+#define SND_CHANNELS 16                 /* the DS's, the only ones the game knows */
+#define SND_ALL_CHANNELS 32             /* + 16 more for an imported song (sasr_sound_own_channels) */
 
 /* Driver interval: the ARM7 sound thread wakes every 2728 OS ticks (64 bus cycles each). */
 #define SND_OSTICK_CYCLES 64u
@@ -33,12 +34,14 @@ void snd_hw_interval(void);                     /* once per driver interval: out
  * channels of a sequence player whose music is replaced (snd_music.c). Output only. */
 void snd_hw_set_mute(u32 mask);
 u32 snd_hw_mute(void);
+void snd_hw_set_own_level(float level);         /* loudness of channels 16-31 */
 
 /* ---- replacement music (snd_music.c; sasr/hq.h class SASR_HQ_AUDIO) ---- */
 void snd_music_reset(void);
 void snd_music_prepare(int player, u32 seq, u32 off);  /* a sequence was prepared on a player */
 void snd_music_stop(int player, int natural);           /* stopped (natural = played to its end) */
 void snd_music_player(int player, int active, int paused, int db);  /* every interval; db: 1/10 dB */
+int snd_music_own_channels(int player);                 /* its song plays on channels 16-31 */
 int snd_music_replaces(int player);                     /* its channels are muted */
 void snd_music_update(void);                            /* once per interval: follows the setting */
 void snd_music_set_out_step(u64 out_step_32_32);        /* mixer output period (cycles, 32.32) */
