@@ -105,6 +105,9 @@ def parse_mdl0(d, o):
             mt.tscale = (1.0, 1.0)
             if not mt.flags & 2:
                 mt.tscale = (fx(s32(d, q)), fx(s32(d, q + 4))); q += 8
+            # Maya texture matrix (texMtxMode 0): v runs upwards, so a scale also moves t by (1 - scale) * height.
+            # Whole repeats, invisible on plain textures, but an odd number swaps the halves of a mirrored one.
+            mt.toff = (1 - mt.tscale[1]) * mt.height if d[info + 2] == 0 else 0.0
             mt.trot = not mt.flags & 4
             mt.ttrans = not mt.flags & 8
             mt.tex = mt.pal = None

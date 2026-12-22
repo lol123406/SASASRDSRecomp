@@ -419,10 +419,12 @@ def write_tnd(batches, scale_shift=None):
         cmds += [(0x2A, [mat['dl_teximage']]), (0x2B, [0]), (0x29, [mat['poly_attr']]), (0x30, [0x0000FFFF]),
                  (0x31, [0])]
         marks.append((mat, i_tex))
-        tw, th = mat['w'] * 16, mat['h'] * 16
+        flip = mat.get('flip', 0)                   # a mirrored texture repeats every second copy
+        tw, th = mat['w'] * (32 if flip & 1 else 16), mat['h'] * (32 if flip & 2 else 16)
         for typ, vs in prims:
             # keep texcoords inside s16 by moving the primitive a whole number of texture repeats
-            ss, ts = [v[1][0] for v in vs], [v[1][1] for v in vs]
+            off = mat.get('toff', 0.0) * 16
+            ss, ts = [v[1][0] for v in vs], [v[1][1] + off for v in vs]
             ds = -round((min(ss) + max(ss)) / 2 / tw) * tw if tw else 0
             dt = -round((min(ts) + max(ts)) / 2 / th) * th if th else 0
             cmds.append((0x40, [typ]))
@@ -431,7 +433,7 @@ def write_tnd(batches, scale_shift=None):
                 if col != last_col:
                     cmds.append((0x20, [col])); last_col = col
                 si = max(-32768, min(32767, round(s + ds))) & 0xFFFF
-                ti = max(-32768, min(32767, round(t + dt))) & 0xFFFF
+                ti = max(-32768, min(32767, round(t + off + dt))) & 0xFFFF
                 cmds.append((0x22, [si | ti << 16]))
                 x, y, z = (q(c) & 0xFFFF for c in pos)
                 cmds.append((0x23, [x | y << 16, z]))
@@ -679,8 +681,8 @@ def materials(model, texs, pals, colours, solid=False):
         nm = tex_key[key]
         poly = (mt.poly_attr & 0x001FB0F0) | 0x08000000      # no hardware lights; alpha, culling, fog (bit 15) kept
         mats.append(dict(tex=nm, pal=nm[:12] + '_pl', w=t.w, h=t.h, poly_attr=poly,
-                         dl_teximage=mt.teximage & 0x00030000, dif=dif, amb=amb,
-                         tscale=getattr(mt, 'tscale', (1.0, 1.0))))
+                         dl_teximage=mt.teximage & 0x00030000, flip=flip, dif=dif, amb=amb,
+                         tscale=getattr(mt, 'tscale', (1.0, 1.0)), toff=getattr(mt, 'toff', 0.0)))
     return mats, bank_tex, bank_pal
 
 
@@ -868,7 +870,7 @@ def main():
             ctris.append((tuple(tuple(round(v * FX) for v in p) for p in t), surf))
             n_apron += 1
     tris = [(p[0], p[1], p[2], surf, 0x4210) for p, surf in ctris]
-    tc_raw = tc_build.build(tris, nav, [(0, n)], [])
+    tc_raw = tc_build.build(tris, tc_build.corner_flags(nav), [(0, n)], [])
     open(os.path.join(out_dir, 'tc'), 'wb').write(tc_build.lz11_compress(tc_raw))
 
 

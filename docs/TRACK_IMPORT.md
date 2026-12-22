@@ -96,11 +96,31 @@ built-in menus: regenerate.)
   - *Cannons* (KTPC + KCL 0F: airship, pinball) = `JumpLauncher` -> `JumpTarget`. The launcher (update 0x020179D8) fires
     for a racer within 500 units (largest axis) that is past the plane of the second nav point before it and higher
     than 10 below it. So it goes just under the last floor before the cannon mouth, not at the mouth.
+    It flies each racer by (target - launcher) from where that racer leaves the ground, so the converter subtracts the
+    ramp's length. Flights over 2500 units are held on a straight line and ended at the target by `hle_racer_handling`
+    (the game's own loft of 1/4 of the distance goes through the tube's roof, and steering drags the target along).
   - *Moving platforms* (`PLATFORMS`: 0xCA lava blocks, 0xCB gears, 0xCC drawbridge, 0xD0 turntable, 0xD1 rolling
     log) are baked in at rest as model + floor (sliding blocks at the middle of their PATH). They do not move yet.
   - *Loops* (KCL 13, rainbow): nav position and up vector follow the nearest loop face, and a pair of `TriggerLocator`
     `Effect=StickyTrack` zones encloses each stretch with up.y < 0.5 (3 nav points before, 4 after), named as
     SASR's own (`STICKY`). Without the zones karts climb the loop and fall off at the top.
+- **Fixes after the first device test (user, 2026-12-21), all host-verified, not yet retested on a device:**
+  - *Gravity* (`gravity` line in the `.trk`, 2.36): SASR pulls 0.18 per update at speed ~15, MKDS 0x2B9 = 0.17 at ~7.5
+    on tracks 1.6 times smaller. With SASR's own, about 30 crests on 11 tracks were flights of 1000-2400 units into the
+    next wall (Pinball nav 64). `hle_racer_handling` scales racer +0x718 for the call while airborne outside StickyTrack.
+  - *Drifts* need nav flags 0x20 (positive curvature) / 0x40: the drift timer (+0x860, starts at 45) is only refilled
+    there. `tc_build.corner_flags`, fitted to the stock tracks (79 % match).
+  - *Falls*: surface 0x2FE resets a racer at once; without one the game waits 180 airborne frames. Out-of-bounds planes
+    get it, `safety_net` lays it under open drops, `pits` marks floors with no way back to the route (Delfino canal),
+    `clear_falls` lowers planes lying just under a dip.
+  - *Floors*: `split` (edges over 2500: the hit test overflows, GBA Luigi Circuit hung on a white screen), `uncross`
+    (MKDS lets the slopes of a dip run on below each other; racers fell through Cheep Cheep Beach).
+  - *Textures*: MKDS models use Maya texture matrices (texMtxMode 0): t moves by (1 - scale) * height. Seen on mirrored
+    textures as swapped halves (seams in the road, garbled Waluigi sign).
+  - *Lane width* = twice the way to the nearer road edge (stock: the road's width). CPOI gates reach far past it.
+  - Debug: `SASR_LOG_RACER=N` logs the player every N updates, `-N` also every AI racer each update.
+  - Left: the AI still falls off Rainbow Road's unfenced bends (about 7 times a race), and now and then on Banshee
+    Boardwalk and the GBA beach/sky tracks.
 - Limits include one CPU route, standard SASR laps, generic road friction (no offroad slowdown), static textures, no
   separate MapObj scenery or hazards. Battle, mission, credits and duplicate D archives are outside these packs.
 - Verified all 115 packages structurally. Host software run with `-fixedrtc -nosave` and
@@ -109,13 +129,14 @@ built-in menus: regenerate.)
   and `build/ctgp_37.png`. Intro and results cameras can clip through geometry. Android untested.
 
 ### Menus for track packs (2026-12-21)
-- `Expansions/<name>.trk` (`base`, optional `title`, `picture`, `logo`) and `Expansions/<any>.cup` (`title`, `about`,
+- `Expansions/<name>.trk` (`base`, optional `title`, `picture`, `logo`, `gravity`) and `Expansions/<any>.cup` (`title`, `about`,
   `picture`, `order`, `tracks a b c d`), read by `track_registry.c`. Pictures: pal256 `.ntft/.ntfp` in
   `Resource/SumoToolResources/PortTextures/` (sizes in `scripts/trackpack/mkds_menu.py`); without them the
   `*_default` pictures of `gp_grid.py` show.
 - Grand Prix: the cups follow the game's six on the paged grid (always open). The save has six cup slots, and the
   game's trophy/unlock functions ignore a cup index past them, so pack cups save no trophy.
-- Single race: going right past the last column of the course select (or tapping its arrow) opens `FE_TrackPacks`.
+- Single race: going right past the last column of the course select (or tapping its arrow) opens `FE_TrackPacks`:
+  24 courses a page (6x4, 32x32 icons), the name on the top screen. `grid.smh` is the paged grid of both screens.
   Not in time trials: those records belong to the base track's course slot.
 - `g_SelectedTrackIndex` stays the base track's real slot. The picked cup/track lives in the runtime
   (`Port_PickCup`, `Port_PickTrack`; `Port_RaceTrack(mode, race)` answers), and `SetupInGameData` / `FE_Loading`

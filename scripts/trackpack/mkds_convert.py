@@ -19,6 +19,15 @@ RETRO = ('mario_sfc momo_64 peach_agb luigi_gc donut_sfc frappe_64 koopa_agb bab
          'noko_sfc choco_64 luigi_agb kinoko_gc choco_sfc hyudoro_64 sky_agb yoshi_gc')
 BASE = 'ff_easy'
 CANNON = 15
+FALL = (10, 11)              # out of bounds, fall boundary: SASR's kill surface (list C)
+WALL = (8, 9, 21)
+EDGE = 16                    # walls along the road's edges (a few faces are floor)
+JUMP_PAD = 18
+NOT_FLOOR = (*WALL, *FALL, 14)
+# Mario Kart pulls karts down by 0x2B9/0x1000 = 0.17 a step at a top speed of about 7.5 units (kartphysicalparam.bin,
+# InitKart in the decomp). SASR: 0.18 at about 15, on tracks scaled by --scale. Same jumps = same speed^2 / gravity.
+MK_JUMP, SASR_SPEED, SASR_GRAVITY = 7.5**2 / 0.17, 15, 0.18
+BIGGEST = 2500      # longest collision edge, MKDS units
 LOOP = 19
 # TriggerLocator names of SASR's own StickyTrack zones, in order: 1 + 2 = first zone's start and end, ...
 STICKY = [0x59a6f050, 0x9409e515, 0x65c78891, 0xc0edbedc, 0x82a4424a, 0xdd7177e3, 0xaf331b67, 0xe59f084e]
@@ -44,7 +53,7 @@ def xyz(data, offset=0):
     return mul(struct.unpack_from('<iii', data, offset), 1 / FX)
 
 
-def collision(data, skip=(4, 10, 11, CANNON, 22)):
+def collision(data, skip=(4, 14, CANNON, 22)):
     a, b, c, end = struct.unpack_from('<4I', data)
     normals = [mul(v, 1 / FX) for v in struct.iter_unpack('<hhh', data[b:c+16 - (c+16-b) % 6])]
     # The stored prism offset is biased by -16 for one-based indices. Intersect each side plane with the face and opposite edge.
@@ -121,13 +130,43 @@ def navigation(s, floors, scale, loops=()):
             last_up = up
             width = min(widths, key=lambda w: math.dist(w[0], (x,z)))[1] if widths else 300
             samples.append((mul((x,y,z), scale), up, min(900, max(240, round(width * scale)))))
+    road = lane_widths(samples, floors, scale)
     nav, dist = [], 0
     for i, (p, up, width) in enumerate(samples):
+        width = min(width, road[i])
         side = norm(cross(sub(samples[(i+1) % len(samples)][0], p), up))
         if i:
             dist += math.dist(p, samples[i-1][0])
         nav.append((*(round(x * FX) for x in p + up + side), width, 0, 0, round(dist * FX)))
-    return nav, [v[0] for v in samples]
+    return m.tc_build.corner_flags(nav), [v[0] for v in samples]
+
+
+def lane_widths(samples, floors, scale, step=15, least=160):
+    """Room for the AI around each nav point, SASR units: twice the way to the nearer road edge. The game spreads
+    racers over the nav width, which in its own tracks is the road's; MKDS checkpoints reach far past the edges."""
+    out = []
+    for i, (p, up, _) in enumerate(samples):
+        x, y, z = mul(p, 1/scale)
+        q = samples[(i+1) % len(samples)][0]
+        dx, dz = q[0] - p[0], q[2] - p[2]
+        n = math.hypot(dx, dz) or 1
+        near = [t for t, _ in floors if min(v[0] for v in t) < x + 300 and max(v[0] for v in t) > x - 300
+                and min(v[2] for v in t) < z + 300 and max(v[2] for v in t) > z - 300]
+        room = []
+        for side in (1, -1):
+            d, h = 0, y
+            while d < 285:
+                a, b = x - side * dz / n * (d + step), z + side * dx / n * (d + step)
+                hits = [g for t in near if (g := m.height_at(t, a, b)) is not None and abs(g - h) < 45]
+                if not hits:
+                    break
+                h = min(hits, key=lambda g: abs(g - h))
+                d += step
+            room.append(d)
+        out.append(2 * min(room) * scale if min(room) else None)       # None: a jump or a gap
+    known = [w for w in out if w] or [least]
+    out = [w or min(known) for w in out]
+    return [round(max(least, min(out[i-1], out[i], out[(i+1) % len(out)]))) for i in range(len(out))]
 
 
 def nearest_on(t, p):
@@ -215,8 +254,202 @@ def cannons(s, data, line, floors):
     i = min(range(len(line)), key=lambda i: math.dist(line[i], c))
     while i and not any((h := m.height_at(t, line[i][0], line[i][2])) is not None and abs(h - line[i][1]) < 10 for t, _ in floors):
         i -= 1
-    return [(add(line[(i + 1) % len(line)][:1] + (line[i][1],) + line[(i + 1) % len(line)][2:], (0, -30, 0)), xyz(s[b'KTPC'], k))
-            for k in range(0, len(s.get(b'KTPC', b'')), 28)]
+    start = add(line[(i + 1) % len(line)][:1] + (line[i][1],) + line[(i + 1) % len(line)][2:], (0, -30, 0))
+    # The game flies each racer by (JumpTarget - JumpLauncher) from where it leaves the ground, the lip of the ramp.
+    lip, height = start, line[i][1]
+    for a, b in zip(line[i:i+6], line[i+1:i+7]):
+        for q in range(20):
+            p = add(a, mul(sub(b, a), q / 20))
+            hits = [h for t, _ in floors if (h := m.height_at(t, p[0], p[2])) is not None and abs(h - height) < 40]
+            if hits:
+                height = max(hits)
+                lip = (p[0], height, p[2])
+    out = []
+    for k in range(0, len(s.get(b'KTPC', b'')), 28):
+        end = xyz(s[b'KTPC'], k)
+        # Karts drop from the landing point: where the road only starts well after it (Airship Fortress), go on to there.
+        j = min(range(len(line)), key=lambda n: math.dist(line[n], end))
+        while j < len(line) - 1 and not any((h := m.height_at(t, line[j][0], line[j][2])) is not None
+                                            and -200 < h - line[j][1] < 10 for t, _ in floors):
+            j += 1
+        if math.dist(line[j], end) > 150:
+            end = add(line[j], (0, 40, 0))
+        out.append((start, add(end, sub(start, lip))))
+    return out
+
+
+def safety_net(floors, cell=320, depth=130):
+    """Fall surface under every open drop (cells the road does not cover, up to two cells beside it), a little below
+    the lowest floor near it. MKDS gives most drops no fall boundary, and without one the game only puts a racer back
+    after 3 s in the air. MKDS units."""
+    boxes = [(min(p[0] for p in t), max(p[0] for p in t), min(p[2] for p in t), max(p[2] for p in t),
+              min(p[1] for p in t), t) for t, _ in floors]
+    x0, z0 = min(b[0] for b in boxes) - 2*cell, min(b[2] for b in boxes) - 2*cell
+    x1, z1 = max(b[1] for b in boxes) + 2*cell, max(b[3] for b in boxes) + 2*cell
+    for i in range(math.ceil((x1 - x0) / cell)):
+        for j in range(math.ceil((z1 - z0) / cell)):
+            x, z = x0 + i*cell, z0 + j*cell
+            near = [b for b in boxes if b[0] < x + 3*cell and b[1] > x - 2*cell and b[2] < z + 3*cell and b[3] > z - 2*cell]
+            if not near:
+                continue
+            here = [b[5] for b in near if b[0] < x + cell and b[1] > x and b[2] < z + cell and b[3] > z]
+            if all(any(m.height_at(t, x + cell*(a + .5)/6, z + cell*(c + .5)/6) is not None for t in here)
+                   for a in range(6) for c in range(6)):
+                continue
+            y = min(b[4] for b in near) - depth
+            a, b, c, d = (x, y, z), (x, y, z + cell), (x + cell, y, z + cell), (x + cell, y, z)
+            yield (a, b, c), (0, 1, 0), FALL[0]
+            yield (a, c, d), (0, 1, 0), FALL[0]
+
+
+def clear_falls(faces, floors, gap=60):
+    """Lower the fall planes that lie just under a floor: the game resets a racer that comes near one, so a dip in
+    the road that almost reaches the plane (Cheep Cheep Beach, 7 units) would reset everyone. MKDS units."""
+    probes = [mul(add(add(*t[:2]), t[2]), 1/3) for t, _ in floors] + [v for t, _ in floors for v in t]
+    drop = {}
+    for t, n, k in faces:
+        if k in FALL and n[1] > 0.99:
+            x0, x1 = min(v[0] for v in t), max(v[0] for v in t)
+            z0, z1 = min(v[2] for v in t), max(v[2] for v in t)
+            level = round(t[0][1])
+            for x, y, z in probes:
+                if x0 <= x <= x1 and z0 <= z <= z1 and drop.get(level, 0) < gap - (y - t[0][1]) < gap + 1 \
+                        and m.height_at(t, x, z) is not None:
+                    drop[level] = gap - (y - t[0][1])
+    return [(tuple((v[0], v[1] - drop[round(t[0][1])], v[2]) for v in t), n, k)
+            if k in FALL and n[1] > 0.99 and round(t[0][1]) in drop else (t, n, k) for t, n, k in faces]
+
+
+def pits(faces, line, depth=60, area=20000):
+    """Floors with no way back to the route (the canal under Delfino Square's bridge) become fall surfaces: connected
+    pieces that the route never touches and that lie wholly below it. MKDS units."""
+    ids = [i for i, (t, n, k) in enumerate(faces) if k not in NOT_FLOOR and n[1] > 0.3]
+    parent = {i: i for i in ids}
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    seen = {}
+    for i in ids:
+        for v in faces[i][0]:
+            key = tuple(round(c / 8) for c in v)
+            for a in range(27):
+                j = seen.get((key[0] + a % 3 - 1, key[1] + a // 3 % 3 - 1, key[2] + a // 9 - 1))
+                if j is not None:
+                    parent[find(i)] = find(j)
+            seen[key] = i
+    pieces = {}
+    for i in ids:
+        pieces.setdefault(find(i), []).append(i)
+    out = list(faces)
+    for piece in pieces.values():
+        tris = [faces[i][0] for i in piece]
+        centre = [sum(v[a] for t in tris for v in t) / len(tris) / 3 for a in range(3)]
+        near = min(line, key=lambda p: math.dist(p[::2], centre[::2]))
+        if (max(v[1] for t in tris for v in t) < near[1] - depth
+                and sum(abs(cross(sub(t[1], t[0]), sub(t[2], t[0]))[1]) / 2 for t in tris) > area
+                and not any((h := m.height_at(t, p[0], p[2])) is not None and abs(h - p[1]) < 60 for t in tris for p in line)):
+            for i in piece:
+                out[i] = (*faces[i][:2], FALL[0])
+    return out
+
+
+def cut(poly, value):
+    """Convex polygon -> (part where value(point) <= 0, part where it is >= 0)."""
+    low, high = [], []
+    for p, q in zip(poly, poly[1:] + poly[:1]):
+        a, b = value(p), value(q)
+        if a <= 0:
+            low.append(p)
+        if a >= 0:
+            high.append(p)
+        if a * b < 0:
+            mid = add(p, mul(sub(q, p), a / (a - b)))
+            low.append(mid)
+            high.append(mid)
+    return low, high
+
+
+def flat_area(poly):
+    return sum(abs(cross(sub(b, poly[0]), sub(c, poly[0]))[1]) / 2 for b, c in zip(poly[1:], poly[2:]))
+
+
+def uncross(faces, depth=45, least=2):
+    """Trim floors that cross: MKDS lets the two slopes of a dip run on below each other and stands on the upper one;
+    here a racer would follow the lower one through the ground. No kart fits under depth. MKDS units."""
+    ids = [i for i, (t, n, k) in enumerate(faces) if k not in NOT_FLOOR and n[1] > 0.3]
+    box = {i: [f(v[a] for v in faces[i][0]) for a in range(3) for f in (min, max)] for i in ids}
+    out, trimmed = [], 0
+    for i, face in enumerate(faces):
+        pieces = [list(face[0])]
+        for j in ids if i in box else ():
+            a, b = box[i], box[j]
+            if (i == j or a[0] >= b[1] or a[1] <= b[0] or a[4] >= b[5] or a[5] <= b[4]
+                    or a[2] > b[3] + depth or a[3] < b[2] - depth):
+                continue
+            other, n = faces[j][0], faces[j][1]
+            above = lambda p: p[1] - (other[0][1] - ((p[0]-other[0][0])*n[0] + (p[2]-other[0][2])*n[2]) / n[1])
+            turn = 1 if cross(sub(other[1], other[0]), sub(other[2], other[0]))[1] > 0 else -1
+            sides = [lambda p, u=u, v=v: -turn * ((v[2]-u[2])*(p[0]-u[0]) - (v[0]-u[0])*(p[2]-u[2]))
+                     for u, v in zip(other, other[1:] + other[:1])]
+            shared = list(face[0])
+            for side in sides:
+                shared = cut(shared, side)[0]
+            if len(shared) < 3 or flat_area(shared) < 20:
+                continue
+            heights = [above(p) for p in shared]
+            if not -depth < min(heights) < -least or (max(heights) <= least and face[1][1] > 0.995):
+                continue
+            trimmed += 1
+            kept = []
+            for poly in pieces:
+                for side in (*sides, above):
+                    poly, rest = cut(poly, side)
+                    if len(rest) > 2 and flat_area(rest) > 0.5:
+                        kept.append(rest)
+                    if len(poly) < 3:
+                        break
+            pieces = kept
+        if pieces == [list(face[0])]:
+            out.append(face)
+        else:
+            out += [((q[0], b, c), *face[1:]) for q in pieces for b, c in zip(q[1:], q[2:]) if flat_area([q[0], b, c]) > 0.5]
+    return out, trimmed
+
+
+def split(t, limit):
+    """Halve a triangle until no edge is longer than limit: the game's hit test overflows on huge ones."""
+    todo = [t]
+    while todo:
+        t = todo.pop()
+        i = max(range(3), key=lambda i: math.dist(t[i], t[(i+1) % 3]))
+        a, b, c = t[i], t[(i+1) % 3], t[(i+2) % 3]
+        if math.dist(a, b) <= limit:
+            yield t
+        else:
+            mid = mul(add(a, b), 0.5)
+            todo += [(a, mid, c), (mid, b, c)]
+
+
+def pad_jumps(faces, line, floors):
+    """[(launch point, landing point)] of the jump pads right before a hole in the road. A SASR boost pad there
+    throws the kart much further than MKDS does, so the jump is scripted: from the last floor to the first one."""
+    pads = [mul(add(add(*t[:2]), t[2]), 1/3) for t, _, k in faces if k == JUMP_PAD]
+    if not pads:
+        return []
+    held = [any((h := m.height_at(t, p[0], p[2])) is not None and abs(h - p[1]) < 60 for t, _ in floors) for p in line]
+    out, i = [], 1
+    while i < len(line) - 2:
+        j = i
+        while j < len(line) - 2 and not held[j]:
+            j += 1
+        if j > i and math.dist(line[i-1], line[j]) < 700 and min(math.dist(line[i-1], p) for p in pads) < 200:
+            out.append((add(line[i-1], (0, -30, 0)), add(line[j+1], (0, 10, 0))))
+        i = j + 1
+    return out
 
 
 def render(folder, scale, out, name, pkg, objects):
@@ -313,18 +546,24 @@ def convert(job):
     s = sections((folder / 'course_map.nkm').read_bytes())
     kcl = (folder / 'course_collision.kcl').read_bytes()
     objects = platforms(folder, s)
-    faces = list(collision(kcl)) + list(platform_floors(objects))
-    floors = [(t,n) for t,n,k in faces if k not in (8,9,21) and n[1] > 0.3]
+    faces, trimmed = uncross(list(collision(kcl)) + list(platform_floors(objects)))
+    floors = [(t,n) for t,n,k in faces if k not in NOT_FLOOR and n[1] > 0.3]
+    faces = clear_falls(faces, floors) + list(safety_net(floors))
     nav, points = navigation(s, floors, scale, [(t, n) for t, n, k in faces if k == LOOP])
+    line = [mul(p, 1/scale) for p in points]
+    faces = pits(faces, line)
+    leaps = pad_jumps(faces, line, floors)
     tris, boosts = [], []
     for t, n, k in faces:
-        if k in (7,18):
-            p = mul(add(add(*t[:2]), t[2]), scale/3)
-            if all(math.dist(p, b) > 150 for b in boosts):
-                boosts.append(p)
-        surf = 0x1FE if k in (8,9,21) else 0
-        tri = [tuple(round(v*scale*FX) for v in p) for p in t]
-        tris.append((*tri, surf, 0x4210, tuple(round(v*FX) for v in n)))
+        if k in (7, JUMP_PAD):
+            p = mul(add(add(*t[:2]), t[2]), 1/3)
+            if (all(math.dist(mul(p, scale), b) > 150 for b in boosts)
+                    and not (k == JUMP_PAD and any(math.dist(p, a) < 200 for a, _ in leaps))):
+                boosts.append(mul(p, scale))
+        surf = 0x2FE if k in FALL else 0x1FE if k in WALL or (k == EDGE and n[1] < 0.5) else 0
+        for part in split(t, BIGGEST):
+            tri = [tuple(round(v*scale*FX) for v in p) for p in part]
+            tris.append((*tri, surf, 0x4210, tuple(round(v*FX) for v in n)))
     raw = m.tc_build.build(tris, nav, [(0,len(nav))], [])
     tc = m.tc_build.lz11_compress(raw)
     if lz_decompress(tc) != raw:
@@ -336,12 +575,14 @@ def convert(job):
            [('Track_texture','tt'), ('TrackCol','tc'), ('Entities','en'), ('Sections','se')]]
     colours = render(folder, scale, out, name, pkg, objects)
     pkg += m.write_sky(out, name, 0x7F0F)
-    en, items = entities(s, scale, nav, boosts, cannons(s, kcl, [mul(p, 1/scale) for p in points], floors))
+    en, items = entities(s, scale, nav, boosts, cannons(s, kcl, line, floors) + leaps)
     (out / 'en').write_bytes(en)
     m.write_minimap(mods, name, BASE, points)
     (out / 'Track.pkg').write_bytes(('\r\n'.join(pkg)+'\r\n').encode())
     m.xp_pack.register(mods, name, BASE)
-    return [mods.name, source, name, len(tris), len(nav), items, len(boosts), colours]
+    with (mods / 'Expansions' / (name + '.trk')).open('a', newline='\n') as f:
+        f.write(f'gravity {SASR_SPEED**2 / (MK_JUMP * scale) / SASR_GRAVITY:.2f}\n')
+    return [mods.name, source, name, len(tris), len(nav), items, len(boosts), colours, trimmed]
 
 
 def main():
@@ -375,7 +616,7 @@ def main():
                     mkds_menu.write(mods, [row[2] for row in rows])
                 with (args.output / (pack+'.csv')).open('w', newline='') as f:
                     writer = csv.writer(f)
-                    writer.writerow('pack source expansion triangles nav pickups boosts colours'.split())
+                    writer.writerow('pack source expansion triangles nav pickups boosts colours trimmed'.split())
                     writer.writerows(rows)
     if errors:
         raise SystemExit(f'{len(errors)} failed conversions')

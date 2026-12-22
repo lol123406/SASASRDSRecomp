@@ -27,12 +27,14 @@
  *     title    FIGURE-8 CIRCUIT   # menu name (default: <name>)
  *     picture  mk_cross           # Resource/SumoToolResources/PortTextures/Track_<..>, TrackIcon_<..>
  *     logo     mkds               # .../TrackLogo_<..>
+ *     gravity  2.4                # times the game's own (default 1): donor games drop karts faster
  * and Grand Prix cups of them by "/Expansions/<any>.cup": title, about, picture (GPCup_<..>,
  * Topboximg_grandprix_<..>), order (number, sorts the cups) and "tracks a b c d".
  * <name> (at most 19 characters) is the folder: "Tracks/<name>/Track.pkg". The port's menus
  * (scripts/ui/fe) list them through the lib 12 natives (fe_natives.c) and race them with
  * Race_SetTrack("<name>", slot of the base track); $g_SelectedTrackIndex stays a real slot. */
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -162,6 +164,7 @@ static void scan(void)
         SasrTrackExpansion *x = &s_xp[s_nxp];
         memset(x, 0, sizeof *x);
         if (len == 0 || len >= sizeof x->name) { SLOG_W("tracks: %s: name must be 1-19 characters", p); continue; }
+        x->gravity = 1.0f;
         memcpy(x->name, stem, len);
         snprintf(x->title, sizeof x->title, "%s", x->name);
         u32 size = 0, o = 0;
@@ -172,6 +175,7 @@ static void scan(void)
             else if (!strcmp(key, "title")) snprintf(x->title, sizeof x->title, "%.47s", val);
             else if (!strcmp(key, "picture")) snprintf(x->picture, sizeof x->picture, "%.47s", val);
             else if (!strcmp(key, "logo")) snprintf(x->logo, sizeof x->logo, "%.47s", val);
+            else if (!strcmp(key, "gravity")) x->gravity = strtof(val, NULL);
         }
         if (!x->base[0]) { SLOG_W("tracks: %s: no 'base' line", p); continue; }
         s_nxp++;
@@ -281,12 +285,104 @@ void hle_track_mgr_ctor(Cpu *c)
 void hle_track_rec_array_init(Cpu *c)  { scan(); c->r[1] += (u32)s_nxp; O_020341F8(c); }
 void hle_track_name_array_init(Cpu *c) { scan(); c->r[1] += (u32)s_nxp; O_0203421C(c); }
 
-int sasr_track_expansion_selected(void)
+int sasr_track_expansion_selected(void);
+void O_01FFB00C(Cpu *c);
+
+/* Racer handling. A racer launched by a JumpLauncher (state +0xAD0: 1 registered, 2 flying) steers at its
+ * target (+0xAD4 xyz) plus a quarter of the horizontal distance left, which lofts the flight. Fine for the
+ * game's own short jumps, but Mario Kart DS cannons are several times longer and fly up through a tube:
+ * lofted, the kart leaves it through the roof. Long launches of pack tracks take that height off the
+ * target again, i.e. fly straight. The call moves the target a little (steering), so only the
+ * correction is undone afterwards. */
+#define R_POS 0x04u
+#define R_JUMP_STATE 0xAD0u
+#define R_JUMP_TARGET 0xAD4u
+#define R_JUMP_DIST 0xAE0u              /* horizontal distance at the launch, set entering state 2 */
+#define CANNON_DIST (2500 << 12)
+#define R_VEL 0xA60u                    /* xyz per update */
+#define R_GRAVITY 0x718u                /* added to the vertical speed every update (-0.18) */
+#define R_STICKY 0xB61u                 /* in a StickyTrack zone: gravity follows the track */
+
+/* Index of the pack track being raced, or -1. */
+static int selected_expansion(void)
 {
     u32 g = rd32(TRACK_GLOBALS);
-    if (!sasr_is_ram(g)) return 0;
+    if (!sasr_is_ram(g)) return -1;
     s32 cur = (s32)rd32(g);
     u32 n = rd32(g + 4u), recs = rd32(g + 0xCu);
-    if (cur < 0 || (u32)cur >= n || !sasr_is_ram(recs)) return 0;
-    return (rd32(recs + (u32)cur * REC_SIZE) & 0xFFFFu) >= XP_LEVEL_BASE;
+    if (cur < 0 || (u32)cur >= n || !sasr_is_ram(recs)) return -1;
+    u32 level = rd32(recs + (u32)cur * REC_SIZE) & 0xFFFFu;
+    return level >= XP_LEVEL_BASE && level - XP_LEVEL_BASE < (u32)s_nxp ? (int)(level - XP_LEVEL_BASE) : -1;
+}
+
+/* SASR_LOG_RACER=N (host): the human racer every N handling updates: drift, airborne, launch state. */
+static void log_racer(u32 r, u32 state)
+{
+    static int every = -1, all, n;
+    if (every < 0) { const char *e = getenv("SASR_LOG_RACER"); every = e ? atoi(e) : 0; if (every < 0) { all = 1; every = -every; } }
+    if (!every) return;
+    if (all && rd32(r + 0x834u) != 0) {     /* negative: also every AI racer, each update */
+        SLOG_I("ai %08X: pos %.0f %.0f %.0f speed %.2f ground %d air %d fall %d nav %d launch %d", (unsigned)r,
+               (s32)rd32(r + 4u) / 4096.0, (s32)rd32(r + 8u) / 4096.0, (s32)rd32(r + 12u) / 4096.0,
+               (s32)rd32(r + 0x8C4u) / 4096.0, rd8(r + 0x120u), (int)rd32(r + 0x664u), rd8(r + 0x138u),
+               (int)rd32(r + 0xB50u), (int)state);
+        return;
+    }
+    if (rd32(r + 0x834u) != 0 || n++ % every) return;
+    SLOG_I("racer %d: pos %.0f %.0f %.0f speed %.2f ground %d air %d fall %d drift %d timer %d nav %d launch %d", n - 1,
+           (s32)rd32(r + 4u) / 4096.0, (s32)rd32(r + 8u) / 4096.0, (s32)rd32(r + 12u) / 4096.0,
+           (s32)rd32(r + 0x8C4u) / 4096.0, rd8(r + 0x120u), (int)rd32(r + 0x664u), rd8(r + 0x138u),
+           rd8(r + 0x85Au), (int)rd32(r + 0x860u), (int)rd32(r + 0xB50u), (int)state);
+}
+
+void hle_racer_handling(Cpu *c)
+{
+    u32 r = c->r[0], state = rd32(r + R_JUMP_STATE);
+    log_racer(r, state);
+    int xp = selected_expansion();
+    if (xp < 0) { O_01FFB00C(c); return; }
+    if (state != 1 && state != 2) {
+        /* Pack tracks carry the donor's gravity, else every crest of theirs becomes a flight into the next bend. */
+        u32 own = rd32(r + R_GRAVITY);
+        if (!rd8(r + 0x120u) && !rd8(r + R_STICKY)) wr32(r + R_GRAVITY, (u32)(s32)((float)(s32)own * s_xp[xp].gravity));
+        O_01FFB00C(c);
+        wr32(r + R_GRAVITY, own);
+        return;
+    }
+    double dx = (double)((s32)rd32(r + R_JUMP_TARGET) - (s32)rd32(r + R_POS));
+    double dz = (double)((s32)rd32(r + R_JUMP_TARGET + 8u) - (s32)rd32(r + R_POS + 8u));
+    double left = sqrt(dx * dx + dz * dz);
+    if ((state == 2 ? (double)(s32)rd32(r + R_JUMP_DIST) : left) < CANNON_DIST) { O_01FFB00C(c); return; }
+    /* The game ends a launch only within 50 units of the target on every axis, and steering drags the target along:
+     * a racer passing a little above climbs on. End the flight, level, once it reaches or passes the place the
+     * launcher named (kept here from state 1). */
+    static struct { u32 racer; s32 x, y, z; } aim[16];
+    int a = 0;
+    while (a < 15 && aim[a].racer && aim[a].racer != r) a++;
+    if (state == 1 || aim[a].racer != r) {
+        aim[a].racer = r;
+        aim[a].x = (s32)rd32(r + R_JUMP_TARGET);
+        aim[a].y = (s32)rd32(r + R_JUMP_TARGET + 4u);
+        aim[a].z = (s32)rd32(r + R_JUMP_TARGET + 8u);
+    }
+    double ax = (double)(aim[a].x - (s32)rd32(r + R_POS)), az = (double)(aim[a].z - (s32)rd32(r + R_POS + 8u));
+    if (state == 2 && (sqrt(ax * ax + az * az) < (double)(60 << 12) ||
+                       ax * (s32)rd32(r + R_VEL) + az * (s32)rd32(r + R_VEL + 8u) < 0)) {
+        wr32(r + R_JUMP_STATE, 0);
+        wr32(r + R_VEL + 4u, 0);
+        O_01FFB00C(c);
+        return;
+    }
+    /* Held on its place every update, so the flight stays a straight line and cannot be steered out of the tube. */
+    left = sqrt(ax * ax + az * az);
+    wr32(r + R_JUMP_TARGET, (u32)aim[a].x);
+    wr32(r + R_JUMP_TARGET + 4u, (u32)(aim[a].y - (s32)(left / 4.0)));
+    wr32(r + R_JUMP_TARGET + 8u, (u32)aim[a].z);
+    O_01FFB00C(c);
+    wr32(r + R_JUMP_TARGET + 4u, (u32)aim[a].y);
+}
+
+int sasr_track_expansion_selected(void)
+{
+    return selected_expansion() >= 0;
 }

@@ -17,6 +17,7 @@ static const char *k_default_rules =
     "scene none /Tracks/*\n"
     "scene none */Assets/TutorialHud*\n"
     "scene title */Assets/title.dat\n"
+    "scene title */Assets/title_*.dat\n"
     "scene menu */Assets/*.dat\n"
     "\n"
     "# Title: the logo screen alone; its sky widened to the output; the bottom screen's\n"

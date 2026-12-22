@@ -50,6 +50,9 @@
 # --- Debug cheats (runtime/src/hle/cheats.c, sasr/cheats.h): off by default.
 0x02034340  hle_track_select_key        # STTrackManager select by (stage, level): -dbgtrack NAME
 0x020343C8  hle_track_select_name       # STTrackManager select by name (Race_SetTrack): -dbgtrack NAME
+# --- Scripted launches of pack tracks (runtime/src/hle/track_registry.c): cannons fly straight
+0x01FFB00C  hle_racer_handling          # racer handling update (racer, velocity out, matrix out)
+
 # --- Analog controls (runtime/src/hle/analog.c, sasr/analog.h): the human racer's steering and gas
 #     from the sticks/triggers, the right stick turns the race camera; every other call runs unchanged.
 0x02027294  hle_racer_set_controls      # racer controls setter (racer, &steer fx32, flag bytes..)

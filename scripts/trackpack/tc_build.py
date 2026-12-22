@@ -56,6 +56,30 @@ def tri_overlaps_rect(q, x0, x1, z0, z1):
     return True
 
 
+def corner_flags(nav, back=200, ahead=300, limit=0.3):
+    """Set the corner flags (0x20 / 0x40 = the two turn directions) of a closed route's nav points. The game ends a
+    drift 45 frames after it started unless the nav point under the kart is a corner, so a route without them
+    allows no drift boost. limit = radians per 1000 units; the values give the best match (79%) with the
+    flags of the stock tracks."""
+    pts = [(v[0] / 4096, v[2] / 4096) for v in nav]
+    n = len(pts)
+    seg = [math.dist(pts[i], pts[(i+1) % n]) for i in range(n)]
+    head = [math.atan2(pts[(i+1) % n][0] - pts[i][0], pts[(i+1) % n][1] - pts[i][1]) for i in range(n)]
+    turn = [(head[(i+1) % n] - head[i] + math.pi) % (2 * math.pi) - math.pi for i in range(n)]
+    out = []
+    for i, v in enumerate(nav):
+        a = d = b = 0
+        for k in range(n):
+            if d >= ahead: break
+            a += turn[(i+k) % n]; d += seg[(i+k) % n]
+        for k in range(1, n):
+            if b >= back: break
+            a += turn[(i-k) % n]; b += seg[(i-k) % n]
+        c = a / (d + b) * 1000 if d + b else 0
+        out.append((*v[:10], v[10] & ~0x60 | (0x20 if c > limit else 0x40 if c < -limit else 0), *v[11:]))
+    return out
+
+
 def build(tris, nav, routes, links, margin=4.0, bounds=None):
     pool, pool_idx = [], {}
 

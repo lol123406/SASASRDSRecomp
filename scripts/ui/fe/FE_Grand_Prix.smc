@@ -6,6 +6,20 @@
 // game's save functions ignore cups past them). Their races run on the base tracks' course slots;
 // SetupInGameData and FE_Loading (fe/patches.py) put the pack's tracks, names and pictures in.
 module FE_Grand_Prix;
+const COLS = 3;
+const ROWS = 2;
+const PER_PAGE = 6;
+const SCENE = u"GP_CUPS_BOT";
+const GRID = u"GP_GRID";
+const CURSOR = u"GP_CURSOR";
+const ARROW_L = u"GP_ARROW_L";
+const ARROW_R = u"GP_ARROW_R";
+const PAGE_TEXT = u"GP_PAGE";
+const CELLS = [u"GP_CELL0", u"GP_CELL1", u"GP_CELL2", u"GP_CELL3", u"GP_CELL4", u"GP_CELL5"];
+const CELL_BG = [u"GP_CELL0_BG", u"GP_CELL1_BG", u"GP_CELL2_BG", u"GP_CELL3_BG", u"GP_CELL4_BG", u"GP_CELL5_BG"];
+const ICONS = [u"GP_CELL0_ICON", u"GP_CELL1_ICON", u"GP_CELL2_ICON", u"GP_CELL3_ICON", u"GP_CELL4_ICON", u"GP_CELL5_ICON"];
+const TROPHIES = [u"GP_CELL0_TROPHY", u"GP_CELL1_TROPHY", u"GP_CELL2_TROPHY", u"GP_CELL3_TROPHY", u"GP_CELL4_TROPHY", u"GP_CELL5_TROPHY"];
+const POS = [u"POS01", u"POS02", u"POS03", u"POS04", u"POS05", u"POS06"];
 #include "grid.smh"
 
 global g_GPCup = 0x33fbcd99;

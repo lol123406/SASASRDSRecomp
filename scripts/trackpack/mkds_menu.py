@@ -4,7 +4,8 @@ Expansions/ (runtime/src/hle/track_registry.c, scripts/ui/fe/FE_Grand_Prix.smc, 
 
 Pictures (pal256, Resource/SumoToolResources/PortTextures/, scripts/ui/ntft.py):
   Track_<key>                256x128, 214x99 used: course select / loading screen picture
-  TrackIcon_<key>, GPCup_<key>    64x64, 56x56 used: grid icons
+  TrackIcon_<key>                 32x32: course page icons
+  GPCup_<key>                     64x64, 56x56 used: cup grid icons
   Topboximg_grandprix_<key>  256x128, 214x99 used: the cup's four courses side by side
   TrackLogo_<key>            128x64, 107x56 used: loading screen logo
 """
@@ -21,7 +22,7 @@ import ntft  # noqa: E402
 DATA = HERE.parents[1] / 'extract/donor/mkds/data'
 PORT = 'Resource/SumoToolResources/PortTextures'
 CUPS = 'mushroom flower star special shell banana leaf lightning'.split()
-TOP, ICON = (214, 99), 56
+TOP, ICON, TRACK_ICON = (214, 99), 56, 32
 # MKDS draws the console of a retro course as two private-use glyphs
 CONSOLES = {'\ue037\ue038': 'SNES ', '\ue03b\ue03c': 'N64 ', '\ue039\ue03a': 'GBA ', '\ue03d\ue03e': 'GCN '}
 
@@ -116,7 +117,7 @@ def write(mods, tracks):
         pic = course_picture(i)
         pictures.append(pic)
         save(mods, 'Track_' + track, course_top(pic), (256, 128))
-        save(mods, 'TrackIcon_' + track, fill(pic, (ICON, ICON)), (64, 64))
+        save(mods, 'TrackIcon_' + track, fill(pic, (TRACK_ICON, TRACK_ICON)), (TRACK_ICON, TRACK_ICON))
         with open(mods / 'Expansions' / (track + '.trk'), 'a', newline='\n') as f:
             f.write(f'title {titles[i]}\npicture {track}\nlogo mkds\n')
     for c, cup in enumerate(CUPS):

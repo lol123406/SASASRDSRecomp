@@ -70,7 +70,7 @@ def check_menu(mods, tracks):
         e = entry(mods / 'Expansions' / (t + '.trk'))
         assert 0 < len(e['title']) < 48
         picture('Track_' + e['picture'], 256 * 128)
-        picture('TrackIcon_' + e['picture'], 64 * 64)
+        picture('TrackIcon_' + e['picture'], 32 * 32)
         picture('TrackLogo_' + e['logo'], 128 * 64)
 
 

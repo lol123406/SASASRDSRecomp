@@ -4,6 +4,19 @@
 // Single race only: a time trial would write to the records of the base track's course slot.
 module FE_TrackPacks;
 base FE_Race_rules;
+const COLS = 6;                         // the course select's own 6 x 4
+const ROWS = 4;
+const PER_PAGE = 24;
+const SCENE = u"XT_TRACKS_BOT";
+const GRID = u"XT_GRID";
+const CURSOR = u"XT_CURSOR";
+const ARROW_L = u"XT_ARROW_L";
+const ARROW_R = u"XT_ARROW_R";
+const PAGE_TEXT = u"XT_PAGE";
+const CELLS = [u"XT_CELL0", u"XT_CELL1", u"XT_CELL2", u"XT_CELL3", u"XT_CELL4", u"XT_CELL5", u"XT_CELL6", u"XT_CELL7", u"XT_CELL8", u"XT_CELL9", u"XT_CELL10", u"XT_CELL11", u"XT_CELL12", u"XT_CELL13", u"XT_CELL14", u"XT_CELL15", u"XT_CELL16", u"XT_CELL17", u"XT_CELL18", u"XT_CELL19", u"XT_CELL20", u"XT_CELL21", u"XT_CELL22", u"XT_CELL23"];
+const CELL_BG = [u"XT_CELL0_BG", u"XT_CELL1_BG", u"XT_CELL2_BG", u"XT_CELL3_BG", u"XT_CELL4_BG", u"XT_CELL5_BG", u"XT_CELL6_BG", u"XT_CELL7_BG", u"XT_CELL8_BG", u"XT_CELL9_BG", u"XT_CELL10_BG", u"XT_CELL11_BG", u"XT_CELL12_BG", u"XT_CELL13_BG", u"XT_CELL14_BG", u"XT_CELL15_BG", u"XT_CELL16_BG", u"XT_CELL17_BG", u"XT_CELL18_BG", u"XT_CELL19_BG", u"XT_CELL20_BG", u"XT_CELL21_BG", u"XT_CELL22_BG", u"XT_CELL23_BG"];
+const ICONS = [u"XT_CELL0_ICON", u"XT_CELL1_ICON", u"XT_CELL2_ICON", u"XT_CELL3_ICON", u"XT_CELL4_ICON", u"XT_CELL5_ICON", u"XT_CELL6_ICON", u"XT_CELL7_ICON", u"XT_CELL8_ICON", u"XT_CELL9_ICON", u"XT_CELL10_ICON", u"XT_CELL11_ICON", u"XT_CELL12_ICON", u"XT_CELL13_ICON", u"XT_CELL14_ICON", u"XT_CELL15_ICON", u"XT_CELL16_ICON", u"XT_CELL17_ICON", u"XT_CELL18_ICON", u"XT_CELL19_ICON", u"XT_CELL20_ICON", u"XT_CELL21_ICON", u"XT_CELL22_ICON", u"XT_CELL23_ICON"];
+const POS = [u"POS01", u"POS02", u"POS03", u"POS04", u"POS05", u"POS06", u"POS07", u"POS08", u"POS09", u"POS10", u"POS11", u"POS12", u"POS13", u"POS14", u"POS15", u"POS16", u"POS17", u"POS18", u"POS19", u"POS20", u"POS21", u"POS22", u"POS23", u"POS24"];
 #include "grid.smh"
 
 global g_SelectedTrackIndex = u"g_SelectedTrackIndex";
@@ -16,14 +29,9 @@ func item_count() { return Port_TrackCount(); }
 
 func draw_item(cell, k) {
     n0_26(hashof(ICONS[cell]), tostring(PORTDIR + "TrackIcon_" + Port_TrackText(toint(k), 2)));
-    n0_17(hashof(TROPHIES[cell]));
 }
 
-func draw_name() {
-    n5_17(namebuf, tostring(Port_TrackText(toint(sel), 1)));
-    Obj_SetState(hashof(u"GP_NAME"), hashof(u"HIGH"));
-    n0_18(hashof(u"GP_NAME"), namebuf);
-}
+func draw_name() { }                     // the top screen names the course, as on the game's own page
 
 func describe() {
     n5_17(aboutbuf, tostring(Port_TrackText(toint(sel), 1)));

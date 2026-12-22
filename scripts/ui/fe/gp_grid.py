@@ -10,7 +10,7 @@
 2. Scene: MenuScreen gets a bottom-screen scene GP_CUPS_BOT: 6 cells (3 x 2) with a frame, an
    icon and a trophy badge each, a cursor (states POS01..POS06), page arrows, the cup name and a
    page number. The top screen stays MAIN_MENU_TOP (cup picture + description).
-   The packs' course page (FE_TrackPacks.smc) uses the same scene.
+   The packs' course page (FE_TrackPacks.smc) gets XT_TRACKS_BOT: 24 cells (6 x 4) of 36x36.
 3. TrackSel (the game's course select) gets XP_ARROW, the way to that page.
 """
 import json
@@ -33,6 +33,7 @@ PORTDIR = 'Resource/SumoToolResources/PortTextures'
 STOCK = ['sg1000', 'mastersystem', 'genesis', 'gamegear', 'saturn', 'dreamcast']
 ICON = 56                          # picture size inside the 64x64 texture
 CELL = 64                          # cell frame
+TRACK_CELL, TRACK_ICON = 36, 32    # course page: cell frame, picture (= mkds_menu.TRACK_ICON)
 COLS, ROWS = 3, 2
 CELL_X = [16, 96, 176]
 CELL_Y = [6, 78]
@@ -93,7 +94,8 @@ def default_pictures(src, dst, made):
     top = ntft.load(os.path.join(src, 'Topboximg_locked'), 256, 128)
     ntft.save(top, os.path.join(dst, 'Topboximg_grandprix_default'))
     ntft.save(top, os.path.join(dst, 'Track_default'))
-    ntft.save(made['locked'], os.path.join(dst, 'TrackIcon_default'))
+    ntft.save(made['locked'].crop((0, 0, ICON, ICON)).resize((TRACK_ICON, TRACK_ICON), Image.LANCZOS),
+              os.path.join(dst, 'TrackIcon_default'))
     ntft.save(Image.new('RGBA', (128, 64), (0, 0, 0, 0)), os.path.join(dst, 'TrackLogo_default'))
     made['default'] = made['locked']
 
@@ -189,7 +191,6 @@ def add_scene(doc, work):
     arrows = [txtr('GP_ARROW_L', 'GP_ARROW_L_TEX', 196, 0, 62, 16, 16),
               txtr('GP_ARROW_R', 'GP_ARROW_R_TEX', 196, 240, 62, 16, 16)]
     name = text('GP_NAME', 196, 18, 163)
-    tracks[-1]['keys'].append(key('HIGH', 10, 18, 152))      # clear of the RULES prompt (FE_TrackPacks)
     page = text('GP_PAGE', 196, 206, 163)
     # intro / outro (n0_8 anim pairs, the same names as the menu lists): slide in from the right in
     # 8 frames (the game's own panels take 5-8; 20 felt slow, user report)
@@ -198,6 +199,27 @@ def add_scene(doc, work):
                  key('0xcf96ea4e', 23, 0, 0), key('0x06d2f3e6', 31, -256, 0)])
     roots.append(grid)
     doc['scenes']['scenes'].append({'name': 'GP_CUPS_BOT', 'width': 256, 'height': 192, 'roots': roots})
+
+    # XT_TRACKS_BOT: the packs' course page, 24 courses in the cells of the game's own course select
+    texture('XT_CELL_TEX', frame_png(TRACK_CELL, (20, 70, 170, 255), 1, (navy, white)), 'pal16', (64, 64), (TRACK_CELL, TRACK_CELL))
+    texture('XT_CURSOR_TEX', frame_png(TRACK_CELL + 4, None, 4, ((60, 30, 0, 255), orange)), 'pal16', (64, 64), (TRACK_CELL + 4, TRACK_CELL + 4))
+    blank = Image.new('RGBA', (TRACK_ICON, TRACK_ICON), (20, 70, 170, 255))
+    cells, spots = [], []
+    for i in range(24):
+        x, y = 20 + 35 * (i % 6), 6 + 35 * (i // 6)
+        spots.append((x, y))
+        texture('XT_ICON%d_TEX' % i, blank, 'pal256', (32, 32), (TRACK_ICON, TRACK_ICON))
+        kids = [txtr('XT_CELL%d_BG' % i, 'XT_CELL_TEX', 199, 0, 0, TRACK_CELL, TRACK_CELL),
+                txtr('XT_CELL%d_ICON' % i, 'XT_ICON%d_TEX' % i, 197, 2, 2, TRACK_ICON, TRACK_ICON)]
+        cells.append(grop('XT_CELL%d' % i, kids, [key('KEYFRAME_0', 0, x, y)]))
+    cur = grop('XT_CURSOR', [txtr('XT_CURSOR_FRAME', 'XT_CURSOR_TEX', 196, 0, 0, TRACK_CELL + 4, TRACK_CELL + 4)],
+               [key('OFF', 0, 0, 0, False)] + [key('POS%02d' % (i + 1), 45 + i, x - 2, y - 2) for i, (x, y) in enumerate(spots)])
+    arrows = [txtr('XT_ARROW_L', 'GP_ARROW_L_TEX', 195, 0, 68, 16, 16),
+              txtr('XT_ARROW_R', 'GP_ARROW_R_TEX', 195, 238, 68, 16, 16)]
+    grid = grop('XT_GRID', cells + [cur] + arrows + [text('XT_PAGE', 195, 230, 130)],
+                [key('OFF', 0, 0, 0, False), key('0x87ea5032', 10, 256, 0), key('0xd5af5591', 18, 0, 0),
+                 key('0xcf96ea4e', 23, 0, 0), key('0x06d2f3e6', 31, -256, 0)])
+    doc['scenes']['scenes'].append({'name': 'XT_TRACKS_BOT', 'width': 256, 'height': 192, 'roots': [grid]})
 
 
 def add_arrow(doc, work):
