@@ -121,15 +121,35 @@ built-in menus: regenerate.)
   - Debug: `SASR_LOG_RACER=N` logs the player every N updates, `-N` also every AI racer each update.
   - Left: the AI still falls off Rainbow Road's unfenced bends (about 7 times a race), and now and then on Banshee
     Boardwalk and the GBA beach/sky tracks.
+- **Second round after the user raced all tracks (2026-12-22), host-verified, not yet on a device:**
+  - *Sound was dead with any pack*: sound addresses were cut to 27 bits, but the expansion RAM (0x0C000000) needs 28
+    (`snd_hw.c`, `snd_driver.c`). **Test packs with `-wav`, not only `-noaudio`.**
+  - *Boost panels* are MKDS's own faces (KCL kinds 7, 18, 19), not SASR pads: `Expansions/<name>.pad` = u32 count, then per
+    triangle fx32 throw + 9 fx32 corners. `ride_panels` calls the game's pad boost on contact and keeps its timer up
+    (60 frames as in MKDS). Kind 12 throws up: the racer update pulls racers down, so the arc is held for 8 updates.
+  - *Music*: `mkds_music.py` adds MKDS's 26 course songs to the game's archive (`sdat.py`, `Audio/ssr.sdat`, the same file in
+    every MKDS/CTGP pack); `music SEQ_mk_<n>` in the `.trk` picks one (`hle_track_load`: STTrack +0x50 = sequence number,
+    normally by world through 0x02106708 -> 0x02106780). FUN_02059AC8 loads a song into a 0x20800-byte heap: too small for
+    MKDS's largest (138 KB), so `hle_snd_heap_create` moves it to expansion RAM at 0x30000. CTGP tracks take turns
+    through the MKDS songs for now; its own 32 extra songs are in `extract/donor/ctgp/data/Sound`.
+  - *Own sounds*: `Audio/tracks/<name>.xml` is empty (was Turbine Loop's robots and lightning).
+  - *Minimaps*: MKDS's own (`mkds_map.py`), fitted to the route by trying 4 quarter turns; drawn from the route if the map
+    has another size (CTGP) or the route leaves it.
+  - *Cameras* (`mkds_cams.py`): 24 ReplayCameras, each at the spot beside the road that sees most of it past the model's
+    geometry, the 3 best as intro shots. They were 12, always 180 units over the road's edge.
+  - *Course page*: spinning map (`ui_layout.c`: `pick course */PortTextures/Track_* /BG/*/MAP_BGMap_0.pkg`; needs
+    `picture` = the track's name), preview pictures without wrong palettes (the game keeps an empty tile in front).
+  - *World*: the base stays Turbine Loop (world 5, level 0); the only world code left is a rare lightning flash whose sound
+    is not loaded. Pack tracks are not in time trial, so its records and ghosts are not written.
 - Limits include one CPU route, standard SASR laps, generic road friction (no offroad slowdown), static textures, no
   separate MapObj scenery or hazards. Battle, mission, credits and duplicate D archives are outside these packs.
 - Verified all 115 packages structurally. Host software run with `-fixedrtc -nosave` and
   `build/turbine_input.txt` extended to `10400:A:9000` finished Figure-8 Circuit in 1:38.866
   and reached lap 3 on CTGP 37 by frame 14500. Contact sheets are in `build/mkds_nitro.png`
-  and `build/ctgp_37.png`. Intro and results cameras can clip through geometry. Android untested.
+  and `build/ctgp_37.png`. Android untested.
 
 ### Menus for track packs (2026-12-21)
-- `Expansions/<name>.trk` (`base`, optional `title`, `picture`, `logo`, `gravity`) and `Expansions/<any>.cup` (`title`, `about`,
+- `Expansions/<name>.trk` (`base`, optional `title`, `picture`, `logo`, `gravity`, `music`) and `Expansions/<any>.cup` (`title`, `about`,
   `picture`, `order`, `tracks a b c d`), read by `track_registry.c`. Pictures: pal256 `.ntft/.ntfp` in
   `Resource/SumoToolResources/PortTextures/` (sizes in `scripts/trackpack/mkds_menu.py`); without them the
   `*_default` pictures of `gp_grid.py` show.

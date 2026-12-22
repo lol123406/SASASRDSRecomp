@@ -337,7 +337,7 @@ u32 snd_hw_cnt(int ch) { return s_ch[ch].cnt; }
 void snd_hw_set_regs(int ch, u32 sad, u16 tmr, u16 pnt, u32 len)
 {
     HwChan *c = &s_ch[ch];
-    c->sad = sad & 0x07FFFFFCu;
+    c->sad = sad & 0x0FFFFFFCu;           /* the DS has 27 bits; expansion RAM (0x0C000000) needs 28 */
     c->pnt = pnt;
     c->len = len & 0x3FFFFFu;
     snd_hw_set_tmr(ch, tmr);

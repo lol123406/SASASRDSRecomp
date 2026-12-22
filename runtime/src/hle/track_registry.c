@@ -28,6 +28,9 @@
  *     picture  mk_cross           # Resource/SumoToolResources/PortTextures/Track_<..>, TrackIcon_<..>
  *     logo     mkds               # .../TrackLogo_<..>
  *     gravity  2.4                # times the game's own (default 1): donor games drop karts faster
+ *     music    SEQ_mk_41          # sequence of /Audio/ssr.sdat (default: the base world's songs)
+ * Next to it, "/Expansions/<name>.pad" (optional): boost panels of any shape and size, painted on the course
+ * model: u32 count, then per triangle s32 throw (fx32 upward speed; 0 = boost) and 3 x fx32 x,y,z (world).
  * and Grand Prix cups of them by "/Expansions/<any>.cup": title, about, picture (GPCup_<..>,
  * Topboximg_grandprix_<..>), order (number, sorts the cups) and "tracks a b c d".
  * <name> (at most 19 characters) is the folder: "Tracks/<name>/Track.pkg". The port's menus
@@ -40,6 +43,7 @@
 #include <string.h>
 #include "sasr/runtime.h"
 #include "sasr/romfs.h"
+#include "sasr/sound.h"
 #include "sasr/track_registry.h"
 
 #define TRACK_GLOBALS 0x027E0094u
@@ -50,6 +54,7 @@
 void O_02033E9C(Cpu *c);
 void O_020341F8(Cpu *c);
 void O_0203421C(Cpu *c);
+void O_02032468(Cpu *c);
 
 static SasrTrackExpansion s_xp[SASR_TRACK_EXPANSIONS_MAX];
 static int s_nxp, s_scanned;
@@ -175,6 +180,7 @@ static void scan(void)
             else if (!strcmp(key, "title")) snprintf(x->title, sizeof x->title, "%.47s", val);
             else if (!strcmp(key, "picture")) snprintf(x->picture, sizeof x->picture, "%.47s", val);
             else if (!strcmp(key, "logo")) snprintf(x->logo, sizeof x->logo, "%.47s", val);
+            else if (!strcmp(key, "music")) snprintf(x->music, sizeof x->music, "%.39s", val);
             else if (!strcmp(key, "gravity")) x->gravity = strtof(val, NULL);
         }
         if (!x->base[0]) { SLOG_W("tracks: %s: no 'base' line", p); continue; }
@@ -302,6 +308,10 @@ void O_01FFB00C(Cpu *c);
 #define R_VEL 0xA60u                    /* xyz per update */
 #define R_GRAVITY 0x718u                /* added to the vertical speed every update (-0.18) */
 #define R_STICKY 0xB61u                 /* in a StickyTrack zone: gravity follows the track */
+#define R_GROUND 0x120u
+#define R_BOOST_TIME 0x854u             /* what the game's boost pad sets, see BOOST_FRESH */
+#define BOOST_FRESH 0x800u              /* FUN_0200E708 (BoostPad update) passes this to FUN_02028B70 */
+void F_02028B70(Cpu *c);                /* pad boost (racer, &time): speed, animation, sound */
 
 /* Index of the pack track being raced, or -1. */
 static int selected_expansion(void)
@@ -313,6 +323,21 @@ static int selected_expansion(void)
     if (cur < 0 || (u32)cur >= n || !sasr_is_ram(recs)) return -1;
     u32 level = rd32(recs + (u32)cur * REC_SIZE) & 0xFFFFu;
     return level >= XP_LEVEL_BASE && level - XP_LEVEL_BASE < (u32)s_nxp ? (int)(level - XP_LEVEL_BASE) : -1;
+}
+
+/* STTrack load (FUN_02032468): it picks one of the world's songs, sequence number at +0x50, which the race
+ * starts later. A pack track with a "music" line gets its own. */
+#define T_SONG 0x50u
+void hle_track_load(Cpu *c)
+{
+    u32 track = c->r[0];
+    O_02032468(c);
+    int i = selected_expansion();
+    if (i < 0 || !s_xp[i].music[0]) return;
+    int seq = sasr_sound_find_seq(s_xp[i].music);
+    if (seq < 0) { SLOG_W("tracks: %s: no sequence %s", s_xp[i].name, s_xp[i].music); return; }
+    wr32(track + T_SONG, (u32)seq);
+    SLOG_I("tracks: %s: music %s (%d)", s_xp[i].name, s_xp[i].music, seq);
 }
 
 /* SASR_LOG_RACER=N (host): the human racer every N handling updates: drift, airborne, launch state. */
@@ -333,6 +358,94 @@ static void log_racer(u32 r, u32 state)
            (s32)rd32(r + 4u) / 4096.0, (s32)rd32(r + 8u) / 4096.0, (s32)rd32(r + 12u) / 4096.0,
            (s32)rd32(r + 0x8C4u) / 4096.0, rd8(r + 0x120u), (int)rd32(r + 0x664u), rd8(r + 0x138u),
            rd8(r + 0x85Au), (int)rd32(r + 0x860u), (int)rd32(r + 0xB50u), (int)state);
+    if (rd32(r + R_BOOST_TIME)) SLOG_I("racer %d: boost %d", n - 1, (int)rd32(r + R_BOOST_TIME));
+}
+
+/* Boost panels of the pack track being raced (<name>.pad). */
+typedef struct { float up, x[3], y[3], z[3], x0, x1, z0, z1; } Panel;
+static Panel s_panel[1024];
+static int s_npanel, s_panel_xp = -1;
+
+static void load_panels(int xp)
+{
+    char p[64];
+    u32 size = 0;
+    s_panel_xp = xp;
+    s_npanel = 0;
+    snprintf(p, sizeof p, "/Expansions/%s.pad", s_xp[xp].name);
+    const u8 *d = sasr_romfs_file(p, &size);
+    if (!d || size < 4) return;
+    u32 n;
+    memcpy(&n, d, 4);
+    if (n > sizeof s_panel / sizeof s_panel[0] || size < 4 + n * 40u) { SLOG_W("tracks: %s: bad size", p); return; }
+    for (u32 i = 0; i < n; i++) {
+        s32 v[10];
+        memcpy(v, d + 4 + i * 40u, 40);
+        Panel *q = &s_panel[i];
+        q->up = (float)v[0];
+        q->x0 = q->z0 = 1e30f; q->x1 = q->z1 = -1e30f;
+        for (int k = 0; k < 3; k++) {
+            q->x[k] = v[1 + k * 3] / 4096.0f; q->y[k] = v[2 + k * 3] / 4096.0f; q->z[k] = v[3 + k * 3] / 4096.0f;
+            q->x0 = fminf(q->x0, q->x[k]); q->x1 = fmaxf(q->x1, q->x[k]);
+            q->z0 = fminf(q->z0, q->z[k]); q->z1 = fmaxf(q->z1, q->z[k]);
+        }
+    }
+    s_npanel = (int)n;
+    SLOG_I("tracks: %s: %d boost panel faces", s_xp[xp].name, s_npanel);
+}
+
+/* The panel under (x, y, z), or NULL. Loops hold faces that stand upright: nearest point in the face's plane. */
+static const Panel *panel_at(float x, float y, float z)
+{
+    for (int i = 0; i < s_npanel; i++) {
+        const Panel *q = &s_panel[i];
+        if (x < q->x0 - 30 || x > q->x1 + 30 || z < q->z0 - 30 || z > q->z1 + 30) continue;
+        float ax = q->x[1] - q->x[0], ay = q->y[1] - q->y[0], az = q->z[1] - q->z[0];
+        float bx = q->x[2] - q->x[0], by = q->y[2] - q->y[0], bz = q->z[2] - q->z[0];
+        float px = x - q->x[0], py = y - q->y[0], pz = z - q->z[0];
+        float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+        float nn = nx * nx + ny * ny + nz * nz, h = px * nx + py * ny + pz * nz;
+        if (nn < 1 || h * h > 30.0f * 30.0f * nn) continue;
+        float u = ((py * bz - pz * by) * nx + (pz * bx - px * bz) * ny + (px * by - py * bx) * nz) / nn;
+        float v = ((ay * pz - az * py) * nx + (az * px - ax * pz) * ny + (ax * py - ay * px) * nz) / nn;
+        if (u >= 0 && v >= 0 && u + v <= 1) return q;
+    }
+    return 0;
+}
+
+/* Upward speed (fx32) if a throwing panel lifts the racer now; a boosting one boosts it like the game's own pad. */
+static s32 ride_panels(Cpu *c, u32 r)
+{
+    static struct { u32 racer; int rest, hold; s32 up; } seen[16];
+    int a = 0;
+    while (a < 15 && seen[a].racer && seen[a].racer != r) a++;
+    seen[a].racer = r;
+    if (seen[a].rest) seen[a].rest--;
+    if (!s_npanel) return 0;
+    /* The game derives the speed from the way moved and pulls a racer near the ground down, so the throw's own
+     * arc is kept up for its first updates in the air. */
+    if (!rd8(r + R_GROUND)) {
+        if (!seen[a].hold) return 0;
+        seen[a].hold--;
+        seen[a].up += (s32)((float)(s32)rd32(r + R_GRAVITY) * s_xp[s_panel_xp].gravity);
+        return seen[a].up;
+    }
+    const Panel *q = panel_at((s32)rd32(r + R_POS) / 4096.0f, (s32)rd32(r + R_POS + 4u) / 4096.0f, (s32)rd32(r + R_POS + 8u) / 4096.0f);
+    if (q && q->up > 0) { seen[a].up = (s32)q->up; seen[a].hold = 8; }
+    if (seen[a].hold) { seen[a].hold--; return seen[a].up; }
+    if (!q) return 0;
+    if (!seen[a].rest) {
+        Cpu saved = *c;
+        c->r[13] -= 16;
+        wr32(c->r[13], BOOST_FRESH);
+        c->r[0] = r;
+        c->r[1] = c->r[13];
+        c->r[14] = c->ret = saved.ret;      /* returns to C here */
+        F_02028B70(c);
+        *c = saved;
+    } else if ((s32)rd32(r + R_BOOST_TIME) < (s32)BOOST_FRESH) wr32(r + R_BOOST_TIME, BOOST_FRESH);
+    seen[a].rest = 10;
+    return 0;
 }
 
 void hle_racer_handling(Cpu *c)
@@ -342,11 +455,15 @@ void hle_racer_handling(Cpu *c)
     int xp = selected_expansion();
     if (xp < 0) { O_01FFB00C(c); return; }
     if (state != 1 && state != 2) {
+        if (xp != s_panel_xp) load_panels(xp);
+        u32 out = c->r[1];
+        s32 up = ride_panels(c, r);
         /* Pack tracks carry the donor's gravity, else every crest of theirs becomes a flight into the next bend. */
         u32 own = rd32(r + R_GRAVITY);
         if (!rd8(r + 0x120u) && !rd8(r + R_STICKY)) wr32(r + R_GRAVITY, (u32)(s32)((float)(s32)own * s_xp[xp].gravity));
         O_01FFB00C(c);
         wr32(r + R_GRAVITY, own);
+        if (up) { wr32(r + R_VEL + 4u, (u32)up); wr32(out + 4u, (u32)up); }
         return;
     }
     double dx = (double)((s32)rd32(r + R_JUMP_TARGET) - (s32)rd32(r + R_POS));

@@ -18,6 +18,7 @@ typedef struct {
     char title[SASR_TRACK_TEXT];     /* menu name ("title" line, else the registry name) */
     char picture[SASR_TRACK_TEXT];   /* PortTextures/Track_<picture>, TrackIcon_<picture>; "" = none */
     char logo[SASR_TRACK_TEXT];      /* PortTextures/TrackLogo_<logo>; "" = none */
+    char music[40];       /* sequence name in /Audio/ssr.sdat ("music" line); "" = the base world's songs */
     float gravity;        /* times the game's own pull on airborne racers ("gravity" line, else 1) */
     int order;            /* menu order: position in the cups, then by file */
 } SasrTrackExpansion;

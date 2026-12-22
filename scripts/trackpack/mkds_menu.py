@@ -41,12 +41,16 @@ def names():
     return (t[t.index('MUSHROOM CUP'):][:8], t[t.index('FIGURE-8 CIRCUIT'):][:32])
 
 
-def background(base, screen, chars):
+def background(base, screen, chars, blank=0):
+    """Render a screen. blank = empty tiles the game keeps in front of the picture's own."""
     pal = nitro2d.read_nclr
     read = nitro2d.read_nclr, nitro2d.read_ncgr, nitro2d.read_nscr
     try:                              # screen, tiles and palette have different names
         nitro2d.read_nclr = lambda p: pal(str(chars) + '.NCLR')
-        nitro2d.read_ncgr = lambda p: read[1](str(chars) + '.NCGR')
+        def shifted(p):
+            bpp, tiles = read[1](str(chars) + '.NCGR')
+            return bpp, [[0] * 64] * blank + tiles
+        nitro2d.read_ncgr = shifted
         nitro2d.read_nscr = lambda p: read[2](str(screen) + '.NSCR')
         return nitro2d.render_bg(str(base))
     finally:
@@ -54,9 +58,9 @@ def background(base, screen, chars):
 
 
 def course_picture(index):
-    """Cup select picture of course 0..31 (66x88)."""
+    """Cup select picture of course 0..31 (70x80, without the bottom rows, where a corner is cut off)."""
     base = DATA / 'CupPicture' / ('select_cup_%s%02d_m_' % ('retro' if index > 15 else 'nitro', index % 16 + 1))
-    return background(base, str(base) + 'picture', str(base) + 'b').crop((176, 64, 242, 152))
+    return background(base, str(base) + 'picture', str(base) + 'b', blank=1).crop((180, 64, 250, 144))
 
 
 def emblem(index):
@@ -91,7 +95,7 @@ def save(mods, name, im, size):
 def course_top(pic):
     """The portrait picture in front of its own blurred, darkened enlargement."""
     top = ImageEnhance.Brightness(fill(pic, TOP).filter(ImageFilter.GaussianBlur(5))).enhance(0.6)
-    front = pic.resize((round(66 * 95 / 88), 95), Image.LANCZOS)
+    front = pic.resize((round(pic.width * 95 / pic.height), 95), Image.LANCZOS)
     x = (TOP[0] - front.width) // 2
     ImageDraw.Draw(top).rectangle((x - 2, 0, x + front.width + 1, TOP[1]), fill=(255, 255, 255, 255))
     top.paste(front, (x, 2))

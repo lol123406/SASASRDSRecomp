@@ -7,9 +7,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mkds_convert as mk
+import sdat
 import track_tc
 import track_en
 from nds_extract import lz_decompress
+
+SONGS = {}                  # pack folder -> names in its sound archive
 
 
 def check(mods, row):
@@ -31,8 +34,12 @@ def check(mods, row):
     en = (folder / 'en').read_bytes()
     entities, _ = track_en.parse(en)
     assert track_en.build(entities) == en
-    for key, kind in [('pickups', b'Pickup'), ('boosts', b'BoostPad')]:
-        assert sum(e['type'] == track_en.sthash(kind) for e in entities) == int(row[key])
+    assert sum(e['type'] == track_en.sthash(b'Pickup') for e in entities) == int(row['pickups'])
+    assert sum(e['type'] == track_en.sthash(b'ReplayCamera') for e in entities) == mk.mkds_cams.COUNT
+    pad = (mods / 'Expansions' / (name + '.pad')).read_bytes()
+    assert struct.unpack_from('<I', pad)[0] == int(row['boosts']) == (len(pad) - 4) // 40
+    trk = dict(line.split(' ', 1) for line in (mods / 'Expansions' / (name + '.trk')).read_text().splitlines() if line[0] != '#')
+    assert trk['music'] in SONGS[mods], (name, trk['music'])
     tt = lz_decompress((folder / 'tt').read_bytes())
     magic, nt, np, page = struct.unpack_from('<4I', tt)
     assert magic == 0xE1000001 and page == mk.m.XTEX_MAGIC and nt == np > 0
@@ -85,6 +92,8 @@ def main():
         assert [r['source'] for r in rows] == courses
         if pack == 'mkds':
             check_menu(root / pack, [r['expansion'] for r in rows])
+        archive = sdat.Sdat((root / pack / 'Audio/ssr.sdat').read_bytes())
+        SONGS[root / pack] = {archive.name(sdat.SEQ, i) for i in range(len(archive.info[sdat.SEQ]))}
         for row in rows:
             check(root / pack, row)
         print(pack, len(rows), flush=True)

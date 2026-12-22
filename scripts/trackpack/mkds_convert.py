@@ -8,7 +8,10 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mkds_cams
+import mkds_map
 import mkds_menu
+import mkds_music
 import mmkr_convert as m
 from mmkr_convert import FX, add, sub, mul, dot, cross, norm
 from nds_extract import lz_decompress
@@ -26,12 +29,24 @@ JUMP_PAD = 18
 NOT_FLOOR = (*WALL, *FALL, 14)
 # Mario Kart pulls karts down by 0x2B9/0x1000 = 0.17 a step at a top speed of about 7.5 units (kartphysicalparam.bin,
 # InitKart in the decomp). SASR: 0.18 at about 15, on tracks scaled by --scale. Same jumps = same speed^2 / gravity.
-MK_JUMP, SASR_SPEED, SASR_GRAVITY = 7.5**2 / 0.17, 15, 0.18
+MK_GRAVITY = 0.17
+MK_JUMP, SASR_SPEED, SASR_GRAVITY = 7.5**2 / MK_GRAVITY, 15, 0.18
+THROW = 12                              # jump pad: sets the vertical speed by variant (gKartSurfaceKind12VerticalSpeeds)
+THROW_SPEEDS = (1.5, 2, 3, 0.5, 4, 4, 4, 4)
 BIGGEST = 2500      # longest collision edge, MKDS units
 LOOP = 19
 # TriggerLocator names of SASR's own StickyTrack zones, in order: 1 + 2 = first zone's start and end, ...
 STICKY = [0x59a6f050, 0x9409e515, 0x65c78891, 0xc0edbedc, 0x82a4424a, 0xdd7177e3, 0xaf331b67, 0xe59f084e]
 JUMP_TARGET = 1596161943     # JumpLauncher property: name of its JumpTarget
+# Sound effects a track loads (Audio/tracks/<name>.xml): none; the base track's are its own robots and lightning.
+NO_SOUNDS = '''<?xml version="1.0" encoding="utf-8" ?>
+<is_audioscene>
+	<is_level1>
+	</is_level1>
+	<is_level2>
+	</is_level2>
+</is_audioscene>
+'''
 # Platforms that MKDS moves and the route needs: object id -> MapObj models. Placed at rest for now.
 PLATFORMS = {0xCA: ['koopa_block'], 0xCB: ['gear_white'], 0xCC: ['bridge'], 0xD0: ['rotary_room'], 0xD1: ['rotary_bridge']}
 
@@ -53,7 +68,8 @@ def xyz(data, offset=0):
     return mul(struct.unpack_from('<iii', data, offset), 1 / FX)
 
 
-def collision(data, skip=(4, 14, CANNON, 22)):
+def collision(data, skip=(4, 14, CANNON, 22), variants=False):
+    """Faces (triangle, normal, kind), kind + 32 * variant with variants=True."""
     a, b, c, end = struct.unpack_from('<4I', data)
     normals = [mul(v, 1 / FX) for v in struct.iter_unpack('<hhh', data[b:c+16 - (c+16-b) % 6])]
     # The stored prism offset is biased by -16 for one-based indices. Intersect each side plane with the face and opposite edge.
@@ -71,7 +87,19 @@ def collision(data, skip=(4, 14, CANNON, 22)):
         r = add(p, mul(v, length / FX / dv))
         if dot(cross(sub(q, p), sub(r, p)), n) < 0:
             q, r = r, q
-        yield (p, q, r), n, kind
+        yield (p, q, r), n, kind + ((attr >> 13) * 32 if variants else 0)
+
+
+def panels(data, scale, gravity):
+    """The .pad file of a track (track_registry.c): the faces MKDS boosts karts on (kinds 7, 18 and the loop, 19) and
+    those that throw them up (12, speed by variant). A throw keeps its height: speed^2 / gravity scaled like the track."""
+    out = []
+    for tri, _, kind in collision(data, variants=True):
+        kind, variant = kind % 32, kind // 32
+        if kind in (7, JUMP_PAD, LOOP, THROW):
+            up = (THROW_SPEEDS[variant] * math.sqrt(gravity * SASR_GRAVITY / MK_GRAVITY * scale)) if kind == THROW else 0
+            out.append(struct.pack('<10i', round(up * FX), *(round(c * scale * FX) for p in tri for c in p)))
+    return struct.pack('<I', len(out)) + b''.join(out)
 
 
 def route(s):
@@ -435,8 +463,8 @@ def split(t, limit):
 
 
 def pad_jumps(faces, line, floors):
-    """[(launch point, landing point)] of the jump pads right before a hole in the road. A SASR boost pad there
-    throws the kart much further than MKDS does, so the jump is scripted: from the last floor to the first one."""
+    """[(launch point, landing point)] of the jump pads right before a hole in the road. A SASR boost there throws
+    the kart much further than MKDS does, so the jump is scripted: from the last floor to the first one."""
     pads = [mul(add(add(*t[:2]), t[2]), 1/3) for t, _, k in faces if k == JUMP_PAD]
     if not pads:
         return []
@@ -496,10 +524,10 @@ def render(folder, scale, out, name, pkg, objects):
     k = len(chunks)
     (out / 'se').write_bytes(struct.pack(f'<{k+2}I', k, *([2**k-1]*k), 0))
     (out / 'tt').write_bytes(m.tc_build.lz11_compress(m.write_tt(images, pals)))
-    return colours
+    return colours, [t for _, prims in batches for t in mkds_cams.triangles(prims)]
 
 
-def entities(s, scale, nav, boosts, jumps):
+def entities(s, scale, nav, jumps, cameras):
     H = lambda text: m.track_en.sthash(text.encode())
     base, _ = m.track_en.parse((Path(m.xp_pack.FILES) / 'Tracks' / BASE / 'en').read_bytes())
     ents = [next(e for e in base if e['type'] == H('LevelProperties'))]
@@ -512,8 +540,6 @@ def entities(s, scale, nav, boosts, jumps):
         if struct.unpack_from('<H', s[b'OBJI'], i+36)[0] == 0x65:
             spawn('Pickup', mul(xyz(s[b'OBJI'], i), scale))
     items = len(ents)-1
-    for p in boosts:
-        spawn('BoostPad', p)
     for i, (start, end) in enumerate(jumps, 1):
         spawn('JumpLauncher', mul(start, scale), [(JUMP_TARGET, 6, f'JumpTarget{i}')])
         spawn('JumpTarget', mul(end, scale))
@@ -532,15 +558,13 @@ def entities(s, scale, nav, boosts, jumps):
         for name, i in ((STICKY[2*k], first - 3), (STICKY[2*k+1], last + 4)):
             spawn('TriggerLocator', mul(nav[i % len(nav)][:3], 1/FX), [(H('Effect'), 4, H('StickyTrack'))])
             ents[-1]['name'] = name
-    for i in range(12):
-        v = nav[i*len(nav)//12]
-        p = add(mul(v[:3], 1/FX), mul(v[6:9], v[9]*0.9/FX))
-        spawn('ReplayCamera', add(p, (0,180,0)), [intro] if i%4 == 0 else [])
+    for p, first, _ in cameras:
+        spawn('ReplayCamera', p, [intro] if first else [])
     return m.track_en.build(ents), items
 
 
 def convert(job):
-    mods, source, name, scale = job
+    mods, source, name, scale, number = job
     rom = mods.name.split('_')[0]
     folder = DONORS / rom / 'data/Course' / (source + '.carc.d')
     s = sections((folder / 'course_map.nkm').read_bytes())
@@ -553,13 +577,8 @@ def convert(job):
     line = [mul(p, 1/scale) for p in points]
     faces = pits(faces, line)
     leaps = pad_jumps(faces, line, floors)
-    tris, boosts = [], []
+    tris = []
     for t, n, k in faces:
-        if k in (7, JUMP_PAD):
-            p = mul(add(add(*t[:2]), t[2]), 1/3)
-            if (all(math.dist(mul(p, scale), b) > 150 for b in boosts)
-                    and not (k == JUMP_PAD and any(math.dist(p, a) < 200 for a, _ in leaps))):
-                boosts.append(mul(p, scale))
         surf = 0x2FE if k in FALL else 0x1FE if k in WALL or (k == EDGE and n[1] < 0.5) else 0
         for part in split(t, BIGGEST):
             tri = [tuple(round(v*scale*FX) for v in p) for p in part]
@@ -573,16 +592,27 @@ def convert(job):
     (out / 'tc').write_bytes(tc)
     pkg = [f'{key}\tTracks/{name}/{file}' for key,file in
            [('Track_texture','tt'), ('TrackCol','tc'), ('Entities','en'), ('Sections','se')]]
-    colours = render(folder, scale, out, name, pkg, objects)
+    colours, seen = render(folder, scale, out, name, pkg, objects)
+    cameras = mkds_cams.place(points, seen)
     pkg += m.write_sky(out, name, 0x7F0F)
-    en, items = entities(s, scale, nav, boosts, cannons(s, kcl, line, floors) + leaps)
+    en, items = entities(s, scale, nav, cannons(s, kcl, line, floors) + leaps, cameras)
     (out / 'en').write_bytes(en)
-    m.write_minimap(mods, name, BASE, points)
+    road = mkds_map.shape(folder.with_name(folder.name.replace('.carc.d', 'Tex.carc.d')))
+    shape = turn = None
+    if road:
+        quarter, (k, tx, ty), on = mkds_map.fit(*road, [(p[0], p[2]) for p in line])
+        if on > 0.75:                       # CTGP tracks may keep the map of the course they replace
+            shape, turn = (mkds_map.picture(road[0]), k / scale, tx, ty), -90 * quarter % 360
+    m.write_minimap(mods, name, BASE, points, shape, turn or 0)
     (out / 'Track.pkg').write_bytes(('\r\n'.join(pkg)+'\r\n').encode())
     m.xp_pack.register(mods, name, BASE)
+    gravity = SASR_SPEED**2 / (MK_JUMP * scale) / SASR_GRAVITY
     with (mods / 'Expansions' / (name + '.trk')).open('a', newline='\n') as f:
-        f.write(f'gravity {SASR_SPEED**2 / (MK_JUMP * scale) / SASR_GRAVITY:.2f}\n')
-    return [mods.name, source, name, len(tris), len(nav), items, len(boosts), colours, trimmed]
+        f.write(f'gravity {gravity:.2f}\nmusic {mkds_music.song(source, number)}\n')
+    (mods / 'Audio/tracks' / (name + '.xml')).write_text(NO_SOUNDS, newline='\r\n')
+    pads = panels(kcl, scale, gravity)
+    (mods / 'Expansions' / (name + '.pad')).write_bytes(pads)
+    return [mods.name, source, name, len(tris), len(nav), items, len(pads) // 40, colours, trimmed]
 
 
 def main():
@@ -602,7 +632,7 @@ def main():
             tasks = []
             for source in courses:
                 name = ('ct_' + source.lower() if pack.startswith('ctgp') else 'mk_' + source.removesuffix('_course'))
-                tasks.append((source, pool.submit(convert, (mods, source, name, args.scale))))
+                tasks.append((source, pool.submit(convert, (mods, source, name, args.scale, len(tasks)))))
             rows = []
             for source, task in tasks:
                 try:
@@ -612,6 +642,7 @@ def main():
                     errors.append((pack, source, str(exc)))
                     print('ERROR', *errors[-1], flush=True)
             if rows:
+                mkds_music.write(mods)
                 if pack == 'mkds' and len(rows) == len(courses):
                     mkds_menu.write(mods, [row[2] for row in rows])
                 with (args.output / (pack+'.csv')).open('w', newline='') as f:

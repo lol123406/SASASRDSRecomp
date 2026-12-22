@@ -29,6 +29,8 @@ void O_02037FC8(Cpu *c);
 void O_02037F88(Cpu *c);
 void O_0203818C(Cpu *c);
 void O_0203ABD8(Cpu *c);
+void O_020C786C(Cpu *c);
+void hle_snd_heap_create(Cpu *c);
 void hle_track_tex_upload(Cpu *c);
 void hle_heap_block_alloc(Cpu *c);
 void hle_heap_set_arena_size(Cpu *c);
@@ -41,6 +43,7 @@ void hle_heap_layout(Cpu *c);
 #define HEAP_MAGIC   0x1EA7BEEFu
 #define HEAP_BLOCK   0x2B2C00u          /* the game's block size and layout limit */
 #define XRAM_DEFAULT (8u << 20)         /* extra for arena 1 */
+#define SONG_HEAP    0x30000u           /* after the block: the song in play (hle_snd_heap_create) */
 #define PORT_RAM     0x10000u           /* after the block: the port's own guest data */
 
 u8 *g_xram;
@@ -55,7 +58,7 @@ static void decide(void)
     const char *e = getenv("SASR_XRAM_MB");
     u32 extra = e && *e ? (u32)atoi(e) << 20 : sasr_romfs_mods_added() ? XRAM_DEFAULT : 0u;
     if (!extra) return;
-    u32 size = ((HEAP_BLOCK + extra + 0xFFFFu) & ~0xFFFFu) + PORT_RAM;
+    u32 size = ((HEAP_BLOCK + extra + 0xFFFFu) & ~0xFFFFu) + SONG_HEAP + PORT_RAM;
     g_xram = calloc(1, size);
     if (!g_xram) { SLOG_W("heap: no host memory for %u KB expansion RAM, DS heap kept", size >> 10); return; }
     g_xram_size = size;
@@ -94,6 +97,17 @@ void hle_heap_init(Cpu *c)
     if (!s_extra) return;
     wr32(HEAP_SIZES + 4u, rd32(HEAP_SIZES + 4u) + s_extra);
     hle_heap_layout(c);
+}
+
+/* NNS_SndHeapCreate(memory, size). FUN_02059AC8 loads each song (sequence, bank, waves) and the archive's tables
+ * into a fresh heap of 0x20800 bytes. The game's songs take up to 117 KB, Mario Kart DS's up to 138 KB. */
+void hle_snd_heap_create(Cpu *c)
+{
+    if (s_extra && c->r[1] == 0x20800u) {
+        c->r[0] = SASR_XRAM_BASE + g_xram_size - PORT_RAM - SONG_HEAP;
+        c->r[1] = SONG_HEAP;
+    }
+    O_020C786C(c);
 }
 
 static void arena_reset(u32 i, u32 base, u32 size)

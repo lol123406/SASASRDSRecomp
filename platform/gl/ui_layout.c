@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* Default rules, from the user's templates (docs/crudetemplate2.png, docs/UI_16x9.md). */
 static const char *k_default_rules =
@@ -51,6 +52,9 @@ static const char *k_default_rules =
     "panel stats */Assets/charselect* 0.535 0.64 0.965 0.875 unless top in 110 70 222 142 wider 90 tex\n"
     "panel stats */Assets/Shop_char* 0.535 0.655 0.965 0.875 unless top in 110 70 222 142 wider 90 tex\n"
     "panel map */Assets/TrackSel* 0.5 0.53 0.86 0.93 if bottom in 196 150 224 176 tex\n"
+    "# Track packs' course page (fe/FE_TrackPacks.smc): the pack course's own map, picked by its picture.\n"
+    "panel map */Assets/MenuScreen* 0.5 0.53 0.86 0.93\n"
+    "pick course */PortTextures/Track_* /BG/*/MAP_BGMap_0.pkg\n"
     "pick racer */Charsel_TopboxChar_Sonic.* Sonic\n"
     "pick racer */Charsel_TopboxChar_Tails.* Tails\n"
     "pick racer */Charsel_TopboxChar_Amy.* Amy_Rose\n"
@@ -137,7 +141,8 @@ typedef struct {
     int has_unless; Rule unless;            /* hidden while a polygon matches (the game's own) */
     int has_if; Rule ifc;                   /* shown only while a polygon matches */
 } Panel;
-typedef struct { int cat; char pat[96]; char value[96]; } Pick;   /* value "" = none */
+typedef struct { int cat; char pat[96]; char value[96]; } Pick;   /* value "" = none; '*' = what the pattern's last '*'
+                                                                  * matched, without the extension */
 typedef struct {
     Scene scene[MAX_SCENES]; int nscene;
     Pattern pat[MAX_PATTERNS]; int npat;
@@ -154,10 +159,12 @@ static volatile int s_scene_live = -1;
 static const char *volatile s_scene_file_live;   /* last file that selected a scene (romfs path, stable) */
 static volatile int s_pick_live[UI_PICK_COUNT] = { -1, -1 };   /* index into s_rs.pick, per category */
 static volatile u32 s_pick_gen_live[UI_PICK_COUNT];
+static char s_pick_text_live[UI_PICK_COUNT][96];     /* its value, filled in */
 static int s_scene = -1;
 static const char *s_scene_file;
 static int s_pick[UI_PICK_COUNT] = { -1, -1 };
 static u32 s_pick_gen[UI_PICK_COUNT];
+static char s_pick_text[UI_PICK_COUNT][96];
 static u8 s_unless_hit[MAX_PANELS];         /* this frame: the panel's 'unless' matched */
 static u8 s_if_hit[MAX_PANELS];             /* this frame: the panel's 'if' matched */
 static int s_W, s_H;
@@ -318,13 +325,35 @@ static int parse(RuleSet *rs, const char *text)
 }
 
 /* ------------------------------------------------------------------ scene tracking */
+/* The value of pick k for the file that matched it. */
+static void pick_value(const Pick *k, const char *path, char out[96])
+{
+    const char *star = strchr(k->value, '*'), *last = strrchr(k->pat, '*');
+    size_t tail = last ? strlen(last + 1) : 0, n = strlen(path);
+    if (!star || !last) { snprintf(out, 96, "%s", k->value); return; }
+    const char *lit = last;                              /* literal text before the pattern's last '*' */
+    while (lit > k->pat && lit[-1] != '*') lit--;
+    size_t nlit = (size_t)(last - lit);
+    const char *from = path;
+    for (const char *q = path; nlit && *q; q++) if (!strncasecmp(q, lit, nlit)) from = q + nlit;
+    const char *end = path + n - tail, *dot = strrchr(from, '.');
+    if (dot && dot < end) end = dot;
+    snprintf(out, 96, "%.*s%.*s%s", (int)(star - k->value), k->value, end > from ? (int)(end - from) : 0, from, star + 1);
+}
+
 static void on_read(const char *path)
 {
     /* Selections: the game loads the highlighted racer's / course's picture on each cursor move. */
     for (int i = 0; i < s_rs.npick; i++) {
         if (!sasr_romfs_match(s_rs.pick[i].pat, path)) continue;
         int c = s_rs.pick[i].cat;
-        if (s_pick_live[c] != i) { s_pick_live[c] = i; s_pick_gen_live[c]++; }
+        char value[96];
+        pick_value(&s_rs.pick[i], path, value);
+        if (s_pick_live[c] != i || strcmp(value, s_pick_text_live[c])) {
+            memcpy(s_pick_text_live[c], value, sizeof value);
+            s_pick_live[c] = i;
+            s_pick_gen_live[c]++;
+        }
         return;
     }
     for (int i = 0; i < s_rs.npat; i++) {
@@ -367,7 +396,11 @@ void ui_layout_latch(void)
 {
     s_scene = s_scene_live;
     s_scene_file = s_scene_file_live;
-    for (int c = 0; c < UI_PICK_COUNT; c++) { s_pick[c] = s_pick_live[c]; s_pick_gen[c] = s_pick_gen_live[c]; }
+    for (int c = 0; c < UI_PICK_COUNT; c++) {
+        s_pick[c] = s_pick_live[c];
+        s_pick_gen[c] = s_pick_gen_live[c];
+        memcpy(s_pick_text[c], s_pick_text_live[c], sizeof s_pick_text[c]);
+    }
 }
 
 static const Scene *cur_scene(void) { int s = s_scene; return s >= 0 && s < s_rs.nscene ? &s_rs.scene[s] : NULL; }
@@ -466,7 +499,7 @@ int ui_layout_panels(UiPanelInfo *out, int max)
         o->kind = P->kind;
         o->x0 = P->x0 * (float)s_W; o->y0 = P->y0 * (float)s_H;
         o->x1 = P->x1 * (float)s_W; o->y1 = P->y1 * (float)s_H;
-        o->value = k >= 0 && k < s_rs.npick ? s_rs.pick[k].value : "";
+        o->value = k >= 0 && k < s_rs.npick ? s_pick_text[c] : "";
         o->gen = s_pick_gen[c];
         o->scale = s_base[0].sx;
     }

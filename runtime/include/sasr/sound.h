@@ -25,6 +25,9 @@ void sasr_snd_alarm_event(void);            /* EV_SND_ALARM: SND_SetupAlarm alar
 void sasr_audio_config(int rate, int live_target_frames);
 extern int g_sasr_audio_interp;             /* 1 (default): linear interpolation of PCM/ADPCM; 0: hold (DS) */
 
+/* Number of a sequence of /Audio/ssr.sdat by name, -1 = none. */
+int sasr_sound_find_seq(const char *name);
+
 /* ---- consumer side (any one thread) ----
  * Copies up to `frames` stereo frames (interleaved L/R) and zero-fills the rest. Returns the
  * number of real frames delivered. */

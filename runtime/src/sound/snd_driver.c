@@ -1280,7 +1280,7 @@ static void command(u32 id, u32 a0, u32 a1, u32 a2, u32 a3)
     case 13: stop_timer(a0, a1, a2, a3); break;
     case 14:                                                                            /* SETUP_CHANNEL_PCM */
         snd_hw_set_mute(snd_hw_mute() & ~(1u << (a0 & 15u)));                          /* direct use */
-        setup_channel_pcm((int)(a0 & 15u), a1 & 0x7FFFFFFu, (int)(a3 >> 24) & 3, (int)(a3 >> 26) & 3, (int)(a3 & 0xFFFFu),
+        setup_channel_pcm((int)(a0 & 15u), a1 & 0x0FFFFFFFu, (int)(a3 >> 24) & 3, (int)(a3 >> 26) & 3, (int)(a3 & 0xFFFFu),
                           (int)(a2 & 0x3FFFFFu), (int)(a2 >> 24) & 0x7F, (int)(a2 >> 22) & 3, (int)(a0 >> 16) & 0xFFFF,
                           (int)(a3 >> 16) & 0x7F);
         break;

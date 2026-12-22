@@ -568,18 +568,40 @@ def _draw_map(pts, s, offx, offy):
     stroke(1, 2, 7, MAP_NAVY)
     stroke(0, 0, 7, MAP_NAVY)
     stroke(0, 0, 5, MAP_WHITE)
-    u0, v0 = uv[0]                          # start: 8x8 chequer (2 px squares) with a navy rim
+    _draw_start(d, *uv[0])
+    return img
+
+
+def _draw_start(d, u0, v0):
+    """8x8 chequer (2 px squares) with a navy rim."""
     x0, y0 = round(u0) - 4, round(v0) - 4
     d.rectangle((x0 - 1, y0 - 1, x0 + 8, y0 + 8), fill=MAP_NAVY)
     for j in range(4):
         for i in range(4):
             d.rectangle((x0 + 2 * i, y0 + 2 * j, x0 + 2 * i + 1, y0 + 2 * j + 1),
                         fill=MAP_BLACK if (i + j) & 1 else MAP_WHITE)
+
+
+def _draw_shape(shape, start, s, offx, offy):
+    """The same style for a course map picture: shape = (L image, k, tx, ty), picture = k * world + (tx, ty)."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter
+    im, k, tx, ty = shape
+    big = im.transform((1024, 1024), Image.AFFINE,
+                       (k*s/4, 0, k*s*(offx - 130 + 0.125) + tx + 0.5, 0, k*s/4, k*s*(0.125 - offy - 96) + ty + 0.5), Image.BICUBIC)
+    road = big.filter(ImageFilter.GaussianBlur(2)).resize((256, 256), Image.BOX).point(lambda v: 255 if v > 110 else 0)
+    rim = road.filter(ImageFilter.MaxFilter(3))
+    shadow = Image.new('L', (256, 256))
+    shadow.paste(rim, (1, 2))
+    img = Image.new('P', (256, 256), 0)
+    img.paste(MAP_NAVY, mask=ImageChops.lighter(rim, shadow))
+    img.paste(MAP_WHITE, mask=road)
+    _draw_start(ImageDraw.Draw(img), start[0] / s - offx + 130, start[1] / s + offy + 96)
     return img
 
 
-def write_minimap(mods, name, base, pts_xyz):
-    """Write BG/<name>/ (map image, info, frame) for a course whose route is pts_xyz (world units)."""
+def write_minimap(mods, name, base, pts_xyz, shape=None, turn=0):
+    """Write BG/<name>/ (map image, info, frame) for a course whose route is pts_xyz (world units). shape = the donor's
+    own map picture (_draw_shape) over the world turned by `turn` degrees, else the map is drawn from the route."""
     world = BASE_WORLD.get(base.lower().split('_')[0])
     if not world:
         return 'no minimap (base world unknown)'
@@ -593,6 +615,13 @@ def write_minimap(mods, name, base, pts_xyz):
         m = len(pts)
         pts = [tuple(sum(pts[(i + k) % m][j] for k in (-2, -1, 0, 1, 2)) / 5 for j in (0, 1)) for i in range(m)]
     xs, zs = [p[0] for p in pts], [p[1] for p in pts]
+    if shape:
+        c, n = round(math.cos(math.radians(turn))), round(math.sin(math.radians(turn)))
+        x, _, z = pts_xyz[0]
+        start = x*c + z*n, z*c - x*n
+        im, k, tx, ty = shape
+        box = im.getbbox()
+        xs, zs = [(box[0] - tx) / k, (box[2] - tx) / k], [(box[1] - ty) / k, (box[3] - ty) / k]
     cx, cz = (min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2
     bw, bh = MAP_BOX[2] - MAP_BOX[0], MAP_BOX[3] - MAP_BOX[1]
     s = max((max(xs) - min(xs)) / bw, (max(zs) - min(zs)) / bh)
@@ -601,7 +630,7 @@ def write_minimap(mods, name, base, pts_xyz):
         s = sfx / FX
         offx = round(cx / s - (MAP_BOX[0] + MAP_BOX[2]) / 2 + 130)
         offy = round((MAP_BOX[1] + MAP_BOX[3]) / 2 - 96 - cz / s)
-        img = _draw_map(pts, s, offx, offy).tobytes()
+        img = (_draw_shape(shape, start, s, offx, offy) if shape else _draw_map(pts, s, offx, offy)).tobytes()
         tiles, screen = {}, bytearray()
         for ty in range(32):
             for tx in range(32):
@@ -625,7 +654,7 @@ def write_minimap(mods, name, base, pts_xyz):
     os.makedirs(out, exist_ok=True)
     open(os.path.join(out, 'Map.NSCR'), 'wb').write(_nitro(b'RCSN', [nrcs]))
     open(os.path.join(out, 'Merged.NCGR'), 'wb').write(_nitro(b'RGCN', [rahc, sopc]))
-    open(os.path.join(out, 'Map.info'), 'wb').write(struct.pack('<5i', sfx, sfx, offx, offy, 0))
+    open(os.path.join(out, 'Map.info'), 'wb').write(struct.pack('<5i', sfx, sfx, offx, offy, turn * FX))
     crlf = lambda lines: ('\r\n'.join(lines) + '\r\n').encode()
     merged = f'BG/{name}/Merged.NCGR'
     pal = paths['Palette'].strip()

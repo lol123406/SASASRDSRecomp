@@ -43,6 +43,7 @@
 0x02037FC8  hle_heap_set_arena_size     # arena size setter (index, size)
 0x02037F88  hle_heap_init               # heap init (default sizes + layout)
 0x0203818C  hle_heap_layout             # arena layout (limit 0x2B2C00 built in)
+0x020C786C  hle_snd_heap_create         # NNS_SndHeapCreate(memory, size): the song heap (0x20800) moves to expansion RAM, bigger
 0x0203ABD8  hle_track_tex_upload        # track texture bank upload: 'XTEX' banks -> extended texture page
 0x020CC634  hle_fs_load_table           # NitroSDK FS_LoadTable: no FNT/FAT heap cache once mods add files (runtime/src/romfs.c)
 0x020341F8  hle_track_rec_array_init    # record array ctor (this, capacity 32)
@@ -50,6 +51,7 @@
 # --- Debug cheats (runtime/src/hle/cheats.c, sasr/cheats.h): off by default.
 0x02034340  hle_track_select_key        # STTrackManager select by (stage, level): -dbgtrack NAME
 0x020343C8  hle_track_select_name       # STTrackManager select by name (Race_SetTrack): -dbgtrack NAME
+0x02032468  hle_track_load              # STTrack load (track, name, ...): pack tracks' own music
 # --- Scripted launches of pack tracks (runtime/src/hle/track_registry.c): cannons fly straight
 0x01FFB00C  hle_racer_handling          # racer handling update (racer, velocity out, matrix out)
 

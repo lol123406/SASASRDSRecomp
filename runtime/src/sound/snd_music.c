@@ -41,6 +41,7 @@
 /* ------------------------------------------------------------------ sequence table */
 typedef struct {
     char name[40];
+    int index;                  /* sequence number in the archive */
     const u8 *data;             /* SSEQ data (after the header) in the ROM image */
     u32 len;
     char file[40];              /* mapped APK file stem ("music_{theme}_intro"), "" = DS */
@@ -153,6 +154,7 @@ static void build_table(void)
         u32 so = i < rd_le32(d + srec) ? rd_le32(d + srec + 4 + i * 4) : 0;
         if (so && symb + so < size) snprintf(q->name, sizeof q->name, "%s", (const char *)d + symb + so);
         else snprintf(q->name, sizeof q->name, "SEQ#%u", i);
+        q->index = (int)i;
         q->data = d + foff + doff;
         q->len = fsz - doff;
     }
@@ -162,6 +164,13 @@ static void build_table(void)
     }
     parse_map_file();
     SLOG_I("music: %d sequences in /Audio/ssr.sdat", s_nseq);
+}
+
+int sasr_sound_find_seq(const char *name)
+{
+    if (!s_built) build_table();
+    SeqInfo *q = seq_by_name(name);
+    return q ? q->index : -1;
 }
 
 static int identify(u32 seq, u32 off)
