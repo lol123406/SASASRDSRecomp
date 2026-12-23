@@ -171,10 +171,13 @@ int sasr_win_open(int w, int h, int visible, int scale, int lines)
     if (swap_interval) swap_interval(0);   /* pacing comes from the emulated frame clock */
     SasrGlConfig cfg = { .gles = 0, .scale = scale, .lines = lines, .depth24 = 1 };
     if (!sasr_glr_init(&cfg)) return 0;
+    if (visible) g_sasr_glr_display_hz = (float)GetDeviceCaps(s_hdc, VREFRESH);
     QueryPerformanceFrequency(&s_freq);
     QueryPerformanceCounter(&s_next);
     return 1;
 }
+
+void (*g_sasr_win_first)(void);
 
 int sasr_win_frame(int throttle)
 {
@@ -184,6 +187,20 @@ int sasr_win_frame(int throttle)
     sasr_glr_frame(s_w > 0 ? s_w : 1, s_h > 0 ? s_h : 1);
     sasr_glr_present(s_w > 0 ? s_w : 1, s_h > 0 ? s_h : 1);
     SwapBuffers(s_hdc);
+    if (sasr_glr_second()) {
+        if (g_sasr_win_first) g_sasr_win_first();
+        if (throttle && !s_fast) {      /* half a frame after the first picture's time */
+            LARGE_INTEGER now;
+            LONGLONG half = (LONGLONG)((double)s_freq.QuadPart * (2130.0 * 263.0) / 33513982.0 * 0.5);
+            do {
+                QueryPerformanceCounter(&now);
+                if ((s_next.QuadPart + half - now.QuadPart) * 1000 / s_freq.QuadPart > 1) Sleep(1);
+            } while (now.QuadPart < s_next.QuadPart + half && now.QuadPart > s_next.QuadPart - half);
+        }
+        sasr_glr_issue_second(s_w > 0 ? s_w : 1, s_h > 0 ? s_h : 1);
+        sasr_glr_present(s_w > 0 ? s_w : 1, s_h > 0 ? s_h : 1);
+        SwapBuffers(s_hdc);
+    }
     sasr_glr_begin(s_w > 0 ? s_w : 1, s_h > 0 ? s_h : 1);
     if (throttle && !s_fast) {
         /* DS frame rate: 33513982 Hz / (2130 * 263) = 59.8261 Hz. */

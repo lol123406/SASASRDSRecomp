@@ -13,14 +13,17 @@
 #include "sasr/runtime.h"
 #include "sasr/gx.h"
 #include "sasr/shiny.h"
+#include "sasr/gx_interp.h"
 
 void O_0203C608(Cpu *c);
 
 void hle_drop_shadow(Cpu *c)
 {
+    if (g_sasr_interp) { sasr_interp_camera(); sasr_interp_key(c->r[0]); }
     g_sasr_gx_tag = GXP_DROP_SHADOW;
     if (g_sasr_shiny & SASR_SHINY_RACERS) sasr_gx_mesh_begin(SASR_MESH_GROUND);
     O_0203C608(c);
     if (g_sasr_shiny & SASR_SHINY_RACERS) sasr_gx_mesh_end(NULL, 0);
     g_sasr_gx_tag = 0;
+    if (g_sasr_interp) sasr_interp_key(0);
 }

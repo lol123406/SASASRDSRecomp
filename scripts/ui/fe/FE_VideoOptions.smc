@@ -10,6 +10,7 @@ const BACK_TO = u"FE_options_menu";
 const TOP_IMAGE = "Resource/SumoToolResources/texture/Topboximg_mainmenu_options";
 // Rows: [label, port setting id (SASR_VID_*), value names...]
 const ROWS = [["RACE DETAIL", 0, "DS", "HIGH"],
+              ["FRAME RATE", 13, "60 FPS", "120 FPS"],
               ["LIGHTING", 6, "OFF", "LOW", "HIGH"],
               ["MOOD", 11, "NORMAL", "NIGHT"],
               ["BLOOM", 12, "OFF", "ON"],
@@ -23,6 +24,7 @@ const ROWS = [["RACE DETAIL", 0, "DS", "HIGH"],
               ["MAP VIEW", 4, "COURSE", "FOLLOW"],
               ["MAP SIZE", 5, "SMALL", "MED", "LARGE"]];
 const HELP = ["HIGH: THE WHOLE TRACK AT FULL\nDETAIL, NO POP-IN. COSTS SPEED.",
+              "120 FPS: SMOOTHER RACES, ONLY ON\n120 HZ SCREENS.",
               "COLOURED LIGHTS, BOOST FLAMES TOO.\nHIGH IS FOR FAST DEVICES ONLY.",
               "NIGHT: DARK TRACKS, BRIGHT LAMPS\nAND FLAMES. NEEDS LIGHTING.",
               "BRIGHT LAMPS, SIGNS AND FLAMES\nGLOW INTO THE DARK.",

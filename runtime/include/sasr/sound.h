@@ -45,6 +45,8 @@ void sasr_fx_tick(void);                    /* every step of the race: the clips
  * number of real frames delivered. */
 int sasr_audio_read(s16 *dst, int frames);
 int sasr_audio_queued(void);                /* frames waiting in the ring */
+extern int g_sasr_audio_pace_ppm;           /* atomic: how much longer than on the DS a frame takes in real
+                                             * time (a game clock locked to the display), in millionths */
 /* Counters for logging (consumer underruns in frames, producer drops in frames). */
 extern volatile u32 g_sasr_audio_underrun, g_sasr_audio_dropped;
 void sasr_snd_debug_dump(void);             /* debug: log the mixer clock and active channels */

@@ -58,6 +58,7 @@ add_library(sasr_runtime STATIC
   runtime/src/assets.c
   runtime/src/boot.c
   runtime/src/gx.c
+  runtime/src/gx_interp.c
   runtime/src/inscript.c
   runtime/src/debugstate.c
   runtime/src/video/ds2d.c

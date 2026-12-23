@@ -14,6 +14,7 @@ void sasr_glr_apply_settings(void)
     g_sasr_layout.map_follow = sasr_portcfg_get(SASR_VID_MAP_FOLLOW);
     int sz = sasr_portcfg_get(SASR_VID_MAP_SIZE);
     g_sasr_layout.map_h = k_map_h[sz < 0 ? 1 : sz > 2 ? 2 : sz];
+    g_sasr_glr_want120 = sasr_portcfg_get(SASR_VID_FPS);
     g_sasr_light_level = sasr_portcfg_get(SASR_VID_LIGHTING);
     g_sasr_light_night = sasr_portcfg_get(SASR_VID_MOOD);
     g_sasr_bloom = sasr_portcfg_get(SASR_VID_BLOOM) ? 80 : 0;

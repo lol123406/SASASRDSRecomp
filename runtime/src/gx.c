@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include "sasr/runtime.h"
 #include "sasr/gx.h"
+#include "sasr/gx_interp.h"
 
 /* Parameter word counts per command (0x10-0x72); 0 = no parameters. */
 static const u8 k_params[128] = {
@@ -52,6 +53,12 @@ static int s_mtx_mode;
 s32 g_sasr_gx_wide = 4096;
 static s32 s_proj_x = 4096, s_proj_stack_x = 4096;   /* widening of the current / stacked projection */
 static s32 s_frame_x = 4096;                          /* widening seen by this frame's polygons */
+
+/* Recording for the frame interpolation (sasr/gx_interp.h). The tag is a plain variable, so its
+ * changes are recorded with the primitives that see them. */
+int g_sasr_gx_rec;
+static u8 s_rec_tag;
+#define REC(ev, data, bytes) do { if (g_sasr_gx_rec) sasr_gxr_event(ev, data, bytes); } while (0)
 
 /* A perspective projection (w taken from z: m[15] == 0) loaded while engine A shows 3D directly
  * gets its x column divided by the wide factor. Returns the factor applied. */
@@ -263,9 +270,13 @@ static void mesh_live(void)
     s_mesh_live = s_build->mobj[s_build->nmobj].kind != SASR_MESH_TRACK || s_mesh_nreg || (s_mesh_up && mesh_holes(s_attr));
 }
 
-void sasr_gx_mesh_casts(const float up[3]) { s_mesh_up = up; }
+void sasr_gx_mesh_casts(const float up[3]) { REC(GXR_MESH_CASTS, up, 3 * sizeof *up); s_mesh_up = up; }
 
-void sasr_gx_mesh_filter(const SasrGxMeshRegion *reg, int n) { s_mesh_reg = reg; s_mesh_nreg = n; }
+void sasr_gx_mesh_filter(const SasrGxMeshRegion *reg, int n)
+{
+    REC(GXR_MESH_FILTER, reg, (u32)n * sizeof *reg);
+    s_mesh_reg = reg; s_mesh_nreg = n;
+}
 
 static int mesh_region(const SasrGxVertex *in, int n)
 {
@@ -286,6 +297,7 @@ static int mesh_region(const SasrGxVertex *in, int n)
 void sasr_gx_mesh_begin(u32 kind)
 {
     SasrGxFrame *F = s_build;
+    REC(GXR_MESH_BEGIN, &kind, sizeof kind);
     s_mesh = F->nmobj < SASR_GX_MESH_OBJS;
     if (!s_mesh) return;
     F->mobj[F->nmobj].first = F->nmpoly; F->mobj[F->nmobj].count = 0; F->mobj[F->nmobj].kind = kind;
@@ -300,6 +312,7 @@ void sasr_gx_mesh_begin(u32 kind)
 void sasr_gx_mesh_end(const u8 *cls, int ncls)
 {
     SasrGxFrame *F = s_build;
+    REC(GXR_MESH_END, cls, cls ? (u32)ncls : 0u);
     if (!s_mesh) return;
     s_mesh = s_mesh_live = 0; s_mesh_tag = 0;
     SasrGxMeshObj *O = &F->mobj[F->nmobj];
@@ -533,7 +546,39 @@ static void add_vertex(void)
     }
 }
 
+/* ------------------------------------------------------------------ state copies (interpolation) */
+/* Everything the commands change, apart from the lists themselves and the debug counters. */
+#define GX_STATE(X) \
+    X(s_mtx_mode) X(s_proj_x) X(s_proj_stack_x) X(s_frame_x) X(s_proj) X(s_pos) X(s_vec) X(s_tex) X(s_proj_stack) X(s_tex_stack) \
+    X(s_pos_stack) X(s_vec_stack) X(s_proj_sp) X(s_pos_sp) X(s_tex_sp) X(s_vx) X(s_vy) X(s_vz) X(s_cr) X(s_cg) X(s_cb) \
+    X(s_raw_s) X(s_raw_t) X(s_cur_s) X(s_cur_t) X(s_attr) X(s_attr_latched) X(s_teximage) X(s_pltt) X(s_viewport) \
+    X(s_prim_type) X(s_prim_n) X(s_strip_odd) X(s_prim) X(s_vtx_count) X(s_list_full) X(s_strip_new) X(s_strip_prev_ok) \
+    X(s_light_vec) X(s_half_vec) X(s_light_col) X(s_dif) X(s_amb) X(s_spe) X(s_emi) X(s_shine_table_on) X(s_shine) \
+    X(s_pos_result) X(s_vec_result) X(s_box_result) X(s_mesh) X(s_mesh_mat) X(s_nrm) X(s_mesh_v) X(s_mesh_slot) \
+    X(s_mesh_reg) X(s_mesh_nreg) X(s_mesh_up) X(s_mesh_live) X(s_mesh_nrm) X(s_mesh_tag) X(g_sasr_gx_tag) X(s_cap) X(s_build)
+typedef struct {
+#define X(v) __typeof__(v) v##_;
+    GX_STATE(X)
+#undef X
+} GxState;
+static GxState s_state0, s_state1;     /* at the start of the list being recorded; at its end */
+static void state_save(GxState *S)
+{
+#define X(v) memcpy(&S->v##_, &v, sizeof v);
+    GX_STATE(X)
+#undef X
+}
+static void state_load(const GxState *S)
+{
+#define X(v) memcpy(&v, &S->v##_, sizeof v);
+    GX_STATE(X)
+#undef X
+    s_clip_dirty = 1;
+}
+
 /* ------------------------------------------------------------------ command execution */
+static void begin_list(SasrGxFrame *F);
+
 static void close_frame(u32 param)
 {
     s_build->swap_param = param;
@@ -542,6 +587,7 @@ static void close_frame(u32 param)
     if (s_vtx_count > g_sasr_gx_peak[1]) g_sasr_gx_peak[1] = s_vtx_count;
     s_build->xscale = s_frame_x;
     s_frame_x = 4096;
+    if (g_sasr_gx_rec) sasr_gxr_list_end(s_build);
     if (s_pending) sasr_log_once(0x5A9u, "GX: second SWAP_BUFFERS before VBlank (frame dropped)");
     else {
         s_pending = s_build;
@@ -549,19 +595,27 @@ static void close_frame(u32 param)
         for (int i = 0; i < 3; i++)
             if (&s_frames[i] != s_pending && &s_frames[i] != s_render) { s_build = &s_frames[i]; break; }
     }
-    s_build->npoly = 0;
-    s_build->nvtx = 0;
-    s_build->nquad = 0;
-    s_build->nproj = 0;
-    s_build->nnative = 0;
-    s_build->nmobj = s_build->nmpoly = s_build->nmvtx = 0;
-    s_mesh = s_mesh_live = 0;
+    begin_list(s_build);
     s_vtx_count = 0;
     /* The budget applies per list (a change never splits one). */
     int b = g_sasr_gx_budget < 1 ? 1 : g_sasr_gx_budget > SASR_GX_MAX_BUDGET ? SASR_GX_MAX_BUDGET : g_sasr_gx_budget;
     s_poly_limit = SASR_GX_HW_POLYS * (u32)b;
     s_vert_limit = SASR_GX_HW_VERTS * (u32)b;
     s_list_full = 0;
+    s_rec_tag = 0;
+    g_sasr_gx_rec = g_sasr_interp;
+    if (g_sasr_gx_rec) { state_save(&s_state0); sasr_gxr_list_begin(); }
+}
+
+static void begin_list(SasrGxFrame *F)
+{
+    F->npoly = 0;
+    F->nvtx = 0;
+    F->nquad = 0;
+    F->nproj = 0;
+    F->nnative = 0;
+    F->nmobj = F->nmpoly = F->nmvtx = 0;
+    s_mesh = s_mesh_live = 0;
 }
 
 void sasr_gx_budget_raise(void)
@@ -632,7 +686,10 @@ static GX_NOINLINE void exec_slow(u32 cmd, const u32 *p)
     case 0x16: {
         Mtx m;
         for (int i = 0; i < 16; i++) m[i] = (s32)p[i];
-        if (s_mtx_mode == 0) s_proj_x = widen_projection(m);
+        if (s_mtx_mode == 0) {
+            s_proj_x = widen_projection(m);
+            if (g_sasr_gx_rec) sasr_gxr_projection(m, s_proj_x);
+        }
         apply_mtx(op_load, m, 1);
         break;
     }
@@ -768,9 +825,18 @@ static GX_NOINLINE void exec_slow(u32 cmd, const u32 *p)
 }
 
 /* The per-vertex commands (most of the stream) without exec_slow's large frame; same semantics. */
+static GX_NOINLINE void record(u32 cmd, const u32 *p)
+{
+    if (cmd == 0x16 && s_mtx_mode == 0) return;     /* recorded as used (exec_slow) */
+    if (cmd == 0x50) return;
+    if (cmd == 0x40 && g_sasr_gx_tag != s_rec_tag) { s_rec_tag = g_sasr_gx_tag; sasr_gxr_event(GXR_TAG, &s_rec_tag, 1); }
+    sasr_gxr_command(cmd, p, k_params[cmd]);
+}
+
 static inline void exec(u32 cmd, const u32 *p)
 {
     s_cmd_count++;
+    if (SASR_UNLIKELY(g_sasr_gx_rec)) record(cmd, p);
     switch (cmd) {
     case 0x20: s_cr = (u8)(p[0] & 31u); s_cg = (u8)((p[0] >> 5) & 31u); s_cb = (u8)((p[0] >> 10) & 31u); return;
     case 0x22:
@@ -936,12 +1002,13 @@ const SasrGxFrame *sasr_gx_render_frame(void) { return s_render; }
 u64 sasr_gx_stat_commands(void) { return s_cmd_count; }
 u64 sasr_gx_stat_swaps(void) { return s_swap_count; }
 
-u32 sasr_gx_poly_count(void) { return s_build->npoly; }
+u32 sasr_gx_poly_count(void) { REC(GXR_MARK, NULL, 0); return s_build->npoly; }
 const SasrGxPoly *sasr_gx_build_poly(u32 i) { return i < s_build->npoly ? &s_build->poly[i] : NULL; }
 
 void sasr_gx_retag(u32 first, u8 tag)
 {
     SasrGxFrame *F = s_build;
+    REC(GXR_RETAG, &tag, 1);        /* from the last sasr_gx_poly_count() */
     for (u32 i = first; i < F->npoly; i++)
         if (!(F->poly[i].flags & GXP_SCREEN)) F->poly[i].flags |= tag;
 }
@@ -954,6 +1021,48 @@ int sasr_gx_add_native(SasrGxNative *n)
     memcpy(n->vp, s_viewport, 4);
     for (int i = 0; i < 16; i++) n->proj[i] = (float)s_proj[i] / 4096.0f;
     F->native[F->nnative++] = *n;
+    REC(GXR_NATIVE, n, sizeof *n);
     return 1;
+}
+
+/* ------------------------------------------------------------------ replay (gx_interp.c) */
+static u32 s_replay_stat[5], s_replay_gxstat;
+static u64 s_replay_cmds;
+
+void sasr_gx_replay_begin(SasrGxFrame *out)
+{
+    state_save(&s_state1);
+    memcpy(s_replay_stat, g_sasr_gx_stat, sizeof s_replay_stat);
+    s_replay_gxstat = IO32(0x600);
+    s_replay_cmds = s_cmd_count;
+    g_sasr_gx_rec = 0;
+    state_load(&s_state0);
+    s_cap = NULL;
+    s_vtx_count = 0; s_list_full = 0; s_frame_x = 4096; g_sasr_gx_tag = 0;
+    s_build = out;
+    begin_list(out);
+}
+
+void sasr_gx_replay_command(u32 cmd, const u32 *p) { exec(cmd, p); }
+
+void sasr_gx_replay_projection(const s32 m[16], s32 xscale)
+{
+    memcpy(s_proj, m, sizeof(Mtx));
+    s_proj_x = xscale;
+    s_clip_dirty = 1;
+}
+
+void sasr_gx_replay_native(const SasrGxNative *n) { SasrGxNative c = *n; sasr_gx_add_native(&c); }
+
+void sasr_gx_replay_end(const SasrGxFrame *like)
+{
+    s_build->swap_param = like->swap_param;
+    s_build->frame_no = like->frame_no;
+    s_build->xscale = s_frame_x;
+    state_load(&s_state1);
+    memcpy(g_sasr_gx_stat, s_replay_stat, sizeof s_replay_stat);
+    IO32(0x600) = s_replay_gxstat;
+    s_cmd_count = s_replay_cmds;
+    g_sasr_gx_rec = 1;
 }
 

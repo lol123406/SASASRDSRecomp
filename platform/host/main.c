@@ -17,6 +17,7 @@
 #include "sasr/runtime.h"
 #include "sasr/video.h"
 #include "sasr/gx.h"
+#include "sasr/gx_interp.h"
 #include "sasr/fidelity.h"
 #include "sasr/frame_tick.h"
 #include "sasr/cheats.h"
@@ -87,7 +88,7 @@ static void dump_3d(long n)
     write_bmp(path, px, SASR_SCREEN_W, SASR_SCREEN_H);
 }
 
-static void dump_gl(long n)
+static void dump_gl(long n, const char *kind)
 {
     int w, h;
     sasr_win_size(&w, &h);
@@ -95,7 +96,7 @@ static void dump_gl(long n)
     if (!px) return;
     sasr_glr_read(px, w, h);
     char path[512];
-    snprintf(path, sizeof path, "%s/frame_%06ld_gl.bmp", s_dump_dir, n);
+    snprintf(path, sizeof path, "%s/frame_%06ld_%s.bmp", s_dump_dir, n, kind);
     write_bmp(path, px, w, h);
     free(px);
 }
@@ -160,6 +161,16 @@ static long s_hash_every, s_state_dump_at = -1, s_oam_log_at = -1;
 
 static long s_hq_flip_at = -1;
 
+static int dump_wanted(void)
+{
+    if (s_dump_every > 0 && s_frames % s_dump_every == 0) return 1;
+    for (int i = 0; i < s_ndump; i++) if (s_dump_list[i] == s_frames) return 1;
+    return 0;
+}
+/* 120 fps: _gl = the frame's first picture (the only one at 60 fps), _gl2 = the second. */
+static int s_two;
+static void on_first_picture(void) { s_two = 1; if (dump_wanted()) dump_gl(s_frames, "gl"); }
+
 static void on_vblank(void *user)
 {
     (void)user;
@@ -218,6 +229,8 @@ static void on_vblank(void *user)
         u32 k = sasr_win_keys(&touch, &tx, &ty);
         g_sasr_keys |= k;
         if (touch && !g_sasr_touch_down) { g_sasr_touch_down = 1; g_sasr_touch_x = tx; g_sasr_touch_y = ty; }
+        s_two = 0;
+        g_sasr_win_first = on_first_picture;
         if (!sasr_win_frame(s_throttle)) { SLOG_I("window closed at frame %ld", s_frames); exit(0); }
     }
     {
@@ -237,9 +250,7 @@ static void on_vblank(void *user)
         }
         g_sasr_keys |= sasr_touchpad_keys();
     }
-    int want = s_dump_every > 0 && s_frames % s_dump_every == 0;
-    for (int i = 0; i < s_ndump && !want; i++) want = s_dump_list[i] == s_frames;
-    if (want) { dump_frame(s_frames); if (s_gl) dump_gl(s_frames); }
+    if (dump_wanted()) { dump_frame(s_frames); if (s_gl) dump_gl(s_frames, s_two ? "gl2" : "gl"); }
     if (s_max_frames >= 0 && s_frames >= s_max_frames) {
         SLOG_I("reached %ld frames, exiting", s_frames);
         exit(0);
@@ -324,7 +335,7 @@ int main(int argc, char **argv)
     signal(SIGFPE, on_crash);
     const char *path = NULL, *wav = NULL, *mods = NULL, *portdata = NULL, *save = NULL, *cfg = NULL, *apk = NULL, *lightdir = NULL;
     int light = -1, shiny = -1, night = 0, bloom = -1;
-    int audio = 1, hq_mask = -1;
+    int audio = 1, hq_mask = -1, fps120 = -1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-v")) g_sasr_log_level = SASR_LOG_DEBUG;
         else if (!strcmp(argv[i], "-regs")) s_dump_regs = 1;
@@ -413,6 +424,11 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-noapk")) apk = "";
         else if (!strcmp(argv[i], "-hq") && i + 1 < argc) hq_mask = (int)strtol(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "-hqflip") && i + 1 < argc) s_hq_flip_at = atol(argv[++i]);   /* flip APK music at frame F */
+        else if (!strcmp(argv[i], "-interplog") && i + 1 < argc) g_sasr_interp_log = atoi(argv[++i]);     /* statistics every N lists */
+        else if (!strcmp(argv[i], "-interptest")) g_sasr_interp_test = 1;
+        else if (!strcmp(argv[i], "-interpdump") && i + 1 < argc) g_sasr_interp_dump = atol(argv[++i]);  /* log 3D list N */
+        else if (!strcmp(argv[i], "-fps120")) fps120 = 1;        /* as on a 120 Hz display */
+        else if (!strcmp(argv[i], "-fps60")) fps120 = 0;
         else if (!strcmp(argv[i], "-ds2dref")) g_sasr_video_ref = 1;
         else if (!strcmp(argv[i], "-wav") && i + 1 < argc) wav = argv[++i];
         else if (!strcmp(argv[i], "-noaudio")) audio = 0;
@@ -520,6 +536,7 @@ int main(int argc, char **argv)
     if (s_gl) {
         if (!sasr_win_open(s_win_w, s_win_h, s_gl_visible, s_gl_scale, s_gl_lines)) { fprintf(stderr, "GL window failed\n"); return 1; }
         g_sasr_video_gpu3d = 1;
+        if (fps120 >= 0) { g_sasr_glr_want120 = fps120; g_sasr_glr_display_hz = 120.0f; }
         if (s_ncut) {
             float r[4][4];
             for (int k = 0; k < s_ncut; k++)

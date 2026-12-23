@@ -100,6 +100,7 @@ static float *s_key;
 static float *s_delta;       /* 12 per node: pose of s_pose_ticks */
 static float *s_node_mvp;    /* 16 per node, valid where s_node_stamp == s_stamp */
 static u32 *s_node_stamp, s_stamp, s_pose_ticks;
+static float s_pose_frac, s_uv_frac;
 static int s_posed;
 static float *s_uv;          /* 6 per texture transform: at s_uv_ticks */
 static u32 s_uv_ticks;
@@ -458,13 +459,13 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight 
     float cam[3];
     camera_pos(n->world_to_view, cam);
     int anim = m->nnode && s_delta;
-    if (anim && (!s_posed || n->anim_ticks != s_pose_ticks)) {
-        sasr_forest_pose(m, n->anim_ticks, 0.0f, s_delta);
-        s_pose_ticks = n->anim_ticks; s_posed = 1;
+    if (anim && (!s_posed || n->anim_ticks != s_pose_ticks || n->anim_frac != s_pose_frac)) {
+        sasr_forest_pose(m, n->anim_ticks, n->anim_frac, s_delta);
+        s_pose_ticks = n->anim_ticks; s_pose_frac = n->anim_frac; s_posed = 1;
     }
-    if (s_uv && (!s_uv_set || (m->uvx_anim && n->anim_ticks != s_uv_ticks))) {
-        sasr_forest_uv(m, n->anim_ticks, 0.0f, s_uv);
-        s_uv_ticks = n->anim_ticks; s_uv_set = 1;
+    if (s_uv && (!s_uv_set || (m->uvx_anim && (n->anim_ticks != s_uv_ticks || n->anim_frac != s_uv_frac)))) {
+        sasr_forest_uv(m, n->anim_ticks, n->anim_frac, s_uv);
+        s_uv_ticks = n->anim_ticks; s_uv_frac = n->anim_frac; s_uv_set = 1;
     }
     if (anim && !++s_stamp) { memset(s_node_stamp, 0, sizeof(u32) * (size_t)m->nnode); s_stamp = 1; }
     float reach[3][4], span[3] = { 0 };         /* world -> v_sh, and how much it changes over a world unit */

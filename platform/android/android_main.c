@@ -38,6 +38,7 @@
 #include <EGL/egl.h>
 #include <errno.h>
 #include <jni.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,6 +56,7 @@
 #include "sasr/sound.h"
 #include "sasr/fidelity.h"
 #include "sasr/frame_tick.h"
+#include "sasr/gx_interp.h"
 #include "sasr/cheats.h"
 #include "sasr/apk.h"
 #include "sasr/hq.h"
@@ -158,6 +160,7 @@ static void surface_create(ANativeWindow *win)
         if (prop_int("debug.sasr.fidelity", 0) > 0) sasr_fidelity_set(prop_int("debug.sasr.fidelity", 0));
         g_sasr_fidelity_log = prop_int("debug.sasr.fidlog", 0);
         g_sasr_tick_log = prop_int("debug.sasr.ticklog", 0);
+        g_sasr_interp_log = prop_int("debug.sasr.interplog", 0);
         s_key_log = prop_int("debug.sasr.keylog", 0);
         g_sasr_cheats.item = prop_int("debug.sasr.item", 0);         /* sasr/cheats.h */
         g_sasr_cheats.rainbow = prop_int("debug.sasr.rainbow", 0) > 0;
@@ -194,6 +197,10 @@ static size_t s_rom_size;
 static struct timespec s_next;
 static long s_frames;
 static double s_emu_ms, s_wait_ms, s_gl_ms, s_swap_ms;  /* s_gl/s_swap: glue thread, racy read is fine for stats */
+
+static int s_late_log;                 /* debug.sasr.latelog: frames more than 20 ms behind, with the reason */
+static double s_latch_last, s_issue_last;
+static int s_seconds;       /* second pictures shown (120 fps), for the statistics */
 
 /* s_btn_keys / s_axis_keys: held controller inputs (SASR_PAD_* bits, glue thread), turned into DS
  * keys through the player's controller map (sasr/portcfg.h); s_script_keys: DS keys (game thread).
@@ -260,6 +267,103 @@ static double now_ms(void)
     return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
 }
 
+/* ---- display timing (120 fps in races, sasr/gx_interp.h) */
+/* Vsync times from the choreographer (API 24+, looked up at run time), asked for once per frame
+ * while races run at 120 fps. */
+static long long s_vsync_ns;            /* atomic: the latest */
+static long long s_refresh_ns;          /* atomic: measured refresh time, 0 = not yet. The rate Android reports is the
+                                         * nominal one: the Thor's "120.00 Hz" panel runs at 118.5 */
+static int s_vsync_asked;
+static long long now_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+static void on_vsync(int64_t t, void *data)
+{
+    (void)data;
+    static long long last, sum;
+    static double hz;
+    static int count;
+    s_vsync_asked = 0;
+    if (hz != g_sasr_glr_display_hz) {
+        hz = g_sasr_glr_display_hz;
+        sum = count = 0;
+        __atomic_store_n(&s_refresh_ns, 0LL, __ATOMIC_RELAXED);
+    }
+    long long d = (long long)t - last;
+    last = (long long)t;
+    if (hz > 0.0 && d > 0 && d < 100000000LL) {
+        sum += d;
+        count += (int)(d * hz / 1e9 + 0.5);
+        if (count >= 120) {
+            long long ref = sum / count, old = __atomic_load_n(&s_refresh_ns, __ATOMIC_RELAXED);
+            if (fabs(ref * hz / 1e9 - 1.0) < 0.03) __atomic_store_n(&s_refresh_ns, old ? old + (ref - old) / 4 : ref, __ATOMIC_RELAXED);
+            sum = count = 0;
+        }
+    }
+    __atomic_store_n(&s_vsync_ns, (long long)t, __ATOMIC_RELAXED);
+}
+static void on_vsync_long(long t, void *data) { on_vsync((int64_t)t, data); }     /* 64-bit devices */
+static void vsync_ask(void)
+{
+    static void *(*get)(void);
+    static void (*post64)(void *, void (*)(int64_t, void *), void *);
+    static void (*post)(void *, void (*)(long, void *), void *);
+    static int looked;
+    if (!looked) {
+        looked = 1;
+        void *lib = dlopen("libandroid.so", RTLD_NOW);
+        if (lib) {
+            get = (void *(*)(void))dlsym(lib, "AChoreographer_getInstance");
+            post64 = (void (*)(void *, void (*)(int64_t, void *), void *))dlsym(lib, "AChoreographer_postFrameCallback64");
+            if (sizeof(long) == 8) post = (void (*)(void *, void (*)(long, void *), void *))dlsym(lib, "AChoreographer_postFrameCallback");
+        }
+    }
+    void *c = !s_vsync_asked && get && (post64 || post) ? get() : NULL;
+    if (!c) return;
+    s_vsync_asked = 1;
+    if (post64) post64(c, on_vsync, NULL); else post(c, on_vsync_long, NULL);
+}
+
+/* Waits for the next frame's time: the DS rate (59.83 Hz). In races at 120 fps the frame takes a
+ * whole number of refreshes instead when that is within 1.5% (120 Hz: 60.0 frames per second; the
+ * sound mixer is told), starting PACE_OFFSET after one: so the two pictures always reach the same two
+ * refreshes. Against the DS rate one refresh would be repeated every 3 seconds, with jitter around it. */
+#define PACE_OFFSET 500000LL
+static void pace(void)
+{
+    const double ds = 1e9 * 2130.0 * 263.0 / 33513982.0;
+    long long now = now_ns(), next = (long long)s_next.tv_sec * 1000000000LL + s_next.tv_nsec;
+    long long vs = __atomic_load_n(&s_vsync_ns, __ATOMIC_RELAXED);
+    double hz = g_sasr_glr_display_hz, ref = hz > 0.0 ? 1e9 / hz : 0.0;
+    long long measured = __atomic_load_n(&s_refresh_ns, __ATOMIC_RELAXED);
+    if (measured) ref = (double)measured;
+    double n = ref > 0.0 ? floor(ds / ref + 0.5) : 0.0;
+    if (g_sasr_interp && n >= 2.0 && fabs(n * ref - ds) < 0.015 * ds && vs && now - vs < 100000000LL) {
+        next += (long long)(n * ref);
+        __atomic_store_n(&g_sasr_audio_pace_ppm, (int)((n * ref / ds - 1.0) * 1e6), __ATOMIC_RELAXED);
+        double e = fmod((double)(next - vs - PACE_OFFSET), ref);
+        if (e > ref * 0.5) e -= ref;
+        if (e < -ref * 0.5) e += ref;
+        e *= 0.1;
+        next -= (long long)(e > 200000.0 ? 200000.0 : e < -200000.0 ? -200000.0 : e);
+    } else {
+        next += (long long)ds;
+        __atomic_store_n(&g_sasr_audio_pace_ppm, 0, __ATOMIC_RELAXED);
+    }
+    /* Behind: the next steps go out as fast as they are ready (the sound needs them) and leave out the
+     * second picture, or the display's two refreshes per step would keep the game behind for good. */
+    if (s_late_log && now - next > 20000000LL)
+        SLOG_I("late: frame %ld %.0f ms behind; stopped for the latch %.1f ms, GL after it %.1f ms, sound queued %d",
+               s_frames, (now - next) / 1e6, s_latch_last, s_issue_last, sasr_audio_queued());
+    if (now - next > (long long)(4.0 * ds)) next = now;         /* paused or far behind: resync */
+    __atomic_store_n(&g_sasr_glr_late, ref > 0.0 && (double)(now - next) > ref * 0.5, __ATOMIC_RELAXED);
+    s_next.tv_sec = (time_t)(next / 1000000000LL); s_next.tv_nsec = (long)(next % 1000000000LL);
+    if (next > now) clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &s_next, NULL);
+}
+
 static void game_vblank(void *user)
 {
     (void)user;
@@ -291,21 +395,16 @@ static void game_vblank(void *user)
     while (s_frame_pending) pthread_cond_wait(&s_cv, &s_mx);
     pthread_mutex_unlock(&s_mx);
 
-    /* Pace to the DS frame rate. */
-    const long period_ns = (long)(1e9 * 2130.0 * 263.0 / 33513982.0);
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    s_next.tv_nsec += period_ns;
-    while (s_next.tv_nsec >= 1000000000L) { s_next.tv_nsec -= 1000000000L; s_next.tv_sec++; }
-    long long behind = ((long long)now.tv_sec - s_next.tv_sec) * 1000000000LL + (now.tv_nsec - s_next.tv_nsec);
-    if (behind > 4LL * period_ns) s_next = now;                     /* paused or far behind: resync */
-    else clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &s_next, NULL);
+    pace();
     t_last = now_ms();
     s_wait_ms += t_last - t0;
     frame_input();
     if (frame % 600 == 0) {
         SLOG_I("frame %ld: emulation %.2f ms, handoff+pacing %.2f ms (latch while stopped %.2f ms, GL issue+present+swap %.2f ms) per frame; keys btn %03X axis %03X",
                s_frames, s_emu_ms / 600.0, s_wait_ms / 600.0, s_gl_ms / 600.0, s_swap_ms / 600.0, s_btn_keys, s_axis_keys);
+        if (s_seconds) SLOG_I("120 fps: %d of 600 frames with a second picture, display %.2f Hz, measured %.2f", s_seconds, g_sasr_glr_display_hz,
+                              s_refresh_ns ? 1e9 / (double)s_refresh_ns : 0.0);
+        s_seconds = 0;
         SLOG_I("audio: %d frames queued, %u underrun, %u dropped (frames, since start)", sasr_audio_queued(),
                g_sasr_audio_underrun, g_sasr_audio_dropped);
         s_emu_ms = s_wait_ms = s_gl_ms = s_swap_ms = 0;
@@ -530,6 +629,7 @@ static int load_rom_from_dir(const char *dir)
     if (prop_int("debug.sasr.night", 0) > 0) g_sasr_light_night = 1;
     if (prop_int("debug.sasr.bloom", -1) >= 0) g_sasr_bloom = prop_int("debug.sasr.bloom", 0);
     g_sasr_light_div = prop_int("debug.sasr.lightdiv", 0);
+    s_late_log = prop_int("debug.sasr.latelog", 0);
     g_sasr_light_bench = prop_int("debug.sasr.lightbench", 0);
     if (g_sasr_light_bench > 0) g_sasr_light_level = SASR_LIGHT_HIGH;
     else g_sasr_light_bench = 0;
@@ -775,8 +875,18 @@ static void render_if_pending(void)
         sasr_glr_issue(s_win_w, s_win_h);
         sasr_glr_present(s_win_w, s_win_h);
         eglSwapBuffers(s_dpy, s_surf);
+        if (sasr_glr_second()) {
+            /* 120 fps: the second picture, queued for the refresh after the first one's. */
+            s_seconds++;
+            sasr_glr_issue_second(s_win_w, s_win_h);
+            sasr_glr_present(s_win_w, s_win_h);
+            eglSwapBuffers(s_dpy, s_surf);
+        }
+        if (g_sasr_interp) vsync_ask();
         sasr_glr_begin(s_win_w, s_win_h);   /* next present target: any driver throttle waits here */
         s_gl_ms += t1 - t0;
+        s_latch_last = t1 - t0;
+        s_issue_last = now_ms() - t1;
         s_swap_ms += now_ms() - t1;
     }
 }
@@ -915,6 +1025,50 @@ static void cutout_poll(void)
     if (ok) sasr_glr_set_cutouts(&rects[0][0], n);   /* insets not known yet (not laid out): keep the last */
 }
 
+/* The display's refresh rate, once a second, and the wish for a fast one while FRAME RATE is set to
+ * 120 (ANativeWindow_setFrameRate, API 30+: devices that idle at 60 Hz switch over). */
+static void display_poll(void)
+{
+    static double t_next;
+    static float asked;
+    static ANativeWindow *asked_win;
+    ANativeActivity *a = s_app->activity;
+    double t = now_ms();
+    if (t < t_next || s_surf == EGL_NO_SURFACE || !s_renderer_ready) return;
+    t_next = t + 1000.0;
+    int force = prop_int("debug.sasr.fps", 0);      /* 60 / 120: over the setting */
+    if (force > 0) g_sasr_glr_want120 = force >= 120;
+    if (a->sdkVersion >= 30) {
+        static int32_t (*set_rate)(ANativeWindow *, float, int8_t);
+        static int looked;
+        if (!looked) {
+            looked = 1;
+            void *lib = dlopen("libandroid.so", RTLD_NOW);
+            if (lib) set_rate = (int32_t (*)(ANativeWindow *, float, int8_t))dlsym(lib, "ANativeWindow_setFrameRate");
+        }
+        float want = g_sasr_glr_want120 ? 120.0f : 0.0f;
+        if (set_rate && (want != asked || (want > 0.0f && s_app->window != asked_win))) {
+            set_rate(s_app->window, want, 0);
+            asked = want; asked_win = s_app->window;
+        }
+    }
+    if (!s_main_env && (*a->vm)->AttachCurrentThread(a->vm, &s_main_env, NULL) != 0) { s_main_env = NULL; return; }
+    JNIEnv *env = s_main_env;
+    if ((*env)->PushLocalFrame(env, 16) != 0) { (*env)->ExceptionClear(env); return; }
+    jobject wm = call_obj(env, a->clazz, "getWindowManager", "()Landroid/view/WindowManager;");
+    jobject disp = wm ? call_obj(env, wm, "getDefaultDisplay", "()Landroid/view/Display;") : NULL;
+    if (disp && !(*env)->ExceptionCheck(env)) {
+        jmethodID m = (*env)->GetMethodID(env, (*env)->GetObjectClass(env, disp), "getRefreshRate", "()F");
+        float hz = m ? (*env)->CallFloatMethod(env, disp, m) : 0.0f;
+        if (!(*env)->ExceptionCheck(env) && hz > 0.0f && hz != g_sasr_glr_display_hz) {
+            SLOG_I("display: %.2f Hz", hz);
+            g_sasr_glr_display_hz = hz;
+        }
+    }
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->PopLocalFrame(env, NULL);
+}
+
 void android_main(struct android_app *app)
 {
     s_app = app;
@@ -938,5 +1092,6 @@ void android_main(struct android_app *app)
         }
         render_if_pending();
         cutout_poll();
+        display_poll();
     }
 }

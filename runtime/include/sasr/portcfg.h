@@ -31,6 +31,7 @@ enum {
     SASR_VID_REFL_FILTER,   /* these: 0 pixellated, 1 filtered */
     SASR_VID_MOOD,          /* with the lighting on: 0 normal, 1 night (dark, lamps and flames stand out) */
     SASR_VID_BLOOM,         /* what is bright in races glows (bloom_draw.h): 0 off, 1 on */
+    SASR_VID_FPS,           /* races on displays of about 120 Hz: 0 60 fps, 1 120 fps (sasr/gx_interp.h) */
     SASR_VID_COUNT
 };
 

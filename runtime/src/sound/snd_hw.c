@@ -50,6 +50,7 @@ static u32 s_ring_w, s_ring_r;          /* free-running; accessed with __atomic 
 static int s_rate = 48000, s_target;    /* s_target: live consumer fill target (0 = offline) */
 static double s_fill_avg;
 volatile u32 g_sasr_audio_underrun, g_sasr_audio_dropped;
+int g_sasr_audio_pace_ppm;
 
 static void set_out_step(double ratio)
 {
@@ -99,7 +100,8 @@ int sasr_audio_read(s16 *dst, int frames)
     return (int)n;
 }
 
-/* Called once per driver interval: steer the producer rate (+-0.5%) toward the fill target. */
+/* Called once per driver interval: steer the producer rate toward the fill target, +-0.5%
+ * around the speed the platform runs the game at. */
 static void rate_control(void)
 {
     if (s_target <= 0) return;
@@ -108,7 +110,7 @@ static void rate_control(void)
     double e = (s_target - s_fill_avg) / (double)s_target;
     if (e > 1.0) e = 1.0;
     if (e < -1.0) e = -1.0;
-    set_out_step(1.0 + 0.005 * e);
+    set_out_step(1.0 + __atomic_load_n(&g_sasr_audio_pace_ppm, __ATOMIC_RELAXED) * 1e-6 + 0.005 * e);
 }
 
 /* ------------------------------------------------------------------ channels */

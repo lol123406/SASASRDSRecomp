@@ -37,6 +37,7 @@
 #include <string.h>
 #include "sasr/runtime.h"
 #include "sasr/gx.h"
+#include "sasr/gx_interp.h"
 #include "sasr/fidelity.h"
 #include "sasr/cheats.h"
 #include "sasr/track_registry.h"
@@ -360,12 +361,14 @@ static void inst_draw_tagged(Cpu *c)
 
 void hle_inst_draw(Cpu *c)
 {
-    if (!g_sasr_fidelity.max_lod || !s_in_render) { inst_draw_tagged(c); return; }
     u32 inst = c->r[0];
+    if (g_sasr_interp && s_in_render) { sasr_interp_camera(); sasr_interp_key(inst); }
+    if (!g_sasr_fidelity.max_lod || !s_in_render) { inst_draw_tagged(c); if (g_sasr_interp) sasr_interp_key(0); return; }
     u32 pick = rd8(inst + INST_LODPICK), scale = rd32(inst + INST_DSCALE);
     if (pick) { wr32(inst + INST_LOD, 0); wr8(inst + INST_LODPICK, 0); }
     wr32(inst + INST_DSCALE, 0x1000u);   /* no "far" animation snapping */
     inst_draw_tagged(c);
     if (pick) wr8(inst + INST_LODPICK, pick);
     wr32(inst + INST_DSCALE, scale);
+    if (g_sasr_interp) sasr_interp_key(0);
 }
