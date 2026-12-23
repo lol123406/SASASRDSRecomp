@@ -311,6 +311,7 @@ void O_01FFB00C(Cpu *c);
 #define R_JUMP_DIST 0xAE0u              /* horizontal distance at the launch, set entering state 2 */
 #define CANNON_DIST (2500 << 12)
 #define R_VEL 0xA60u                    /* xyz per update */
+#define R_HEADING 0xD8u                 /* the same, level: what the game makes them of every update */
 #define R_AXES 0xFCu                    /* the kart's right, up and forward */
 #define R_GRAVITY 0x718u                /* added to the vertical speed every update (-0.18) */
 #define R_STICKY 0xB61u                 /* in a StickyTrack zone: gravity follows the track */
@@ -598,6 +599,14 @@ float sasr_track_view_pitch(void) { return s_view_pitch; }
 
 static float toward(float v, float to, float step) { return v < to ? fminf(v + step, to) : fmaxf(v - step, to); }
 
+/* Turns (x, z) at a and a + 8 about the vertical. */
+static void turn_at(u32 a, float cs, float sn)
+{
+    float x = (float)(s32)rd32(a), z = (float)(s32)rd32(a + 8u);
+    wr32(a, (u32)(s32)lrintf(x * cs + z * sn));
+    wr32(a + 8u, (u32)(s32)lrintf(z * cs - x * sn));
+}
+
 static void cannon_fly(u32 r, u32 vel, const s32 *aim, float *pitch)
 {
     float d[3], far;
@@ -627,11 +636,17 @@ void hle_racer_handling(Cpu *c)
         if (xp != s_panel_xp) load_panels(xp);
         u32 out = c->r[1];
         const Ride *fly = ride_panels(c, r);
-        float nx = 0, nz = 0, way[3];
+        float nx = 0, nz = 0, way[3], turn;
         int wall = touch_objects(c, r, &nx, &nz);
-        if (rd8(r + 0x120u) && sasr_track_objects_carry(r, anim_clock(), way)) {
+        if (rd8(r + 0x120u) && sasr_track_objects_carry(r, anim_clock(), way, &turn)) {
             for (u32 k = 0; k < 3; k++) wr32(r + R_POS + 4u * k, rd32(r + R_POS + 4u * k) + (u32)(s32)(way[k] * 4096.0f));
-            if (rd32(r + 0x834u) == 0 && getenv("SASR_LOG_HITS")) SLOG_I("objects: carried %.2f %.2f %.2f", way[0], way[1], way[2]);
+            if (turn != 0) {
+                float cs = cosf(turn), sn = sinf(turn);
+                for (u32 k = 0; k < 6; k++) turn_at(r + R_HEADING + 12u * k, cs, sn);     /* and R_AXES behind it */
+                turn_at(r + R_VEL, cs, sn);
+            }
+            if (rd32(r + 0x834u) == 0 && getenv("SASR_LOG_HITS")) SLOG_I("objects: carried %.2f %.2f %.2f, turned %.3f to %.3f", way[0], way[1], way[2],
+                turn * 57.29578f, atan2f((float)(s32)rd32(r + R_AXES + 24u), (float)(s32)rd32(r + R_AXES + 32u)) * 57.29578f);
         }
         /* Pack tracks carry the donor's gravity, else every crest of theirs becomes a flight into the next bend. */
         u32 own = rd32(r + R_GRAVITY);

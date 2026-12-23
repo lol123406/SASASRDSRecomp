@@ -217,7 +217,7 @@ built-in menus: regenerate.)
   - The game's hit test wants corners and normal to agree (counter-clockwise from the normal's side) and misses long thin triangles.
   - Checked on host: AI races on Bowser's Castle, Tick-Tock Clock, Delfino Square, Pinball: progress slightly under the old pack's on some,
     at most one fall per racer; pause; `tc` of the other 28 tracks unchanged. Not seen: a kart hit by a flipper.
-  - Left: sides of the blocks and bridges are not walls; gears do not turn a kart's heading.
+  - Block sides and turning karts on gears: see "details" below. The raised drawbridge has no sides.
 - **Map objects, fourth part: the missing objects (2026-12-23, host-verified; app and packs together):**
   - Added: ghosts (follow the player, fade), mansion coffin with bats, the bats of the pyramid, Cheep Cheep leaping over the boardwalk,
     swinging chandelier and pictures, the walking trees' feet, the drawbridge's frame and chains, the desert's sun with flames
@@ -227,8 +227,6 @@ built-in menus: regenerate.)
   - Flames and lava bubbles were invisible since the second part: their .nsbta also shifts the texture sideways and widens it.
     `mkds_anim.flames` reads all of it, one picture every 2 steps.
   - Seagulls (0x139) are not in MKDS's kind table: they never appear in the original either.
-  - Left: Piranha Plant mouths, spinning tyres, fish splash, the sun's fireballs are a borrowed picture (MKDS draws particles) and it keeps
-    time-attack timing, sliding textures of flippers and stars.
 - **Object sounds (2026-12-23, host-verified; app and packs together, no change to the object record):**
   - `mkds_sounds.py` plays each sound of MKDS's first sequence archive once (entry = the game's sound number) and keeps it as a clip:
     `Audio/mk_objects.snd`, 63 clips, 105 s, 4.6 MB, the same file in every pack. Endless ones are cut to a loop and blended.
@@ -240,6 +238,17 @@ built-in menus: regenerate.)
     They follow the effects volume of the options, and are held when the race is paused.
   - Level: `LEVEL` in `snd_fx.c` (1.4). `SASR_LOG_SOUNDS=1` logs every clip that starts.
   - Not there: a vehicle's horn after a star hit it (ours do not hop), the cheering figures of Delfino Square, water splashes, kart surface sounds.
+- **Map objects, details (2026-12-23, host-verified; app and packs together, object record unchanged but a new behaviour TRAIL):**
+  - Piranha Plants run `UpdatePakkun` whole (`mkds_motion.piranha`): bob, turn, lift the head, swell, spit at frame 10 of the mouth's animation.
+  - Flying fire is MKDS's own particle pictures (`mkds_sparks.py` reads `MainEffect/RaceEffect.spa`): files `ef_*`. TRAIL objects
+    show their owner's place of `age` steps ago, shrink and rise: no motion data.
+  - `looks()`: pictures of an object whose texture slides (flames, Rainbow Road's stars, flippers), one copy of the model each. A `~x` in a file name
+    says what it is used for: `car_tire~bus_a` (tyres are PARTs that turn), `water_efct~bk_wave` (the fish's splash with that animation).
+  - Gears turn racers: the lasting heading is the matrix at racer **+0xD8** (3 x 3, level); the game makes +0xFC of it every update, a turn
+    written only there is lost. `sasr_track_objects_carry` returns the turn. The sides of Bowser's Castle's blocks push racers out (BOX hit below the top).
+  - Sounds at the step an object appears or goes were lost (it is hidden between a hidden sample and the next): `cues` moves them to a visible step.
+  - `water_efct` in most courses is the splash of a kart that falls in, not scenery. Not there: that splash, particles of the fish's splash,
+    the sun waiting for racers (it keeps time-attack timing), object kinds 0x2 and 0x8.
 - **Broken CTGP courses (seen 2026-12-22, older than the skies):** ct_41, 4a, 52, 65, 7b, 7e, 84 show missing or turned
   roads. Likely cause: course models of several nodes, whose transforms `render()` ignores; `mkds_sky.parts()` already walks them.
   Also, with all five CTGP packs in one mod folder (75 tracks) several `-dbgtrack` names load a native track; one pack at a time works.

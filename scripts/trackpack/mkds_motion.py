@@ -573,33 +573,89 @@ def manhole(rest, seed):
     return [None if t is None else pose(y=h - 15, texture=t) for h, t in out], [pose(y=h) for h, _ in out]
 
 
+def throw(balls, n, start, flight, rest=60):
+    """Adds a flight to the balls of a loop of n steps: one that is long gone flies again."""
+    for whole in balls:
+        if len(flight) + 2 * rest < n and all(whole[(start + k) % n] is None for k in range(-rest, len(flight) + rest)):
+            break
+    else:
+        balls.append(whole := [None] * n)
+    for k, p in enumerate(flight):
+        whole[(start + k) % n] = p
+
+
 def piranha(home, facing, lanes, seed):
-    """UpdatePakkun and its fireballs (func_0209905c): turns to one of its paths, spits a ball that hops along it.
-    -> (yaw per step, [poses of the ball of each lane])"""
-    slot, order = 360, lanes[:]
-    random.Random(seed).shuffle(order)
-    aim = [heading(*(sub(p.segments[0].b, p.segments[0].a)[k] for k in (0, 2))) for p in order]
-    yaw, now, balls = [], aim[-1], []
-    for i, (to, path) in enumerate(zip(aim, order)):
-        for k in range(slot):
-            left = (to - now + 180) % 360 - 180
-            now += max(-0.6, min(0.6, left))
-            yaw.append(now)
+    """UpdatePakkun and its fireballs (func_0209905c): bobs, turns to one of its paths, lifts its head, swells, spits a ball that hops
+    along the path. -> (poses of the mouth, its animation's frames, poses of the head's ball and of the body, [poses of balls])"""
+    r, step = random.Random(seed), 360 / 65536
+    aim = [round(((heading(*(sub(p.segments[0].b, p.segments[0].a)[k] for k in (0, 2))) - facing + 180) % 360 - 180) / step) for p in lanes]
+    lane, state, timer, yaw, pitch, bob, up, bobs, size, grow, frame = 0, 0, 0, aim[0], 0, 0x1000, -0x52, True, 0x1000, 0, 0
+    out, shots, spat, began, spit = [], [], set(), None, False
+    while True:
+        if state == 0:                  # every loop starts and ends here
+            if began is None and shots:
+                began, shots, out, spat, first = 0, [], [], set(), (lane, yaw)
+            elif began is not None and spit and len(spat) == len(lanes) and (lane, yaw) == first:
+                break
+            spit = False
+            lane, state = (lane + r.randrange(max(len(lanes) - 1, 1)) + 1) % len(lanes), 1
+        if state == 1:
+            yaw += max(-0x6D, min(0x6D, aim[lane] - yaw))
+            if yaw == aim[lane]:
+                state = 2 if r.random() < 0.5 else 0
+        elif state == 2:
+            if abs(up) <= 4:
+                timer, state = 0x1E, 3
+        elif state == 3:
+            timer -= 1
+            if timer >= 0:
+                pitch += 0xA4
+            elif bob >= 0xFFC:
+                bob, bobs, grow, state = 0x1000, False, 0x7B, 4
+        elif state == 4:
+            size, grow = size + grow, grow - 8
+            if grow <= 0 and size <= 0x119A:
+                state = 5
+        elif state == 5:
+            size, grow = size + grow, grow - 8
+            if size <= 0x1000:
+                size, bobs = 0x1000, True
+            frame = (frame + 1) % 30
+            if frame == 10:
+                shots.append((len(out), lane))
+                spat.add(lane)
+            elif not frame:
+                timer, state = 0x1E, 6
+        else:
+            timer -= 1
+            if timer >= 0:
+                pitch -= 0xA4
+            else:
+                state, spit = 0, True
+        if bobs:
+            bob, up = bob + up, up + 4
+            if bob >= 0x1000:
+                up = -0x52
+        out.append((yaw * step, pitch * step, bob / FX, size / FX, frame))
+        if len(out) > 20000:
+            raise ValueError('a Piranha Plant that never ends')
+    n, balls = len(out), []
+    for start, i in shots:
+        path = lanes[i]
         f, high, fall, flight = Follower(path, 7.5), home[1] - path.points[0].pos[1] + 70, -5.0, []
-        while len(flight) < slot * len(order) - 1:
+        while len(flight) < n - 1:
             high, fall = high + fall, fall - 1
             if high <= 0:
                 high, fall = 0.0, 5.5
             if f.advance() and not f.forward:
                 break
-            flight.append(pose(*add(f.line, (0, high + 15, 0)), texture=len(flight) // 10 % 4))
-        n = slot * len(order)
-        start = slot * i + 270
-        whole = [None] * n
-        for k, p in enumerate(flight):
-            whole[(start + k) % n] = p
-        balls.append(whole)
-    return [pose(yaw=y - facing) for y in yaw], balls
+            size = 0.98 + 0.26 * math.sin(math.pi * (len(flight) % 20) / 20)
+            flight.append(pose(*add(f.line, (0, high + 15, 0)), roll=-22.5 * len(flight) % 360, wide=size, high=size))
+        throw(balls, n, start, flight)
+    high = [(bob + size - 1) * 47 + size * 23 for _, _, bob, size, _ in out]
+    return [pose(y=h, yaw=y, pitch=p, wide=s, high=s) for h, (y, p, _, s, _) in zip(high, out)], [f for *_, f in out], \
+        [pose(y=h, wide=s, high=s) for h, (_, _, _, s, _) in zip(high, out)], \
+        [pose(wide=3 - bob - s, high=bob + s - 1) for _, _, bob, s, _ in out], balls
 
 
 def turner(speed, run, ramp, rest, back):
@@ -831,9 +887,7 @@ def sun(path, seed, floor):
                         vx, vz = 1.5 * math.sin(a), 1.5 * math.cos(a)
                     else:
                         vx, vz = -vx, -vz
-            flight.append(pose(x, y, z))
-        whole = [None] * n
-        for k, p in enumerate(flight):
-            whole[(t + k) % n] = p
-        balls.append(whole)
+            size = 1 + 0.15 * math.sin(math.pi * (len(flight) % 50) / 50)       # effect 0x35
+            flight.append(pose(x, y, z, roll=-7.2 * len(flight) % 360, wide=size, high=size))
+        throw(balls, n, t, flight)
     return out, balls, fast

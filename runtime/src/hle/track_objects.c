@@ -29,7 +29,8 @@
 #define OBJ_WORDS   44u
 #define MOST        160u
 
-enum { STILL, CARD, WATER, SWAY, FACE, PART };   /* PART hangs on the object whose hits it shares */
+enum { STILL, CARD, WATER, SWAY, FACE, PART, TRAIL };    /* PART hangs on the object whose hits it shares, TRAIL is left behind by it:
+ * parameters life (steps), head start, rise (fx20 per step squared), size from, to (fx12), pictures over its life */
 enum { SPHERE = 1, POST, BOX };
 enum { SPIN = 1, SOLID, BUMP, CRUSH };
 enum { DISC = 1, LOG, PLATE };
@@ -264,9 +265,10 @@ static int ready(u32 tick)
     return 1;
 }
 
-/* The way a platform takes a racer on it this step (func_020e0680); 0: on none. */
-int sasr_track_objects_carry(u32 r, u32 tick, float *way)
+/* The way a platform takes a racer on it this step, and how far it turns it (func_020e0680); 0: on none. */
+int sasr_track_objects_carry(u32 r, u32 tick, float *way, float *turn)
 {
+    *turn = 0;
     if (!ready(tick)) return 0;
     float p[3], v[3];
     for (u32 k = 0; k < 3; k++) p[k] = (float)(s32)rd32(r + 4u + 4u * k) / 4096.0f;
@@ -281,6 +283,10 @@ int sasr_track_objects_carry(u32 r, u32 tick, float *way)
                              : fabsf(v[1]) > REACH || fabsf(v[0]) > q->size[0] || v[2] < q->size[1] || v[2] > q->size[2]) continue;
         for (u32 k = 0; k < 3; k++) way[k] = q->is.at[k] + v[0] * q->is.ax[k] + v[1] * q->is.ax[3 + k] + v[2] * q->is.ax[6 + k] - p[k];
         if (q->kind != PLATE) way[1] = 0;       /* these keep their shape under the racer */
+        if (q->kind == DISC) {
+            const float *a = q->was.ax + 6, *b = q->is.ax + 6;
+            *turn = atan2f(a[2] * b[0] - a[0] * b[2], a[0] * b[0] + a[2] * b[2]);
+        }
         return 1;
     }
     return 0;
@@ -520,6 +526,18 @@ void sasr_track_objects(u32 file, u32 tick)
             }
             turned(&q, m);
             piece += q.texture;
+        } else if (kind == TRAIL) {     /* where the other was as many steps ago as this one is old */
+            Pose q;
+            u32 life = (u32)p[0], age = (tick + (u32)p[1]) % life;
+            if (!pose_at(t, first + 4u * OBJ_WORDS * rd32(o + 108u), tick - age, &q)) continue;
+            float size = ((float)p[3] + (float)(p[4] - p[3]) * (float)age / (float)life) / 4096.0f;
+            m[9] += (s32)(q.x * 4096.0f); m[11] += (s32)(q.z * 4096.0f);
+            m[10] += (s32)(q.y * 4096.0f + (float)p[2] / 256.0f * (float)(age * age));
+            q.wide = q.high = size;
+            q.yaw = 0;
+            q.roll = (float)p[1] - 0.07f * (float)age;
+            facing(&q, face, m);
+            piece += age * (u32)p[5] / life;
         } else {
             Pose q;
             if (!pose_at(t, o, tick, &q) || (rd32(o + 148u) == HAUNT && !haunt(o, &q, m)) || !after_hit(o, first + 4u * OBJ_WORDS * rd32(o + 108u), tick, &q)) continue;

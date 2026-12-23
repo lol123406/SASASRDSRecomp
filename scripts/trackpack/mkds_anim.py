@@ -16,7 +16,7 @@ def _sets(d):
     u16, u32 = (lambda o: struct.unpack_from('<H', d, o)[0]), (lambda o: struct.unpack_from('<I', d, o)[0])
     b = u32(16)
     o = b + u32(b + 8 + u16(b + 14) + 4)
-    k = o + (8 if d[o:o+4] == b'M\0AT' else 12)
+    k = o + (8 if d[o:o+4] in (b'M\0AT', b'M\0AM') else 12)
     e = k + u16(k + 6)
     size, names = u16(e), u16(e + 2)
     return o, u16(o + 4), [(d[e+names+16*i:e+names+16*i+16].rstrip(b'\0').decode(), e + 4 + size * i) for i in range(d[k+1])]
@@ -81,17 +81,40 @@ def slides(path, model):
     return out
 
 
-def flames(path, width=64, height=64):
-    """nsbta of a flame, which slides up and widens at the same time -> [(S scale, S shift, T shift)] per frame of its loop,
-    shifts in 1/16 texels."""
+def shifts(path, width, height):
+    """nsbta of an object -> [(S scale, S shift, T shift)] per frame, shifts in 1/16 texels."""
     d = path.read_bytes()
     base, frames, entries = _sets(d)
+    if not entries:
+        return []
     ch = struct.unpack_from('<10I', d, entries[0][1])
     v = lambda k, f: _value(d, base, ch[k], ch[k+1], f)
-    out = [(v(0, f), -v(0, f) * v(6, f) * width * 16, math.fmod(v(8, f), 1) * height * 16) for f in range(frames)]
+    return [(v(0, f), -v(0, f) * v(6, f) * width * 16, math.fmod(v(8, f), 1) * height * 16) for f in range(frames)]
+
+
+def flames(path, width=64, height=64):
+    """The same of a flame, which slides up and widens at the same time, cut to its loop."""
+    out = shifts(path, width, height)
+    frames = len(out)
     same = lambda a, b: abs(a[0] - b[0]) < 0.01 and abs(a[1] - b[1]) < 8 and abs((a[2] - b[2] + height * 8) % (height * 16) - height * 8) < 8
     loop = next(n for n in range(2, frames + 1, 2) if frames % n == 0 and all(same(out[f], out[f % n]) for f in range(frames)))
     return out[:loop]
+
+
+def fades(path):
+    """nsbma -> {material: [opacity, 0 to 31, per frame]}: the fifth of a material's tracks; the colours of MKDS's stand still."""
+    d = path.read_bytes()
+    base, frames, entries = _sets(d)
+    out = {}
+    for name, e in entries:
+        info = struct.unpack_from('<5I', d, e)[4]
+        if info >> 29 & 1:
+            out[name] = [info & 31] * frames
+        elif info >> 30:
+            raise ValueError(f'{path.name}: opacity every other frame')
+        else:
+            out[name] = list(d[base + (info & 0xFFFF):][:frames])
+    return out
 
 
 def swaps(path, model):

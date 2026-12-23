@@ -492,7 +492,7 @@ Cue = namedtuple('Cue', 'how clip falloff flags steps', defaults=(4, 0, ()))
 HITS = {'bus_a': 0x17F, 'car_a': 0x181, 'truck_a': 0x180, 'dossun': 0x18A, 'kuribo': 0x184, 'wanwan': 0x12E, 'mkd_ef_bubble': 0x18D,
         'choropu': 0x129, 'pukupuku': 0x10C, 'ob_pakkun_sf': 0x164, 'rock': 0x17A, 'rock2': 0x17A, 'second_hand': 0x178,
         'woodbox1': 0x168, 'sman_bottom': 0x161, 'mkd_ef_burner': 0x18D, 'move_tree': 0x125, 'crab': 0x10E, 'flipper': 0x1D0,
-        'bound': 0x1CF, 'NsKiller2': 0x17B, 'FireBall': 0x18D, 'fireball2': 0x18D, 'poo': 0x16D, 'sanbo_b': 0x193}
+        'bound': 0x1CF, 'NsKiller2': 0x17B, 'ef_spit': 0x18D, 'ef_sun': 0x18D, 'fireball2': 0x18D, 'poo': 0x16D, 'sanbo_b': 0x193}
 ENGINES = {'bus_a': 0x18E, 'truck_a': 0x18F, 'car_a': 0x190}
 TURNERS = {0xCB: 0x177, 0xCE: 0x175, 0xD0: 0x16A}
 PICTURES = {0x151: {1: 0x116, 0xF: 0x116, 0x1F: 0x116, 0x37: 0x116, 0x51: 0x116, 8: 0x117, 0x14: 0x117, 0x2C: 0x117, 0x44: 0x117, 0x78: 0x115},
@@ -520,7 +520,15 @@ def cues(p, param, first):
     out, poses, file, n = [], p.poses or (), p.file, len(p.poses or ())
     appears = [i for i in range(n) if poses[i] and not poses[i-1]] or [0]
     moves = [poses[i] != poses[i-1] for i in range(n)]
-    shot = lambda clip, steps, falloff=4: out.append(Cue(SHOT, clip, falloff, 0, tuple(steps))) if steps else None
+
+    def seen(i):
+        """The step nearest to i at which the port shows the object: it is hidden between a hidden sample and the next."""
+        shown = lambda t: 0 <= t < n and poses[t // p.step * p.step] and poses[(t // p.step + 1) * p.step if (t // p.step + 1) * p.step < n else 0]
+        return next((t for k in range(2 * p.step) for t in (i + k, i - k) if shown(t)), i)
+
+    def shot(clip, steps, falloff=4):
+        if steps:
+            out.append(Cue(SHOT, clip, falloff, 0, tuple(sorted({seen(i) if poses else i for i in steps}))))
     loop = lambda clip, on, falloff, flags=0: out.append(Cue(LOOP, clip, falloff, flags, spans(on))) if any(on) else None
     if p.hit and p.hit.shape and (file in HITS or p.kind == 0xCF):
         out.append(Cue(HIT, HITS.get(file, 0x174)))
@@ -544,10 +552,10 @@ def cues(p, param, first):
         shot(0x10B, kicks(poses, 1))
     elif file == 'ob_pakkun_sf':
         shot(0x163, [0])
-    elif file == 'FireBall' and p.kind == 0x1AA:
+    elif file == 'ef_spit':
         shot(0x171, appears)
         shot(0x1AF, kicks(poses, 3))
-    elif file == 'FireBall':
+    elif file == 'ef_sun':
         shot(0x195, appears, 2)
     elif file == 'fireball2' and first:
         loop(0x160, [True] * n, 2, FIXED)

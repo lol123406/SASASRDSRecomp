@@ -56,7 +56,7 @@ void sasr_track_objects(uint32_t file, uint32_t tick);
 enum { SASR_TOUCH_NONE, SASR_TOUCH_SPIN, SASR_TOUCH_SOLID, SASR_TOUCH_BUMP };
 int sasr_track_objects_touch(uint32_t racer, uint32_t tick, int proof, float *nx, float *nz);
 /* How far a moving platform takes a racer that stands on it this step (world units); 0: it stands on none. */
-int sasr_track_objects_carry(uint32_t racer, uint32_t tick, float *way);
+int sasr_track_objects_carry(uint32_t racer, uint32_t tick, float *way, float *turn);
 
 /* What the objects sound like (track_sounds.c), and what that asks of them (track_objects.c); object: its number. */
 void sasr_track_sounds_load(const char *name);
