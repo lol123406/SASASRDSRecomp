@@ -31,9 +31,9 @@ Tools:
      - step counter `[0x021141D4 + 0x14]++`
      - game update: `func_0203b248`, `func_0200f69c`, `func_020316f4` (the big one: voices, HUD, objects)
   3. Measures the update time with `OS_GetTick` (`func_020d7dc4`, 90 callers, TM0/TM1) → µs = `ticks*64000/33514` (`func_020e8154` = signed divide).
-  4. `func_0205eb78` (render setup with timing), `func_020430ec`/`func_02043120`, `func_02039290` (→ `func_020ce8e0`, DISP3DCNT/GXSTAT, likely SwapBuffers-related), **`func_01fff010(…, steps)`** (ITCM render), `func_020392a0` (reads RAM_COUNT 0x04000604, polygon/vertex counts).
+  4. `func_0205eb78` (**sound update**, arg = elapsed ms), `func_020430ec` (drains a message queue: game state changes), `func_02039290` (→ `func_020ce8e0`: waits for GXSTAT, resets the geometry engine), **`func_01fff010(…, steps)`** (ITCM render), `func_020392a0` (reads RAM_COUNT 0x04000604, **writes SWAP_BUFFERS** 0x04000540, waits for the VBlank). Details: FRAME_INTERPOLATION.md.
   - **Conclusion:** the game logic is a **fixed 60 Hz step**. Rendering is 60 fps, or 30 fps with 2 steps/frame when the DS is overloaded. On our targets: 1 step per frame at 60 Hz. **120 fps = render interpolated frames between 60 Hz logic steps**; the update/render split already exists in the loop.
-  - TODO: find the VBlank wait (`func_0203ace8` at the top of the tick is a candidate: it calls OS_GetTick + divide) and the SwapBuffers call.
+  - VBlank wait and SwapBuffers: both in `func_020392a0` at the end of the tick; `func_0203ace8` at the top is timing only.
 
 ## How the 3D hardware is fed (answers the RESEARCH §6 question)
 All three paths end in the geometry command stream:
