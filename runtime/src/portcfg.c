@@ -9,6 +9,13 @@
 
 void (*g_sasr_video_apply)(void);
 
+/* The id ranges of get / set / count must not overlap: the first match answers. */
+_Static_assert(SASR_VID_COUNT <= SASR_CFG_HQ, "video setting ids run into the APK switches");
+_Static_assert(SASR_CFG_HQ + SASR_HQ_COUNT <= SASR_CFG_HQ_AVAIL, "APK switch ids run into their availability");
+_Static_assert(SASR_CFG_HQ_AVAIL + SASR_HQ_COUNT <= SASR_CFG_PAD, "APK availability ids run into the controller map");
+_Static_assert(SASR_CFG_PAD + SASR_PAD_COUNT <= SASR_CFG_ANALOG, "controller map ids run into the analog controls");
+_Static_assert(SASR_CFG_ANALOG + SASR_AN_COUNT <= SASR_CFG_TOUCH, "analog control ids run into the touch controls");
+
 static const struct { const char *key; int count, def; } k_vid[SASR_VID_COUNT] = {
     [SASR_VID_FIDELITY]   = { "video.fidelity",   2, 0 },
     [SASR_VID_WIDE3D]     = { "video.wide3d",     2, 1 },

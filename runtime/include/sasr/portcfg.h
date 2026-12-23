@@ -16,7 +16,7 @@
 
 #include "sasr/cpu.h"
 
-/* ---- video settings (ids 0..SASR_VID_COUNT-1) */
+/* ---- video settings (ids 0..SASR_VID_COUNT-1; up to SASR_CFG_HQ, checked in portcfg.c) */
 enum {
     SASR_VID_FIDELITY,      /* 0 DS, 1 high fidelity race scene (sasr/fidelity.h) */
     SASR_VID_WIDE3D,        /* race 3D widened to the screen: 0 off (4:3), 1 on */
@@ -63,7 +63,7 @@ enum {
     SASR_AN_CAMERA,         /* right stick turns the race camera: 0 off, 1 on */
     SASR_AN_COUNT
 };
-#define SASR_CFG_ANALOG 10
+#define SASR_CFG_ANALOG 64      /* was 10, which the video settings grew into: MOOD answered for the gas */
 /* On-screen touch controls in races (sasr/touchpad.h), ids SASR_CFG_TOUCH + n. Not part of the
  * controller reset (defaults group 1): they belong to the device, not to the button map. */
 enum {
@@ -71,7 +71,7 @@ enum {
     SASR_TC_SIZE,           /* 0 small, 1 medium (default), 2 large */
     SASR_TC_COUNT
 };
-#define SASR_CFG_TOUCH 13
+#define SASR_CFG_TOUCH 72
 #define SASR_CFG_HQ 16
 #define SASR_CFG_HQ_AVAIL 24
 #define SASR_CFG_PAD 32
