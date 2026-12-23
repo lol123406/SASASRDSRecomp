@@ -56,6 +56,7 @@
 #include "hq_draw.h"
 #include "sasr/hq_track.h"
 #include "sasr/scene_light.h"
+#include "shiny_draw.h"
 
 #define SASR_GL_DEF(ret, name, args) PFN_##name p_##name;
 SASR_GL_FUNCS(SASR_GL_DEF)
@@ -1276,6 +1277,7 @@ static void light_pick(const GlVtx *v, u32 nv)
     }
 }
 
+static int tex_is_solid(u32 tex, u32 pltt) { return tc_get(tex, pltt)->solid; }
 
 static void build_3d(const SasrGxFrame *F)
 {
@@ -1324,6 +1326,7 @@ static void build_3d(const SasrGxFrame *F)
         }
     }
     s_l3.hq_wmin = wbuf ? wmin : 0.0f;
+    shiny_latch(F, s_l3.hq_wmin, s_stencil, tex_is_solid);
     /* Fog (sasr/fog.h): latched with the list. Table position per unit of clip w (W-buffered: depth
      * = w in 20.12) or of NDC z (Z-buffered: depth ~ (ndc + 1) * 0x800000). */
     u32 fog_on = (disp3d & 0x80u) != 0;
@@ -1361,6 +1364,7 @@ static void build_3d(const SasrGxFrame *F)
         u32 attr = P->attr, mode = (attr >> 4) & 3u, alpha = (attr >> 16) & 31u;
         if (mode == 3 || alpha == 0) continue;            /* shadow volumes, wireframe: not yet */
         if (P->flags & skip_flags) continue;
+        if ((P->flags & GXP_DROP_SHADOW) && shiny_replaces_drop_shadow(F->vtx[P->first].w)) continue;
         u32 fmt = (P->tex >> 26) & 7u;
         TexEnt *te = (textures_on && fmt) ? tc_get(P->tex, P->pltt) : NULL;
         u32 trans = (P->flags & GXP_TRANSLUCENT) ? 1u : 0u;
@@ -1588,6 +1592,34 @@ static void light_apply(int used_w)
     list_attribs();
 }
 
+/* link() for a fragment shader that uses derivatives (DERIV defined); 0 where the GPU has none. */
+static GLuint link_deriv(const char *vs, const char *fs, const char *const *attribs, int nattr)
+{
+    const char *ext = (const char *)p_glGetString(GL_EXTENSIONS);
+    if (s_cfg.gles && !(ext && strstr(ext, "GL_OES_standard_derivatives"))) return 0;
+    s_fs_pre = s_cfg.gles ? "#version 100\n#extension GL_OES_standard_derivatives : require\nprecision mediump float;\n"
+                            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n#define HP highp\n#else\n#define HP mediump\n#endif\n#define DERIV\n"
+                          : "#version 120\n#define lowp\n#define mediump\n#define highp\n#define HP\n#define DERIV\n";
+    GLuint p = link(vs, fs, attribs, nattr);
+    s_fs_pre = NULL;
+    return p;
+}
+
+/* The list's own GL state after a pass of the shiny mode (lit = the per-pixel lighting's normals are in use). */
+static void shiny_restore(int lit)
+{
+    s_p3_cur = -1;
+    list_attribs();
+    if (lit) {
+        p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_nrm[list_vbo()]);
+        p_glEnableVertexAttribArray(3);
+        p_glVertexAttribPointer(3, 3, GL_BYTE, GL_TRUE, 4, (const void *)0);
+    }
+    p_glActiveTexture(GL_TEXTURE0);
+    p_glEnable(GL_DEPTH_TEST);
+    blend_3d();
+}
+
 static void draw_3d(void)
 {
     if (!s_l3.pending) return;
@@ -1601,6 +1633,7 @@ static void draw_3d(void)
     u32 nv = s_l3.nv, disp3d = s_l3.disp3d;
     int nb = s_l3.nb, want_w = s_l3.want_w;
     if (want_w > s_w3d) alloc_3d_targets(want_w);
+    const Target3D *shown = &s_t3d[s_cur3d];
     s_cur3d = free_target();
     Target3D *T = &s_t3d[s_cur3d];
     T->used_w = want_w;
@@ -1610,6 +1643,9 @@ static void draw_3d(void)
      * it is neither cleared nor drawn. (A frame that falls back to another layout shows the next
      * list drawn normally.) */
     if (s_layout == SASR_LAYOUT_UI && T->snap.valid) { s_st.ms[T_DRAW3D] += now_ms() - t_built; return; }
+    /* Shiny mode reflects the last picture: read before its target is cleared. */
+    int shiny = nb && shiny_on();
+    if (shiny) shiny_env(shown->tex, (float)shown->used_w / (float)s_w3d);
     int level = nb ? lit_level() : 0;
     double t_lb = s_bench_time ? now_ms() : 0.0;
     if (level == SASR_LIGHT_LOW && !light_buffer(nv, nb, T->used_w, aref)) level = 0;
@@ -1646,7 +1682,15 @@ static void draw_3d(void)
     blend_3d();
     int blending = (disp3d & 8u) != 0, relit = 0;
     int idrule = s_stencil && !(g_sasr_glr_exp & 65536);
+    int shade = shiny, shine = shiny;
     for (int b = 0; b <= nb; b++) {
+        if (shade && (b == nb || s_batch[b].trans)) {
+            /* Shiny mode: the opaque scene is complete, its shadows; light and glass go over them. */
+            shade = 0;
+            if (level == SASR_LIGHT_HIGH) p_glDisableVertexAttribArray(3);
+            shiny_shadows();
+            shiny_restore(level == SASR_LIGHT_HIGH);
+        }
         if (!hq_trans_done && (b == nb || s_batch[b].trans)) {
             hq_trans_done = 1;
             if (s_stencil_live) { p_glDisable(GL_STENCIL_TEST); s_stencil_live = 0; }
@@ -1664,6 +1708,12 @@ static void draw_3d(void)
             light_apply(T->used_w);
             if (s_bench_time) { p_glFinish(); s_bench_part[1] += now_ms() - t_lb; }
             lit_begin(LV_SAMPLE, nv, list_vbo());
+        }
+        if (shine && (b == nb || s_batch[b].trans)) {
+            shine = 0;
+            if (level == SASR_LIGHT_HIGH) p_glDisableVertexAttribArray(3);
+            shiny_shine();
+            shiny_restore(level == SASR_LIGHT_HIGH);
         }
         if (b == nb) break;
         const Batch *B = &s_batch[b];
@@ -2922,6 +2972,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     s_progsplit = link(k_vs_split, k_fs_split, a2, 2);
     s_progbg = link(k_vs_2d, k_fs_bg, a2, 2);
     s_progdecal = link(k_vs_decal, k_fs_decal, a3, 3);
+    shiny_init(link, link_deriv);
     if (!hqd_init(link)) SLOG_W("GL: HQ track program failed: DS tracks only");
     if (s_progdecal) {
         ud_fs = p_glGetUniformLocation(s_progdecal, "u_fs"); ud_ft = p_glGetUniformLocation(s_progdecal, "u_ft");

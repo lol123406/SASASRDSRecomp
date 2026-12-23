@@ -42,6 +42,7 @@
 #include "sasr/track_registry.h"
 #include "sasr/hq_track.h"
 #include "sasr/scene_light.h"
+#include "sasr/shiny.h"
 
 #define TRACK_PTR    0x02114718u
 #define SCENE_PTR    0x027E0188u
@@ -301,6 +302,7 @@ void hle_scene_render(Cpu *c)
     s_in_render = 1;
     sasr_hqtrack_scene_begin();
     sasr_light_scene_begin();
+    sasr_shiny_scene_begin();
     O_01FFF010(c);
     s_in_render = 0;
     order_restore();
@@ -346,10 +348,13 @@ static void inst_draw_tagged(Cpu *c)
     u8 tag = sasr_hqtrack_inst_begin(inst);
     u8 old = g_sasr_gx_tag;
     g_sasr_gx_tag = (u8)(old | tag);
+    int mesh = sasr_shiny_inst_begin(inst);
     O_020395E0(c);
     g_sasr_gx_tag = old;
+    if (mesh) sasr_shiny_mesh_end(inst);
     sasr_hqtrack_inst_end();
     sasr_light_inst_end(inst);
+    sasr_shiny_inst_end(inst);
 }
 
 void hle_inst_draw(Cpu *c)

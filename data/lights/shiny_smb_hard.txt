@@ -1,0 +1,7 @@
+# landmarks (scripts/shiny_casters.py)
+cast 9545 1637 -3234 595 1445
+cast 8189 1643 -3174 666 1445
+cast -40 423 -3226 462 1
+cast 2674 4077 -9 734 3831
+cast 3327 4077 -9 734 3831
+# end of landmarks

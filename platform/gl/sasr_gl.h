@@ -85,6 +85,8 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
 #define GL_NOTEQUAL 0x0205
 #define GL_KEEP 0x1E00
 #define GL_REPLACE 0x1E01
+#define GL_INCR_WRAP 0x8507
+#define GL_DECR_WRAP 0x8508
 #define GL_ELEMENT_ARRAY_BUFFER 0x8893
 #define GL_STATIC_DRAW 0x88E4
 #define GL_UNSIGNED_SHORT 0x1403
@@ -153,6 +155,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, glStencilFunc, (GLenum, GLint, GLuint)) \
     X(void, glStencilMask, (GLuint)) \
     X(void, glStencilOp, (GLenum, GLenum, GLenum)) \
+    X(void, glStencilOpSeparate, (GLenum, GLenum, GLenum, GLenum)) \
     X(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)) \
     X(void, glTexParameteri, (GLenum, GLenum, GLint)) \
     X(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) \

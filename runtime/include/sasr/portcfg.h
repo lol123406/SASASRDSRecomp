@@ -25,6 +25,10 @@ enum {
     SASR_VID_MAP_FOLLOW,    /* high resolution minimap: 0 whole course, 1 follows the player */
     SASR_VID_MAP_SIZE,      /* race minimap size: 0 small, 1 medium, 2 large */
     SASR_VID_LIGHTING,      /* scene lighting (sasr/scene_light.h): 0 off, 1 low, 2 high */
+    SASR_VID_SHADOW_RACERS, /* the shiny mode's parts (sasr/shiny.h), 0 off, 1 on each: racers' real shadows */
+    SASR_VID_SHADOW_TRACK,  /* shadows of track landmarks */
+    SASR_VID_REFLECTIONS,   /* highlights and reflections on vehicles */
+    SASR_VID_REFL_FILTER,   /* these: 0 pixellated, 1 filtered */
     SASR_VID_COUNT
 };
 

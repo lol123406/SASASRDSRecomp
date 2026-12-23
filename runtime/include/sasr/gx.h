@@ -84,7 +84,8 @@ const SasrGxPoly *sasr_gx_build_poly(u32 i);   /* polygon i of the list being bu
 /* A native draw: something the renderer draws itself at this point of the list, with the game's
  * camera at that moment (e.g. the APK track model). Polygons it replaces are tagged GXP_REPLACED. */
 enum { SASR_GXN_TRACK = 1,
-       SASR_GXN_CAMERA = 2 };  /* draws nothing: the scene camera, for lighting (sasr/scene_light.h) */
+       SASR_GXN_CAMERA = 2,    /* draws nothing: the scene camera, for lighting (sasr/scene_light.h) */
+       SASR_GXN_SHINY = 3 };   /* draws nothing: the scene camera, for the shiny mode (sasr/shiny.h) */
 #define SASR_GX_MAX_NATIVE 4
 typedef struct {
     u32 kind;               /* SASR_GXN_* */
@@ -95,6 +96,30 @@ typedef struct {
     float world_to_view[16];/* row vectors (v' = v * M), from world units (fx32 / 4096) */
     float proj[16];         /* the projection as used for this list's polygons (widening included) */
 } SasrGxNative;
+
+/* Whole meshes (shiny mode, sasr/shiny.h): between sasr_gx_mesh_begin and _end every polygon sent is
+ * also kept as it was before clipping and culling, with view-space positions and normals: what
+ * shadow volumes and reflections need. Nothing the game can see changes. */
+enum { SASR_MESH_RACER = 1, SASR_MESH_TRACK /* scenery, through a filter */, SASR_MESH_GROUND /* a racer's drop shadow quad: the ground under it */ };
+#define SASR_GX_MESH_OBJS 48
+#define SASR_GX_MESH_POLYS 8192
+#define SASR_GX_MESH_VERTS (SASR_GX_MESH_POLYS * 4)
+typedef struct {
+    s32 x, y, w;            /* clip space, 20.12, as SasrGxVertex */
+    s32 v[3];               /* view space, 20.12 (world / 8) */
+    s16 o[4];               /* model space, as sent */
+    s8 n[4];                /* view-space normal x 127; 0 0 0 = none sent */
+} SasrGxMeshVertex;
+typedef struct {
+    u32 first;              /* index into SasrGxFrame.mvtx */
+    u8 count;               /* 3 or 4 */
+    u8 cls;                 /* RACER: material class given to sasr_gx_mesh_end (sasr/shiny.h), 0 = none;
+                               TRACK: number of the region it lies in */
+    u8 sides;               /* bit 1 front side drawn, bit 0 back side drawn */
+    u8 trans;               /* translucent */
+    u32 tex, pltt;
+} SasrGxMeshPoly;
+typedef struct { u32 first, count; u32 kind; } SasrGxMeshObj;     /* polygons */
 
 typedef struct {
     u32 npoly, nvtx;
@@ -111,6 +136,10 @@ typedef struct {
     SasrGxVertex vtx[SASR_GX_VTX_POOL];
     u32 nquad;
     SasrGxVertex quad[SASR_GX_MAX_QUADS][4];    /* as sent, before clipping */
+    u32 nmobj, nmpoly, nmvtx;
+    SasrGxMeshObj mobj[SASR_GX_MESH_OBJS];
+    SasrGxMeshPoly mpoly[SASR_GX_MESH_POLYS];
+    SasrGxMeshVertex mvtx[SASR_GX_MESH_VERTS];
 } SasrGxFrame;
 
 /* Widescreen: set by a renderer that shows the top screen's 3D wider than 4:3 (e.g. 16:9 -> 4096
@@ -138,6 +167,16 @@ extern u32 g_sasr_gx_peak[2];    /* debug: largest list (polygons, vertex RAM) s
 /* Adds a native draw to the list being built (n->at_poly, vp and proj are filled in here).
  * Returns 0 when the list has no room. */
 int sasr_gx_add_native(SasrGxNative *n);
+
+/* See SasrGxMeshObj. cls: material class per DIF_AMB command sent since the start (= the batches of
+ * the game's display lists, in order); NULL = 0. */
+void sasr_gx_mesh_begin(u32 kind);
+/* After a begin of kind TRACK: keep only polygons with their middle in one of n spheres (view space
+ * centre, radius) and at least one vertex above that sphere's plane (view space normal, distance). Read
+ * until the end. */
+typedef struct { float c[3], r, plane[4]; int id; } SasrGxMeshRegion;
+void sasr_gx_mesh_filter(const SasrGxMeshRegion *reg, int n);
+void sasr_gx_mesh_end(const u8 *cls, int ncls);
 
 /* The list the renderers draw: the one most recently swapped in (at VBlank after SWAP_BUFFERS). */
 const SasrGxFrame *sasr_gx_render_frame(void);

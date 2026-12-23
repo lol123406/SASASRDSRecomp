@@ -59,6 +59,7 @@
 #include "sasr/apk.h"
 #include "sasr/hq.h"
 #include "sasr/scene_light.h"
+#include "sasr/shiny.h"
 #include "sasr/portcfg.h"
 #include "sasr/analog.h"
 #include "audio_sles.h"
@@ -530,7 +531,11 @@ static int load_rom_from_dir(const char *dir)
     if (g_sasr_light_bench > 0) g_sasr_light_level = SASR_LIGHT_HIGH;
     else g_sasr_light_bench = 0;
     snprintf(path, sizeof path, "%s/lights", dir);
-    sasr_light_init(path, light_data_dir());
+    const char *lights = light_data_dir();
+    sasr_light_init(path, lights);
+    /* Shiny mode (sasr/shiny.h), VIDEO SETTINGS; debug.sasr.shiny = 1 racer shadows + 2 track shadows + 4 reflections + 8 filtered. Data in the same folders. */
+    if (prop_int("debug.sasr.shiny", 0) > 0) g_sasr_shiny = prop_int("debug.sasr.shiny", 0) & SASR_SHINY_ALL;
+    sasr_shiny_init(path, lights);
     snprintf(path, sizeof path, "%s/input.txt", dir);
     if ((f = fopen(path, "rb"))) {
         static char script[16384];

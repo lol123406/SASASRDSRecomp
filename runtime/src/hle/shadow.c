@@ -12,12 +12,15 @@
  * The routine runs unchanged; only g_sasr_gx_tag is set around it. */
 #include "sasr/runtime.h"
 #include "sasr/gx.h"
+#include "sasr/shiny.h"
 
 void O_0203C608(Cpu *c);
 
 void hle_drop_shadow(Cpu *c)
 {
     g_sasr_gx_tag = GXP_DROP_SHADOW;
+    if (g_sasr_shiny & SASR_SHINY_RACERS) sasr_gx_mesh_begin(SASR_MESH_GROUND);
     O_0203C608(c);
+    if (g_sasr_shiny & SASR_SHINY_RACERS) sasr_gx_mesh_end(NULL, 0);
     g_sasr_gx_tag = 0;
 }

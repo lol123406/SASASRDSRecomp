@@ -52,7 +52,7 @@ ui bug: held items do not take into account device camera cutouts, like the s10+
 - frame interpolation for 120fps support
 - coloured scene lighting toggle for dramatic tracks, the three eggman tracks first (turbine loop, dark arsenal, thunder deck done, video settings > lighting; docs/SCENE_LIGHTING.md); must fit the low-fidelity DS visuals
 - optional graphics mode: glossy lighting on flat polygons, like the ps2 port of virtua racing
-- implement basic, low-res fitting eyecandy, like stencil shadows, tire tracks and ambient particles
+- implement basic, low-res fitting eyecandy, like stencil shadows (done as settings, docs/SHINY_MODE.md), tire tracks and ambient particles
 - natively port android models, textures and maps, toggleable
 - an achievement style popup for challenge unlocks
 - implement local multiplayer, i have 4 devices in close proximity so why not

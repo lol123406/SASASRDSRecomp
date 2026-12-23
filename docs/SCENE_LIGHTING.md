@@ -1,5 +1,7 @@
 # Scene lighting (Turbine Loop, Dark Arsenal, Thunder Deck; 2026-12-22)
 
+Related: shadows and reflections are separate settings, `docs/SHINY_MODE.md`.
+
 Optional coloured lights on top of the DS's baked colours. Off by default, visual only.
 User's art direction: it must fit the low-fidelity DS picture and **not** look like the PS2 Virtua Racing port
 (glossy, smooth light on flat polygons). That look may come later as a separate, optional graphics mode.

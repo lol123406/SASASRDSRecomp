@@ -16,6 +16,7 @@
 #include "sasr/analog.h"
 #include "sasr/hq.h"
 #include "sasr/scene_light.h"
+#include "sasr/shiny.h"
 #include "../gl/sasr_gl.h"
 #include "../gl/gl_renderer.h"
 #include "win_gl.h"
@@ -105,6 +106,16 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             sasr_portcfg_save();
             sasr_light_reload();
             SLOG_I("F8: scene lighting %s", k_name[g_sasr_light_level]);
+        }
+        if (wp == VK_F9 && !(lp & (1 << 30))) {      /* shiny mode: off, + racer shadows, + track shadows, + reflections, + their filter; re-reads its data */
+            int m = g_sasr_shiny == 0 ? 1 : g_sasr_shiny == 1 ? 3 : g_sasr_shiny == 3 ? 7 : g_sasr_shiny == 7 ? 15 : 0;
+            sasr_portcfg_set(SASR_VID_SHADOW_RACERS, m & 1);
+            sasr_portcfg_set(SASR_VID_SHADOW_TRACK, m >> 1 & 1);
+            sasr_portcfg_set(SASR_VID_REFLECTIONS, m >> 2 & 1);
+            sasr_portcfg_set(SASR_VID_REFL_FILTER, m >> 3 & 1);
+            sasr_portcfg_save();
+            sasr_shiny_reload();
+            SLOG_I("F9: racer shadows %s, track shadows %s, reflections %s%s", m & 1 ? "on" : "off", m & 2 ? "on" : "off", m & 4 ? "on" : "off", m & 8 ? ", filtered" : "");
         }
         s_keys |= key_bit(wp);
         return 0;
