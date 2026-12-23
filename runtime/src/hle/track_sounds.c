@@ -67,7 +67,7 @@ void sasr_track_sounds_load(const char *name)
     s_values = d + 8 + n * sizeof(Cue);
     s_nvalue = (size - 8u - n * (u32)sizeof(Cue)) / 4u;
     for (u32 i = 0; i < n; i++)
-        if (s_cue[i].first > s_nvalue || s_cue[i].n > s_nvalue - s_cue[i].first || s_cue[i].falloff > 4u || (s_cue[i].how == AMBIENT && s_cue[i].n < 3u)) {
+        if (s_cue[i].first > s_nvalue || s_cue[i].n > s_nvalue - s_cue[i].first || s_cue[i].falloff > OTHERS || (s_cue[i].how == AMBIENT && s_cue[i].n < 3u)) {
             SLOG_W("tracks: %s: bad cue %u", p, i);
             return;
         }

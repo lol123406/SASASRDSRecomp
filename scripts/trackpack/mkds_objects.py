@@ -39,7 +39,10 @@ Prop = namedtuple('Prop', 'kind file behaviour pos axes variant params poses fir
 # sounds: mkds_sounds.Cue
 # floor: triangles in the object's own space that move with it (collision; mkds_convert gives them numbers)
 NEAR, HAUNT, CHOMP, LINK = 1, 2, 3, 4   # motion starts as the player comes near; follows the player; chases it; its chain
-Sets = namedtuple('Sets', 'how centre radius facing cosine', defaults=(0, -1))  # MKDS units, degrees; LINK: cosine = share
+DIVE, SUN, SHOT = 5, 6, 7   # where a racer falls into the water; the sun waits for racers; as the sun reaches a step of its round
+Sets = namedtuple('Sets', 'how centre radius facing cosine', defaults=(0, 0, -1))  # MKDS units, degrees; LINK: cosine = share
+# centre of DIVE: (how far below the surface, group, 1: the level is that of the first WATER, 1: for the others' racers), of SHOT:
+# (0, step, 0 or 1: every other round)
 OBJECT = 176                # bytes of a placement in the table
 MOST = 160                  # placements per course (track_objects.c)
 LIMIT = 7.9                 # largest vertex coordinate in a list
@@ -93,7 +96,8 @@ def turned(rot, size):
     return out
 
 
-def collect(folder, s, donors, faces=()):
+def collect(folder, s, donors, faces=(), falls=()):
+    """falls: (variant, height) of the course's deadly planes."""
     """-> [Prop] in MKDS units, drawing order."""
     out = []
     has = lambda f: find(folder, f).exists()
@@ -119,8 +123,42 @@ def collect(folder, s, donors, faces=()):
                                       sizes(donors).get(kind, (0, (0, 0, 0))), ways, ground) if not p.file or p.file in mkds_sparks.SPARKS or has(p.file)]
             heard = {f: next(p for p in made if p.file == f) for f in {p.file for p in made}}
             out += [p._replace(sounds=mkds_sounds.cues(p, param, heard[p.file] is p)) for p in made]
+    out += splashes(folder, s, falls)
     out = [q for p in out for q in rig(p, folder)]
     return out + [q for p in out for q in shadow(p, ground, s)]
+
+
+def splashes(folder, s, falls):
+    """What a kart does to the water, or lava, it falls into (func_0208d978): one for the player, with the wave, and two that the
+    others share. They wait at the course's water level; the port moves them."""
+    at = next(((k, p) for k, p, *_ in rows(s) if k in (1, 5, 0xE, 0xF)), None)
+    path = folder / 'MapObj/water_efct.nsbca'
+    if not at or not path.exists() or not find(folder, 'water_efct').exists():
+        return []
+    kind, pos = at
+    count, big = len(mkds_anim.joints(path, m.nsbmd.load(find(folder, 'water_efct'))[0][0])), 0.7 if folder.name.startswith('old_koopa_agb') else 1
+    near = {v for v, y in falls if v in (1, 2) and kind != 1 and -40 < y - pos[1] < 2}
+    depth = 0 if any(v in (1, 2) and abs(y - pos[1]) < 2 for v, y in falls) else 10
+    out = []
+    for group in range(3):
+        sets = Sets(DIVE, (depth, group, int(kind == 1), int(group > 0)))
+        mine = [p for i, e in enumerate((0x37, 0x38) if count == 32 else (0x39,)) for p in burst(kind, pos, e, 10 * group + i, sets)]
+        if not group:
+            mine.append(Prop(kind, 'water_efct~water_efct', STILL, pos, mo_scale(big), 0, Rig([0, *range(count)], FADE),
+                             [None] + [mo.pose()] * count, step=1, sets=sets))
+        if near:                        # only some planes have a sound
+            mine[0] = mine[0]._replace(sounds=(mkds_sounds.Cue(mkds_sounds.SHOT, 0xCE if 1 in near else 0x15D, 5 if group else 0, mkds_sounds.FIXED, (1,)),))
+        out += mine
+    return out
+
+
+def burst(kind, pos, effect, seed, sets, starts=(1,), whole=0):
+    """The drops or rings of a particle effect at a place on the water, at these steps of a motion of so many (0: as many as it takes)."""
+    for i, start in enumerate(starts):
+        for file, flat, size, late, poses in mkds_sparks.burst(effect, seed + 100 * i, mo.pose):
+            track = [None] * (start + late) + poses
+            axes = [(size, 0, 0), (0, 0, -size), (0, size, 0)] if flat else mo_scale(size)
+            yield Prop(kind, file, STILL if flat else FACE, pos, axes, 0, (), track + [None] * max(whole - len(track), 1), step=2, sets=sets)
 
 
 def find(folder, file):
@@ -240,11 +278,11 @@ def rig(p, folder):
             track, step = [poses[0]] * 2, 1
         else:
             track, step = [poses[min(f, len(poses) - 1)] for f in p.params.frames], p.params.step
-            if p.file == SPLASH:        # fades as it spreads
+            if p.file.startswith('water_efct~'):        # fades as it spreads
                 track = [k[:8] + (k[8] | f // FADE,) for k, f in zip(track, p.params.frames)]
         out.append(p._replace(file=f'{p.file}#{"_".join(map(str, meshes))}', behaviour=PART, params=(), poses=track, step=step, hit=None, sounds=(),
                               first=p.first if len(track) == len(p.poses or ()) else 0, owner=len(out), ride=None, floor=(),
-                              sets=p.sets if p.sets and len(track) == len(p.poses or ()) else None))
+                              sets=p.sets if p.sets and (len(track) == len(p.poses or ()) or p.sets.how == SUN) else None))
     return out
 
 
@@ -362,12 +400,13 @@ def hazard(kind, pos, rot, size, path, param, n, group, ways, ground=lambda *p: 
                             hit=hit if not i else hit._replace(shape=0)))
         return out
     if kind == 0x1AD and path:
-        poses, balls, fast = mo.sun(path, n, lambda *p: (ground(*p) or (None,))[0])
-        frames, at = [], 0
-        for v in fast:
-            frames.append(at := (at + v) % 180)
-        return [prop('sun', FACE, poses=poses, step=2, params=Rig(frames, 4))] + \
-               [q for p in balls for q in [prop('ef_sun', FACE, axes=mo_scale(0.9), poses=p, step=3, hit=Hit(SPHERE, SPIN, 0, 0, (10, 0, 0), 0))]
+        poses, stops, balls = mo.sun(path, n, lambda *p: (ground(*p) or (None,))[0])
+        if len(stops) > 6:
+            raise ValueError('the sun waits at too many places')
+        return [prop('sun', FACE, poses=poses, step=2, params=Rig(list(range(180)), 4), sets=Sets(SUN, tuple(stops)))] + \
+               [q for at, turn_about, p in balls for q in
+                [prop('ef_sun', FACE, axes=mo_scale(0.9), poses=[None] + p + [None], step=3, hit=Hit(SPHERE, SPIN, 0, 0, (10, 0, 0), 0),
+                      sets=Sets(SHOT, (0, at, turn_about)))]
                 + trail(prop, 'ef_flame', 5, 42, 6 * 16 / FX / 2, 1.1, 0.25)]
     if kind == 0x1A3 and path:
         poses = mo.walker(path, param[0])
@@ -406,8 +445,10 @@ def hazard(kind, pos, rot, size, path, param, n, group, ways, ground=lambda *p: 
         for i in (seen[0], seen[-1]):
             for k in range(39):
                 waves[i + k], frames[i + k] = mo.pose(poses[i][0], 0, poses[i][2]), k
+        spray = [q._replace(poses=[k and mo.pose(k[0] + poses[i][0], k[1], k[2] + poses[i][2], *k[3:]) for k in q.poses])
+                 for i in (seen[0], seen[-1]) for e in (0x40, 0x41) for q in burst(kind, pos, e, i + e, near, (i,), len(poses))]
         return [prop('bakubaku', STILL, pos, axes, poses=poses, step=2, sets=near),
-                prop(SPLASH, STILL, pos, turned(rot, (5.5,) * 3), poses=waves, step=2, sets=near, params=Rig(frames, FADE))]
+                prop(SPLASH, STILL, pos, turned(rot, (5.5,) * 3), poses=waves, step=2, sets=near, params=Rig(frames, FADE)), *spray]
     if kind == 0x140:
         return [prop('chandelier', CARD, pos, params=Rig(list(range(361)), 6), poses=[mo.pose()] * 361, step=361, first=n * 97 % 361)]
     if kind in (0x151, 0x152):
@@ -459,7 +500,8 @@ def platform(kind, pos, rot, size, path, param, n, prop, group):
         poses = [mo.pose(pitch=-a) for a in mo.drawbridge(*param[:4])]
         frames = [min(round(-2 * k[4]), 89) for k in poses]
         return [prop('bridge', STILL, pos, axes, poses=poses, step=5, params=Rig(frames, 5), ride=(PLATE, 90 * size[0], -50 * size[2], 350 * size[2]),
-                     floor=sheet(90, -50, 350, 0))]
+                     floor=sheet(90, -50, 350, 0),     # a slab: its end and sides stop karts, a little below the road on it
+                     hit=Hit(BOX, SOLID, 0, 0, (90 * size[0], 10 * size[1], 175 * size[2]), -20 * size[1], 0, 175 * size[2]))]
     if kind == 0xCD:
         shape, (a, b, c) = group
         poses = [mo.pose(yaw=v) for v in mo.turner(*param[:5])]
@@ -605,10 +647,10 @@ def lamp(n):
 def meshes_of(folder, file, letters, images, pals):
     """-> ([(material, primitives)], {place in that list: [materials of the variants]})."""
     if file in mkds_sparks.SPARKS:
-        mat, prims, image, pal, _ = mkds_sparks.mesh(folder.parent.parent / 'MainEffect.carc.d/RaceEffect.spa', file, next(letters))
+        mats, prims, image, pal = mkds_sparks.mesh(folder.parent.parent / 'MainEffect.carc.d/RaceEffect.spa', file, next(letters))
         images.append(image)
         pals.append(pal)
-        return [(mat, prims)], {0: [mat] * len(looks(folder, file))}
+        return [(mats[0], prims)], {0: mats}
     model, textures, palettes, swaps = load(folder, file)
     mats, oimages, opals = m.materials(model, textures, palettes, 16, solid=True)
     if None in mats:
@@ -641,8 +683,10 @@ def meshes_of(folder, file, letters, images, pals):
         if looks(folder, file):
             swap = lambda f: next(mats[k[1]] for k in reversed(swaps[mi][1]) if k[0] <= f) if mi in swaps else mat
             turns[len(meshes)] = [swap(k.frame) for k in looks(folder, file)]
-        if file.startswith(SPLASH):
-            fade = mkds_anim.fades(find(folder, file).with_name('bk_wave.nsbma')).get(model.mats[mi].name, [31] * 39)
+        if file.startswith('water_efct~'):
+            path = find(folder, file).with_name(re.split('[~#]', file)[1] + '.nsbma')
+            fade = mkds_anim.fades(path) if path.exists() else {}
+            fade = fade.get(model.mats[mi].name, [31] * max(map(len, fade.values()), default=39))
             turns[len(meshes)] = [dict(mat, poly_attr=mat['poly_attr'] & ~0x3F1F0000 | (0x3A + mi) << 24 | max(a, 1) << 16) for a in fade[::FADE]]
         meshes.append((mat, [(typ, [(place(p), st, c) for p, st, c in vs]) for typ, vs in prims]))
     return meshes, turns
@@ -720,8 +764,9 @@ def write(objects, folder, scale, images, pals, letters, first_floor=0):
     length = struct.unpack_from('<I', dl, 0x4B8)[0]
     if len(dl) != 0x4BC + length:
         raise ValueError('sliding textures on objects')
-    if struct.unpack_from('<I', dl, 0x42C)[0] > 63:
-        raise ValueError('too many object materials')
+    if struct.unpack_from('<I', dl, 0x42C)[0] > 63:        # the game's index of materials by name, full in many a chunk; the port
+        dl = bytearray(dl)                                 # needs its last entry (MARK)
+        struct.pack_into('<I', dl, 0x42C, 63)
     table = bytearray(struct.pack('<4I', MAGIC, room * 4, len(spans), len(objects)))
     for a, e in spans:
         table += struct.pack('<2I', starts[a], starts[e])
@@ -740,6 +785,8 @@ def write(objects, folder, scale, images, pals, letters, first_floor=0):
             params = struct.unpack('<2i', struct.pack('<2f', size / models[k.file][2], 1 / (models[k.file][2] * scale)))
         if o.behaviour == TRAIL:
             params = [*params[:2], *(round(v) for v in (params[2] * scale * FX * 256, params[3] * FX, params[4] * FX)), params[5]]
+        if o.sets and o.sets.how == SUN and o.behaviour != PART:
+            params = o.sets.centre
         if o.behaviour == WATER:
             params = [round(p * scale * FX) for p in params[:2]] + list(params[2:])
         hit = o.hit or Hit(0, 0, 0, 0, (0, 0, 0), 0)
@@ -759,8 +806,15 @@ def write(objects, folder, scale, images, pals, letters, first_floor=0):
         table += struct.pack('<3I', first_floor if o.floor else 0, len(o.floor), floors + len(corners) if o.floor else 0)
         sets = o.sets or Sets(0, (0, 0, 0), 0, 0, 0)
         flip = round(o.flip * scale * FX) if sets.how == CHOMP else (count if o.flip else 0) | o.flip << 8
-        table += struct.pack('<7i', sets.how, *(round(v * scale * FX) for v in (sets.centre[0], sets.centre[2], sets.radius)),
-                             round(sets.facing * 65536 / 360) & 0xFFFF, round(sets.cosine * FX), flip)
+        if sets.how == DIVE:
+            depth, group, moves, others = sets.centre
+            table += struct.pack('<7i', sets.how, round(depth * scale * FX), group,
+                                 next(k for k, q in enumerate(objects) if q.behaviour == WATER) + 1 if moves else 0, others, 0, flip)
+        elif sets.how in (SUN, SHOT):
+            table += struct.pack('<7i', sets.how, *(sets.centre if sets.how == SHOT else (0, 0, 0)), 0, 0, flip)
+        else:
+            table += struct.pack('<7i', sets.how, *(round(v * scale * FX) for v in (sets.centre[0], sets.centre[2], sets.radius)),
+                                 round(sets.facing * 65536 / 360) & 0xFFFF, round(sets.cosine * FX), flip)
         first_floor += len(o.floor)
         for t in o.floor:               # as the pieces' vertices, but finer
             corners += struct.pack('<9i', *(round(c / size * (1 << 20)) for p in t for c in p))

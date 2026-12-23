@@ -15,6 +15,7 @@
  *               its logic and the race camera update 0x02039C84) is left alone. */
 #include <math.h>
 #include "sasr/runtime.h"
+#include "sasr/track_registry.h"
 #include "sasr/analog.h"
 #include "sasr/portcfg.h"
 #include "sasr/touchpad.h"
@@ -102,6 +103,17 @@ void hle_mtx_lookat(Cpu *c)
 {
     if (c->ret != RET_SCENE_LOOKAT) { O_020CD078(c); return; }
     camera_step();
+    s32 v[6];
+    for (u32 i = 0; i < 3; i++) { v[i] = (s32)rd32(c->r[0] + 4u * i); v[3 + i] = (s32)rd32(c->r[2] + 4u * i); }
+    if (sasr_track_camera_held(v, v + 3)) {
+        u32 sp = c->r[13], at = sp - 24u;
+        for (u32 i = 0; i < 6; i++) wr32(at + 4u * i, (u32)v[i]);
+        c->r[13] = c->r[0] = at;
+        c->r[2] = at + 12u;
+        O_020CD078(c);
+        c->r[13] = sp;
+        return;
+    }
     float pitch = sasr_track_view_pitch();
     if (s_cam_yaw == 0.0f && pitch == 0.0f) { O_020CD078(c); return; }
     u32 eye = c->r[0], tgt = c->r[2];

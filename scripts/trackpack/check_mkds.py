@@ -87,7 +87,7 @@ def check_sounds(mods, name, objects):
     assert d[:4] == b'MKSC' and n <= 256, name
     for how, thing, clip, falloff, flags, first, count in struct.iter_unpack('<7I', d[8:8 + 28 * n]):
         v = values[first:first + count]
-        assert clip in clips and falloff <= 4 and flags < 8 and len(v) == count, name
+        assert clip in clips and falloff <= 5 and flags < 8 and len(v) == count, name
         if how == ms.AMBIENT:
             assert count == 3, name
             continue

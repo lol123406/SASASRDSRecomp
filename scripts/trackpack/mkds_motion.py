@@ -839,22 +839,20 @@ def haunts(seed, levels, lives=5):
 
 
 def sun(path, seed, floor):
-    """UpdateSun and UpdateSunFireball with the times of a time attack: from place to place; at some it swings round and drops two
-    fireballs that hop about for a while. floor(x, y, z) -> height of the ground below. -> (poses, [poses of each fireball])"""
-    f, r, out, shots, fast, spins = Follower(path, 60.0), random.Random(seed), [], [], [], 1.0
+    """UpdateSun and UpdateSunFireball: from place to place; at some it waits for a racer (the port does), swings round and drops
+    two fireballs that hop about for a while. floor(x, y, z) -> height of the ground below. -> (poses of a round, [the steps at which
+    it waits], [(step, 0 or 1: every other round, poses) of each fireball])"""
+    f, r, out, shots, stops = Follower(path, 60.0), random.Random(seed), [], [], []
 
-    def stay(n, circle=None, hot=False):
-        nonlocal spins
+    def stay(n, circle=None):
         for k in range(n):
-            spins = min(spins + 0.1, 8) if hot else max(spins - 0.1, 1)
-            fast.append(int(spins))
             out.append(pose(*f.line) if circle is None else circle(k))
     while True:
         while not f.advance():
             stay(1)
         stay(1)
         if f.origin.wait:
-            stay(f.origin.wait)
+            stops.append(len(out) - 1)
             at, grow, turn_ = f.line, 0, 0
 
             def circle(k):
@@ -862,14 +860,14 @@ def sun(path, seed, floor):
                 turn_, grow = turn_ + 0xE39, min(grow + 0x222, 0x10000)
                 t = 20 - 20 * math.cos(grow * math.tau / 65536)
                 return pose(at[0], at[1] + t * math.sin(turn_ * math.tau / 65536), at[2], yaw=t * math.cos(turn_ * math.tau / 65536))
-            aim = r.uniform(0, math.tau)
-            shots += [(len(out) + 6, at, aim), (len(out) + 37, at, aim + math.pi)]
-            stay(37, circle, True)
-            stay(60 + 30, lambda k: circle(k + 37))
+            for turn_about in range(2):
+                aim = r.uniform(0, math.tau)
+                shots += [(stops[-1] + 6, turn_about, at, aim), (stops[-1] + 37, turn_about, at, aim + math.pi)]
+            stay(37 + 60 + 30, circle)
         if not f.segment and len(out) > 1:
             break
-    n, balls = len(out), []
-    for t, at, aim in shots:
+    balls = []
+    for t, turn_about, at, aim in shots:
         x, y, z = at[0], at[1] - 30, at[2]
         start, vx, vy, vz, rest, left, flight = (x, z), 2 * math.sin(aim), 0.0, 2 * math.cos(aim), 0, 450, []
         while left > 0:
@@ -889,5 +887,5 @@ def sun(path, seed, floor):
                         vx, vz = -vx, -vz
             size = 1 + 0.15 * math.sin(math.pi * (len(flight) % 50) / 50)       # effect 0x35
             flight.append(pose(x, y, z, roll=-7.2 * len(flight) % 360, wide=size, high=size))
-        throw(balls, n, t, flight)
-    return out, balls, fast
+        balls.append((t, turn_about, flight))
+    return out, stops, balls

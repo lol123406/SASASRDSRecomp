@@ -217,7 +217,7 @@ built-in menus: regenerate.)
   - The game's hit test wants corners and normal to agree (counter-clockwise from the normal's side) and misses long thin triangles.
   - Checked on host: AI races on Bowser's Castle, Tick-Tock Clock, Delfino Square, Pinball: progress slightly under the old pack's on some,
     at most one fall per racer; pause; `tc` of the other 28 tracks unchanged. Not seen: a kart hit by a flipper.
-  - Block sides and turning karts on gears: see "details" below. The raised drawbridge has no sides.
+  - Block sides and turning karts on gears: see "details" below. The raised drawbridge is a solid slab since "Water splashes".
 - **Map objects, fourth part: the missing objects (2026-12-23, host-verified; app and packs together):**
   - Added: ghosts (follow the player, fade), mansion coffin with bats, the bats of the pyramid, Cheep Cheep leaping over the boardwalk,
     swinging chandelier and pictures, the walking trees' feet, the drawbridge's frame and chains, the desert's sun with flames
@@ -237,7 +237,7 @@ built-in menus: regenerate.)
     `sound/snd_fx.c` mixes up to 24 clips beside the DS channels: the game's own effects lose no channel, the guest sees nothing.
     They follow the effects volume of the options, and are held when the race is paused.
   - Level: `LEVEL` in `snd_fx.c` (1.4). `SASR_LOG_SOUNDS=1` logs every clip that starts.
-  - Not there: a vehicle's horn after a star hit it (ours do not hop), the cheering figures of Delfino Square, water splashes, kart surface sounds.
+  - Not there: a vehicle's horn after a star hit it (ours do not hop), the cheering figures of Delfino Square, kart surface sounds.
 - **Map objects, details (2026-12-23, host-verified; app and packs together, object record unchanged but a new behaviour TRAIL):**
   - Piranha Plants run `UpdatePakkun` whole (`mkds_motion.piranha`): bob, turn, lift the head, swell, spit at frame 10 of the mouth's animation.
   - Flying fire is MKDS's own particle pictures (`mkds_sparks.py` reads `MainEffect/RaceEffect.spa`): files `ef_*`. TRAIL objects
@@ -247,14 +247,27 @@ built-in menus: regenerate.)
   - Gears turn racers: the lasting heading is the matrix at racer **+0xD8** (3 x 3, level); the game makes +0xFC of it every update, a turn
     written only there is lost. `sasr_track_objects_carry` returns the turn. The sides of Bowser's Castle's blocks push racers out (BOX hit below the top).
   - Sounds at the step an object appears or goes were lost (it is hidden between a hidden sample and the next): `cues` moves them to a visible step.
-  - `water_efct` in most courses is the splash of a kart that falls in, not scenery. Not there: that splash, particles of the fish's splash,
-    the sun waiting for racers (it keeps time-attack timing), object kinds 0x2 and 0x8.
+  - `water_efct` in most courses is the splash of a kart that falls in, not scenery. Not there: object kinds 0x2 and 0x8.
 - **Fog (2026-12-23, host-verified; app and packs together):** `mkds_sky.fog`. Four retail courses have it (STAG +5: Luigi's Mansion, Desert Hills,
   Rainbow Road, Choco Mountain) and ten of CTGP.
   - Colour, start and slope go into LevelProperties. MKDS stores 256 depth steps per unit, SASR about 816 for the same way, and slopes are powers
     of two, so the course's curve (three kinds, `InitRaceFog`) is sampled anew: `.trk` line `fog` = 32 densities.
   - `place_fog` (track_registry.c, from the sky hook) writes them each frame and puts the game's own table (0, 4 ... 124) back on tracks without.
   - Materials keep their fog bit, also the sky's: the mansion's windows glow in the mist. Start lines of the mansion and Desert Hills match DeSmuME's.
+- **Water splashes, waiting sun, solid drawbridge (2026-12-23, host-verified; app and packs together):**
+  - *Splash:* object kinds 0x5, 0xE, 0xF give the course's water or lava level (beach: the moving sheet). `splashes()` adds three groups per
+    course with the sets kind DIVE: the player's (wave model + particles) and two the others share (particles only, as MKDS). `follow` /
+    `dive` in track_objects.c see a racer cross the surface at more than 2 units a step, move a group there and start it. Sounds 0xCE
+    (water) and 0x15D (lava) only where the course's deadly planes are of variant 1 or 2 (`falls`).
+  - Particles are MKDS's own effects (RaceEffect.spa 0x37, 0x38, 0x39 lava, 0x40 and 0x41 fish), simulated by `mkds_sparks.burst`.
+  - The camera stays where it was until the kart is put back (`sasr_track_camera_held` in the LookAt hook; units there are not the world's).
+  - `under_water` (mkds_convert.py) puts deadly planes over water 60 units below it: the game fades out near one, before the kart got there.
+  - *Sun:* `shine`: sets out when a racer is in lap 2 (laps are counted from the nav point, racer +0xB50), waits at its places until one is
+    within 1200 units; its fireballs (sets kind SHOT) start at steps of its round, two sets that take turns.
+  - *Drawbridge:* BOX hit whose axes tilt with the pose (`Hot.tilted`), top 10 units below the road on it.
+  - The header's material index of the object chunk is cut at 63 entries: the port needs the last one (MARK), nothing reads it for objects.
+  - Checked: drops into the water on 13 tracks (one splash each, right height and sound), AI races old against new packs on 10, slab at
+    both ends of the bridge's motion, 115 packs validated. Speed on devices not measured.
 - **Broken CTGP courses (seen 2026-12-22, older than the skies):** ct_41, 4a, 52, 65, 7b, 7e, 84 show missing or turned
   roads. Likely cause: course models of several nodes, whose transforms `render()` ignores; `mkds_sky.parts()` already walks them.
   Also, with all five CTGP packs in one mod folder (75 tracks) several `-dbgtrack` names load a native track; one pack at a time works.

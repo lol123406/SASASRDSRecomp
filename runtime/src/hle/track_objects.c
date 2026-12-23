@@ -10,13 +10,16 @@
  *           along the object's x and z, carries (DISC ...) and its 3 sizes, first triangle and triangles of its floor in the
  *           track's collision (tc), offset of their corners in the table (3 x 3 fx20 each, the piece's space),
  *           what sets it off (NEAR ...), centre x and z and radius of that (fx32, world), facing (65536 a turn), cosine of the
- *           angle about it (fx12; LINK: share of the ball's way), flip-book (pictures | steps per picture << 8; CHOMP: reach)};
+ *           angle about it (fx12; LINK: share of the ball's way), flip-book (pictures | steps per picture << 8; CHOMP: reach)
+ *           (DIVE: how far below the surface (fx32, world), its group, 1 + the WATER that sets the level (0: its own height),
+ *           1: for the others' racers; SHOT: step of the sun's round, 0 or 1: every other round)};
  *   motion {steps, steps between keys, keys, 0; key {x, y, z (fx32, added to the position), yaw (cards: shift to the
  *           side, 1/64 units), pitch, roll (65536 a turn), width (0: hidden), height (fx12), texture | depth << 8 (1/32; 0: as wide)}}.
  * Each frame the room gets, per object: MTX_PUSH, MTX_MULT_4x3 (axes, position), a copy of the piece, MTX_POP; the header's
  * list size is set to what was written. Movement is a function of the track's animation clock (60 Hz steps, stops
  * while paused), taken from Mario Kart DS's own code (github.com/SMarioMan/mkds). */
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include "sasr/runtime.h"
 #include "sasr/track_registry.h"
@@ -34,7 +37,9 @@ enum { STILL, CARD, WATER, SWAY, FACE, PART, TRAIL };    /* PART hangs on the ob
 enum { SPHERE = 1, POST, BOX };
 enum { SPIN = 1, SOLID, BUMP, CRUSH };
 enum { DISC = 1, LOG, PLATE };
-enum { NEAR = 1, HAUNT, CHOMP, LINK };   /* motion starts as the player comes near; follows the player; chases it; its chain */
+enum { NEAR = 1, HAUNT, CHOMP, LINK, DIVE, SUN, SHOT };  /* motion starts as the player comes near; follows the player; chases it; its
+ * chain; starts where a racer falls into the water; waits for racers on its way (parameters: the steps at which); starts as the sun
+ * reaches a step */
 enum { KNOCKED = 1, FLAT, BROKEN, HEAD, GONE };
 
 #define UNIT 1.6f                       /* world units per MKDS unit */
@@ -81,6 +86,12 @@ static u32 s_player;                    /* the player's racer */
 /* The Chain Chomp on its stake (UpdateWanwanState0-3), MKDS units: how far it is off its usual round. */
 static struct { u32 state, frames, tick, began; float x, z, vx, vz, tx, tz, dx, dz, yaw; } s_chomp;
 
+/* The desert's sun (UpdateSun): the step of its round, whole rounds, frame of its flames and how fast they run. */
+static struct { u32 tick, at, from, round, frame; float speed; } s_sun;
+
+/* The racers as they were a step ago. */
+static struct { u32 racer, tick, going, nav, laps; float x, y, z; } s_run[16];
+
 static float s16_at(u32 a) { return (float)(s16)rd16(a); }
 
 static float turn_to(u32 a, u32 b, float f)
@@ -88,6 +99,8 @@ static float turn_to(u32 a, u32 b, float f)
     s16 from = (s16)rd16(a), way = (s16)(rd16(b) - rd16(a));
     return ((float)from + (float)way * f) * TURN;
 }
+
+static int starts(u32 sets) { return sets == NEAR || sets == DIVE || sets == SHOT; }     /* its motion runs once, from BEGAN on */
 
 /* The pose of an object at a step; 0 while it is hidden. */
 static int pose_at(u32 table, u32 o, u32 tick, Pose *p)
@@ -99,7 +112,8 @@ static int pose_at(u32 table, u32 o, u32 tick, Pose *p)
     track += table;
     u32 steps = rd32(track), every = rd32(track + 4u), n = rd32(track + 8u);
     u32 t = (tick + rd32(o + 84u)) % steps;
-    if (sets == NEAR) {
+    if (sets == SUN) t = rd32(o) == PART ? s_sun.frame % steps : s_sun.at % steps;
+    if (starts(sets)) {
         s32 since = (s32)(tick - rd32(o + BEGAN));
         t = rd32(o + BEGAN) && since > 0 && (u32)since < steps ? (u32)since : 0;
     }
@@ -190,7 +204,7 @@ static void facing(const Pose *p, const float *v, s32 *m)
 }
 
 /* Objects that do something to racers, as they stand at step s_hot_tick. */
-typedef struct { u32 o; float x, y, z, size[3], ax[2], az[2]; u32 shape, does; int down; } Hot;
+typedef struct { u32 o; float x, y, z, size[3], ax[2], az[2], up[3], rise[2]; u32 shape, does; int down, tilted; } Hot;
 static Hot s_hot[MOST];
 static u32 s_nhot, s_hot_tick, s_file, s_seen, s_table, s_first, s_objects;      /* the chunk, its table, its first object */
 
@@ -321,6 +335,7 @@ static void heat(u32 tick)
         for (u32 i = 0; i < 3; i++) h->size[i] = (float)(s32)rd32(o + 92u + 4u * i) / 4096.0f * (i == 1 ? p.high : w);
         if (!pose_at(t, o, tick - 1u, &q)) q = p;
         h->down = p.y < q.y - 1.0f;
+        h->tilted = 0;
         if (h->shape == BOX) {
             s32 m[9];
             for (u32 i = 0; i < 9; i++) m[i] = (s32)rd32(o + 20u + 4u * i);
@@ -330,6 +345,16 @@ static void heat(u32 tick)
             h->ax[0] = a > 0 ? (float)m[0] / a : 1; h->ax[1] = a > 0 ? (float)m[2] / a : 0;
             h->az[0] = b > 0 ? (float)m[6] / b : 0; h->az[1] = b > 0 ? (float)m[8] / b : 1;
             float aside = (float)(s32)rd32(o + 112u) / 4096.0f, ahead = (float)(s32)rd32(o + 116u) / 4096.0f;
+            Frame f;
+            if (p.pitch != 0 && rd32(o) == STILL && frame_at(t, o, tick, &f)) {      /* a raised drawbridge: its own axes in space */
+                float lift = (float)(s32)rd32(o + 104u) / 4096.0f;
+                h->tilted = 1;
+                h->ax[0] = f.ax[0]; h->ax[1] = f.ax[2]; h->az[0] = f.ax[6]; h->az[1] = f.ax[8];
+                h->rise[0] = f.ax[1]; h->rise[1] = f.ax[7];
+                for (u32 i = 0; i < 3; i++) h->up[i] = f.ax[3 + i];
+                h->x = f.at[0] + lift * f.ax[3]; h->z = f.at[2] + lift * f.ax[5];
+                h->y = f.at[1] + lift * f.ax[4] + aside * f.ax[1] + ahead * f.ax[7];
+            }
             h->x += aside * h->ax[0] + ahead * h->az[0];
             h->z += aside * h->ax[1] + ahead * h->az[1];
             if (h->does == BUMP && q.yaw == p.yaw) h->does = SOLID;      /* a flipper at rest */
@@ -343,9 +368,10 @@ static float depth(const Hot *h, float dx, float dy, float dz, float r, float *n
     float d = hypotf(dx, dz), in;
     *nx = d > 0.01f ? dx / d : 1; *nz = d > 0.01f ? dz / d : 0;
     if (h->shape == SPHERE) return h->size[0] + r - sqrtf(d * d + dy * dy);
-    if (fabsf(dy) > h->size[1] + r) return -1;
+    if (fabsf(h->tilted ? dx * h->up[0] + dy * h->up[1] + dz * h->up[2] : dy) > h->size[1] + r) return -1;
     if (h->shape == POST) return h->size[0] + r - d;
     float u = dx * h->ax[0] + dz * h->ax[1], v = dx * h->az[0] + dz * h->az[1];
+    if (h->tilted) { u += dy * h->rise[0]; v += dy * h->rise[1]; }
     float iu = h->size[0] + r - fabsf(u), iv = h->size[2] + r - fabsf(v);
     int side = iu < iv;
     in = side ? iu : iv;
@@ -354,10 +380,87 @@ static float depth(const Hot *h, float dx, float dy, float dz, float r, float *n
     return in;
 }
 
+/* The surface at a step: its place says how high, or the sheet of water that rises and falls. */
+static float level_of(u32 o, u32 tick)
+{
+    u32 sheet = rd32(o + 160u);
+    if (!sheet) return (float)(s32)rd32(o + 12u) / 4096.0f;
+    s32 p[6], m[12] = { 0 };
+    sheet = s_first + 4u * OBJ_WORDS * (sheet - 1u);
+    for (u32 i = 0; i < 6; i++) p[i] = (s32)rd32(sheet + 56u + 4u * i);
+    m[10] = (s32)rd32(sheet + 12u);
+    water(p, tick, m);
+    return (float)m[10] / 4096.0f;
+}
+
+/* The view from where the player went into the water, until it is put back on the road (MKDS: mEntryUpdateHold). */
+static struct { u32 since; int kept; s32 eye[3], target[3]; float level; } s_view;
+
+int sasr_track_camera_held(s32 *eye, s32 *target)
+{
+    if (!s_view.since) return 0;
+    if (!s_view.kept) {
+        memcpy(s_view.eye, eye, sizeof s_view.eye);
+        memcpy(s_view.target, target, sizeof s_view.target);
+        s_view.kept = 1;
+    }
+    memcpy(eye, s_view.eye, sizeof s_view.eye);
+    memcpy(target, s_view.target, sizeof s_view.target);
+    return 1;
+}
+
+/* Starts the splash of a racer that just fell through the surface (ApplyKartWaterDepth): the player's own, or the one of the
+ * others that has been still for longest. */
+static void dive(u32 r, u32 tick, float was, float x, float y, float z)
+{
+    u32 others = rd32(r + 0x834u) != 0, best = 0, group, end = s_first + 4u * OBJ_WORDS * s_objects, o;
+    float level = 0;
+    for (o = s_first; o < end; o += 4u * OBJ_WORDS) {
+        if (rd32(o + 148u) != DIVE || rd32(o + 164u) != others) continue;
+        if (!best) {
+            level = level_of(o, tick);
+            float at = level - (float)(s32)rd32(o + 152u) / 4096.0f;
+            if (was <= at || y > at) return;
+        }
+        if (!best || rd32(o + BEGAN) < rd32(best + BEGAN)) best = o;
+    }
+    if (!best) return;
+    if (!others) { s_view.since = tick ? tick : 1u; s_view.kept = 0; s_view.level = level; }
+    group = rd32(best + 156u);
+    for (o = s_first; o < end; o += 4u * OBJ_WORDS) {
+        if (rd32(o + 148u) != DIVE || rd32(o + 156u) != group) continue;
+        wr32(o + 8u, (u32)(s32)(x * 4096.0f));
+        wr32(o + 12u, (u32)(s32)(level * 4096.0f));
+        wr32(o + 16u, (u32)(s32)(z * 4096.0f));
+        wr32(o + BEGAN, tick ? tick : 1u);
+    }
+    if (getenv("SASR_LOG_HITS")) SLOG_I("objects: racer %08X into the water at %.0f %.0f %.0f", r, x, level, z);
+}
+
+/* Once a step for every racer: what it did since the last one. */
+static void follow(u32 r, u32 tick, float x, float y, float z)
+{
+    u32 a = 0, nav = rd32(r + 0xB50u);
+    while (a < 15u && s_run[a].racer && s_run[a].racer != r) a++;
+    u32 gone = tick - s_run[a].tick;
+    if (s_view.since && rd32(r + 0x834u) == 0 && (gone > 60u || y > s_view.level + 5.0f || tick - s_view.since > 240u)) s_view.since = 0;
+    if (s_run[a].racer != r || gone > 600u) {        /* another race */
+        s_run[a].racer = r; s_run[a].going = 0; s_run[a].laps = 0;
+    } else if (gone == 1u) {
+        float vy = (float)(s32)rd32(r + 0xA64u) / 4096.0f;
+        if (vy < -2.0f * UNIT && s_run[a].y - y < 60.0f) dive(r, tick, s_run[a].y, x, y, z);
+        if (s_run[a].nav > 20u && nav < s_run[a].nav / 4u && s_run[a].going > 600u) s_run[a].laps++;       /* not over the line at the start */
+        s_run[a].going += hypotf(x - s_run[a].x, z - s_run[a].z) > 1.0f;
+    }
+    s_run[a].tick = tick; s_run[a].nav = nav;
+    s_run[a].x = x; s_run[a].y = y; s_run[a].z = z;
+}
+
 int sasr_track_objects_touch(u32 r, u32 tick, int proof, float *nx, float *nz)
 {
     if (rd32(r + 0x834u) == 0) s_player = r;
     if (!ready(tick)) return SASR_TOUCH_NONE;
+    follow(r, tick, (float)(s32)rd32(r + 4u) / 4096.0f, (float)(s32)rd32(r + 8u) / 4096.0f, (float)(s32)rd32(r + 12u) / 4096.0f);
     float x = (float)(s32)rd32(r + 4u) / 4096.0f, y = (float)(s32)rd32(r + 8u) / 4096.0f + RACER, z = (float)(s32)rd32(r + 12u) / 4096.0f;
     float vx = (float)(s32)rd32(r + 0xA60u), vz = (float)(s32)rd32(r + 0xA68u), v = hypotf(vx, vz);
     for (u32 i = 0; i < s_nhot; i++) {
@@ -441,14 +544,47 @@ static void chase(u32 t, u32 o, u32 tick)
     s_chomp.dz = s_chomp.z - p.z / UNIT;
 }
 
+/* A step of the sun: it sets out once somebody is in the second lap, and swings at each of its places as soon as a racer is
+ * within 1200 units. */
+static void shine(u32 t, u32 o, u32 tick)
+{
+    int go = s_sun.at || s_sun.round, hot = 0;
+    Pose p;
+    for (u32 i = 0; i < 16u && !go; i++) go = s_run[i].racer && tick - s_run[i].tick < 600u && s_run[i].laps;
+    for (u32 i = 0; i < 6u; i++) {
+        u32 stop = rd32(o + 56u + 4u * i);
+        if (!stop) break;
+        hot |= s_sun.at > stop && s_sun.at <= stop + 37u;
+        if (s_sun.at != stop || !pose_at(t, o, tick, &p)) continue;
+        go = 0;
+        for (u32 k = 0; k < 16u; k++)
+            go |= s_run[k].racer && tick - s_run[k].tick < 600u
+                  && hypotf(s_run[k].x - (float)(s32)rd32(o + 8u) / 4096.0f - p.x, s_run[k].z - (float)(s32)rd32(o + 16u) / 4096.0f - p.z) < 1200.0f * UNIT;
+    }
+    s_sun.speed += hot ? 0.1f : -0.1f;
+    s_sun.speed = s_sun.speed < 1 ? 1 : s_sun.speed > 8 ? 8 : s_sun.speed;
+    s_sun.frame = (s_sun.frame + (u32)s_sun.speed) % 180u;
+    if (go && ++s_sun.at >= rd32(t + rd32(o + 80u))) { s_sun.at = 0; s_sun.round++; }
+}
+
 /* Starts what waits for the player. */
 static void set_off(u32 t, u32 o, u32 tick)
 {
     u32 sets = rd32(o + 148u);
-    if (sets == NEAR) {
+    if (starts(sets)) {
         u32 at = rd32(o + BEGAN), track = rd32(o + 80u);
         if (at && (tick < at || tick - at >= rd32(t + track))) wr32(o + BEGAN, at = 0);
-        if (!at && track && minds(o)) wr32(o + BEGAN, tick ? tick : 1u);
+        if (at || !track || sets == DIVE) return;
+        if (sets == NEAR ? minds(o) : s_sun.from < rd32(o + 156u) && rd32(o + 156u) <= s_sun.at && (s_sun.round & 1u) == rd32(o + 160u)) {
+            wr32(o + BEGAN, tick ? tick : 1u);
+            if (sets == SHOT && getenv("SASR_LOG_HITS")) SLOG_I("objects: step %u: the sun drops a fireball (round %u, step %u)", tick, s_sun.round, s_sun.at);
+        }
+    } else if (sets == SUN) {
+        if (rd32(o) == PART) return;
+        if (tick < s_sun.tick) memset(&s_sun, 0, sizeof s_sun);
+        s_sun.from = s_sun.at;
+        for (u32 k = tick - s_sun.tick > 8u ? tick - 1u : s_sun.tick; k != tick; k++) shine(t, o, k + 1u);
+        s_sun.tick = tick;
     } else if (sets == CHOMP) {
         if (tick - s_chomp.tick > 8u) memset(&s_chomp, 0, sizeof s_chomp);
         else for (u32 k = s_chomp.tick + 1u; k != tick + 1u; k++) chase(t, o, k);
@@ -482,7 +618,7 @@ void sasr_track_objects(u32 file, u32 tick)
     if (rd32(file + TOBJ_MARK) != TOBJ_MAGIC) return;
     u32 list = file + LIST_START, t = list + rd32(file + TOBJ_MARK + 4u);
     if (!sasr_is_ram(t) || rd32(t) != TOBJ_MAGIC) return;
-    if (s_file != file) { s_file = file; s_hot_tick = tick - 1u; memset(&s_chomp, 0, sizeof s_chomp); }
+    if (s_file != file) { s_file = file; s_hot_tick = tick - 1u; memset(&s_chomp, 0, sizeof s_chomp); memset(&s_sun, 0, sizeof s_sun); memset(s_run, 0, sizeof s_run); s_view.since = 0; }
     s_seen = tick;
     s_table = t; s_first = t + 16u + 8u * rd32(t + 8u); s_objects = rd32(t + 12u);
     u32 room = rd32(t + 4u), npiece = rd32(t + 8u), nobj = rd32(t + 12u), pieces = t + 16u, first = pieces + 8u * npiece, at = 0;
@@ -575,7 +711,7 @@ s32 sasr_track_object_step(u32 object, u32 tick)
     at = rd32(o + HIT_AT);
     if (rd32(o + 88u) >> 8 && at && (!rd32(o + 56u) || tick - at < rd32(o + 56u))) return -1;     /* hit, not back yet */
     u32 steps = rd32(s_table + track);
-    if (rd32(o + 148u) != NEAR) return (s32)((tick + rd32(o + 84u)) % steps);
+    if (!starts(rd32(o + 148u))) return (s32)((tick + rd32(o + 84u)) % steps);
     u32 since = tick - rd32(o + BEGAN);
     return rd32(o + BEGAN) && (s32)since > 0 && since < steps ? (s32)since : -1;
 }

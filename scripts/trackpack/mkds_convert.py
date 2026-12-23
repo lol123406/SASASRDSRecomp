@@ -300,6 +300,20 @@ def clear_falls(faces, floors, gap=60):
             if k in FALL and n[1] > 0.99 and round(t[0][1]) in drop else (t, n, k) for t, n, k in faces]
 
 
+def under_water(faces, water, by=60):
+    """Lowers the flat fall surfaces over the course's water, whose own planes lie at its level: the game fades out as a racer comes
+    near one, before it has reached the water. water: (level, [triangles of the planes there]). MKDS units."""
+    level, planes = water
+    out = []
+    for t, n, k in faces:
+        if k in FALL and n[1] > 0.99 and level - by < t[0][1] < level + 500:
+            x, z = (sum(v[a] for v in t) / 3 for a in (0, 2))
+            if any(m.height_at(p, x, z) is not None for p in planes):
+                t = tuple((v[0], level - by, v[2]) for v in t)
+        out.append((t, n, k))
+    return out
+
+
 def pits(faces, line, depth=60, area=20000):
     """Floors with no way back to the route (the canal under Delfino Square's bridge) become fall surfaces: connected
     pieces that the route never touches and that lie wholly below it. MKDS units."""
@@ -518,7 +532,8 @@ def convert(job):
     folder = DONORS / rom / 'data/Course' / (source + '.carc.d')
     s = sections((folder / 'course_map.nkm').read_bytes())
     kcl = (folder / 'course_collision.kcl').read_bytes()
-    props = mkds_objects.collect(folder, s, DONORS, [f for f in collision(kcl) if f[2] not in NOT_FLOOR])
+    props = mkds_objects.collect(folder, s, DONORS, [f for f in collision(kcl) if f[2] not in NOT_FLOOR],
+                                 [(k // 32, t[0][1]) for t, n, k in collision(kcl, variants=True) if k % 32 == 11])
     faces, trimmed = uncross(list(collision(kcl)) + list(mkds_objects.platform_faces(props)))
     floors = [(t,n) for t,n,k in faces if k not in NOT_FLOOR and n[1] > 0.3]
     faces = clear_falls(faces, floors) + list(safety_net(floors))
@@ -526,6 +541,9 @@ def convert(job):
     line = [mul(p, 1/scale) for p in points]
     faces = pits(faces, line)
     faces += mkds_objects.walls(props, DONORS)
+    level = next((p[1] for k, p, *_ in mkds_objects.rows(s) if k in (5, 0xE, 0xF)), None)
+    if level is not None:
+        faces = under_water(faces, (level, [t for t, n, k in collision(kcl) if k == FALL[1] and n[1] > 0.99 and abs(t[0][1] - level) < 40]))
     leaps = pad_jumps(faces, line, floors)
     tris = []
     for t, n, k in faces:

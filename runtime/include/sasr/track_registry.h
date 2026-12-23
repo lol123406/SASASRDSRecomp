@@ -57,6 +57,8 @@ void sasr_track_objects(uint32_t file, uint32_t tick);
  * Objects that give way when hit do so here. */
 enum { SASR_TOUCH_NONE, SASR_TOUCH_SPIN, SASR_TOUCH_SOLID, SASR_TOUCH_BUMP };
 int sasr_track_objects_touch(uint32_t racer, uint32_t tick, int proof, float *nx, float *nz);
+/* The camera stays where it was while the player's kart sinks: puts the kept eye and target there; 0: it is free. */
+int sasr_track_camera_held(int32_t *eye, int32_t *target);
 /* How far a moving platform takes a racer that stands on it this step (world units); 0: it stands on none. */
 int sasr_track_objects_carry(uint32_t racer, uint32_t tick, float *way, float *turn);
 
