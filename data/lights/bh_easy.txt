@@ -1,0 +1,12 @@
+# Icicle Valley. Clear day; crystals glow in the ice cave.
+# Format: runtime/include/sasr/scene_light.h
+ambient 1.00 1.00 1.00
+gain 1.3
+steps 24
+
+light   4143   325    204  1000   0.60 0.12 1.00   pulse 120 0.60 0
+light   4731   309   -547  1000   0.60 0.12 1.00   pulse 120 0.60 37
+light   4436   322  -1363  1000   0.60 0.12 1.00   pulse 120 0.60 74
+light   3502   327  -1935  1000   0.60 0.12 1.00   pulse 120 0.60 111
+light   2553   340  -1780  1000   0.60 0.12 1.00   pulse 120 0.60 28
+light   1722   312  -1417  1000   0.60 0.12 1.00   pulse 120 0.60 65

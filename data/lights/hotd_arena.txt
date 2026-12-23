@@ -1,0 +1,17 @@
+# Mansion gardens arena. Lamps, burning sky.
+# Format: runtime/include/sasr/scene_light.h
+ambient 0.84 0.78 0.96
+gain 1.4
+steps 24
+
+light  -1360   -23  -2945  1000   0.95 0.65 0.10   flicker 6 0.72 0
+light    639   -23   -420  1000   0.64 0.36 0.03   flicker 6 0.72 5
+light   1304   437  -7233  1000   0.64 0.36 0.03   flicker 6 0.72 10
+light  -1008   -25   -578  1000   0.64 0.36 0.03   flicker 6 0.72 15
+light   5395    50  -3155  1000   0.64 0.36 0.03   flicker 6 0.72 20
+light  -1558   -30  -2455  1000   0.64 0.36 0.03   flicker 6 0.72 25
+light   3543    24   2537  1000   0.64 0.36 0.03   flicker 6 0.72 30
+light     65   -18  -3299  1000   0.64 0.36 0.03   flicker 6 0.72 35
+light  -2734   435   3189  1000   0.64 0.36 0.03   flicker 6 0.72 40
+light   1496   -10  -2107  1000   0.64 0.36 0.03   flicker 6 0.72 45
+light  -2182   -14  -1928  1000   0.64 0.36 0.03   flicker 6 0.72 50

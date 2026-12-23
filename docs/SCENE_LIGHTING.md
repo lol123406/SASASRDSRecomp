@@ -1,4 +1,4 @@
-# Scene lighting (Turbine Loop, Dark Arsenal, Thunder Deck; 2026-12-22)
+# Scene lighting (15 courses; 2026-12-23)
 
 Related: shadows and reflections are separate settings, `docs/SHINY_MODE.md`.
 
@@ -12,8 +12,7 @@ User's art direction: it must fit the low-fidelity DS picture and **not** look l
 - Host: `-light 0-2`, F8 cycles (and re-reads the data file), `-lightdir DIR`, `-dbgtrack ff_easy` = always Turbine Loop.
 - Android: `debug.sasr.light=1|2` overrides the setting. Data: `<ROM folder>/lights/<track>.txt` if present, else the APK's
   (`assets/lights`, packed from `data/lights`).
-- **With lighting on, a course that has a light file is drawn as the DS track even when the official APK is there**: the
-  APK track's program (`hq_draw.c`) has no lighting yet.
+- Works on the DS tracks and on the official APK's track models (since 2026-12-23).
 
 ## How it works
 - `data/lights/<track folder, lower case>.txt`: format in `runtime/include/sasr/scene_light.h`. Not in the mod folder: files
@@ -25,18 +24,29 @@ User's art direction: it must fit the low-fidelity DS picture and **not** look l
   - HIGH: `LV_PIXEL` variants of the 3D programs. The cost is multiplied by the overdraw (3-4 screens).
   - LOW: `light_buffer` draws the opaque list into a 1/4 x 1/4 target (`LV_BUFFER`: light / 4, alpha = how much applies);
     the opaque scene is drawn by the plain programs; `light_apply` lights the picture in one full-screen pass
-    (`NV_` / `EXT_shader_framebuffer_fetch`, else a picture copy; exp 0x8000000 forces the copy); translucent polygons read the
-    buffer (`LV_SAMPLE`). The formula is shared (`FS_RELIGHT`) and stays inside lowp range on purpose (Tegra 4 speed).
+    (`NV_` / `EXT_shader_framebuffer_fetch`, else a picture copy; exp 0x8000000 forces the copy); translucent polygons get
+    their light per vertex (`LV_SAMPLE`; until 2026-12-23 they read the buffer, which left the casino's glass roads unlit). The formula is shared (`FS_RELIGHT`) and stays inside lowp range on purpose (Tegra 4 speed).
 - Look: wrapped matte light, no highlights, quantised (`steps`), added into the room below white. Bright pixels keep their
   baked colour. Not lit: screen-space 2D, translucent A3I5/A5I3 effects.
-- Tracks: `ff_easy` = Turbine Loop, `ff_medium` = Dark Arsenal, `ff_hard` = Thunder Deck.
+- APK track models (`hq_draw.c`, `HqdLight`): the same shader text in LIT / LBUF / LSAMP variants of its program, in the same
+  passes. The files have no normals: smooth world-space ones are worked out once per model into a static buffer.
+  Multiplied and added parts (shadows, glows) are never lit.
+- Tracks: `ff_easy` = Turbine Loop, `ff_medium` = Dark Arsenal, `ff_hard` = Thunder Deck (placed by hand); all three Casino Park
+  courses, the House of the Dead courses and arena, `jsrf_hard`, `bh_hard`; `bh_easy` (ice cave), `sda_easy` (TV studio) and
+  `ssh_easy` (under water) only in those parts: ambient 1 1 1, so their sunny parts stay as they are.
+- **No file on purpose: courses in open daylight** (`bh_medium`, `jsrf_easy`, `jsrf_medium`, `sda_medium`, `sda_hard`, `smb_*`,
+  `ssh_medium`, `ssh_hard`, `monkey_arena`, `seasidehill_arena`). Tried 2026-12-23: no visible gain or a duller picture, at full
+  cost. Without a file nothing is drawn differently and nothing is paid.
 - Lightning (`flash R G B TICKS`, Thunder Deck): added to the ambient when the **game's own** lightning strikes. In world 5
   `FUN_020316F4` rolls 1 in 500 every logic step, then starts a white screen fade from strength 15 and plays `LIGHTNING`.
   `watch_lightning` only reads the fader (`*0x02114A04`: +0x14 colour, +0x1C strength, +0x20 target); every other white
   fade starts at 31, so 0 -> 15 is lightning. All three tracks have the game's white flash; only Thunder Deck's lights react.
 - Colours: amber and pale light turn the blue karts and road pinkish / beige, strong red turns blue road magenta. Keep
   amber near `0.85 0.40 0.05`, red near `0.9-1.05 0.07 0.03` with gain 2.1; check red at the top of its beat.
-- Placing lights: `-lightpick "FRAME:X,Y;..."` (picture fractions) logs world positions (needs `-light 1` and a data file).
+- Placing lights: `-lightpick "FRAME:X,Y;..."` (picture fractions; FRAME `-N` = every N frames) logs world positions (needs
+  `-light 1`, a data file and `-noapk`).
+- First draft of a file: `scripts/scene_lights.py` (moods and palettes per track are in it) puts lights along the racing line
+  where the scenery shows a strong colour of the palette. **It overwrites**: hand edits go into its `hand` list, or stop using it.
 
 ## Checked (host, Turbine Loop, one autopilot lap)
 - Off = pixel-identical to the build before (23 pictures); state hashes identical off / low / high (49 samples).
@@ -99,5 +109,6 @@ User's art direction: it must fit the low-fidelity DS picture and **not** look l
 - Use them as optional paths; Adreno/Mali equivalents exist for most (ES 3 core, `EXT_shader_framebuffer_fetch`).
 
 ## Next
-1. Same lighting in `hq_draw.c` (APK tracks). 2. Lights from boosts / items; racer
-shadow map; glow. 3. Shield: indexed vertices for the second pass (a smaller light buffer was tried: no gain).
+1. User likes the lights-only look (ambient 0.1 test pictures, 2026-12-23): a "night" variant = ambient scaled to about 0.24,
+gain x1.45 looked good and stayed readable; not built in. 2. Measure the 12 new tracks and lit APK models on devices. 3. Lights from boosts / items; racer
+shadow map; glow. 4. Shield: indexed vertices for the second pass (a smaller light buffer was tried: no gain).

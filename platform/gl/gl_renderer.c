@@ -79,6 +79,19 @@ static const char *k_pre_es_fs =
     "#version 100\nprecision mediump float;\n"
     "#ifdef GL_FRAGMENT_PRECISION_HIGH\n#define HP highp\n#else\n#define HP mediump\n#endif\n";
 
+/* LSAMP (see "Scene lighting" below): light / 4 at a vertex, from its view position and normal. */
+#define VS_VLIGHT \
+    "#ifdef LSAMP\n" \
+    "uniform HP vec4 u_lpos[NL]; uniform mediump vec3 u_lcol[NL]; varying lowp vec3 v_l;\n" \
+    "void vlight(HP vec3 p, HP vec3 n) {\n" \
+    "  HP vec3 L = vec3(0.0);\n" \
+    "  for (int i = 0; i < NL; i++) {\n" \
+    "    HP vec3 d = u_lpos[i].xyz - p; HP float d2 = dot(d, d), a = clamp(1.0 - d2 * u_lpos[i].w, 0.0, 1.0);\n" \
+    "    L += u_lcol[i] * (a * a * clamp(dot(n, d) * inversesqrt(d2 + 0.01) * 0.6 + 0.4, 0.0, 1.0));\n" \
+    "  }\n" \
+    "  v_l = min(L * 0.25, 1.9);\n" \
+    "}\n" \
+    "#endif\n"
 static const char *k_vs_3d =
     "invariant gl_Position;\n"
     "attribute vec4 a_pos; attribute vec4 a_col; attribute vec2 a_uv;\n"
@@ -89,9 +102,16 @@ static const char *k_vs_3d =
     "#ifdef LIT\n"
     "attribute vec3 a_nrm; uniform HP vec4 u_view; varying HP vec3 v_vp; varying mediump vec3 v_n;\n"
     "#endif\n"
+    VS_VLIGHT
+    "#ifdef LSAMP\n"
+    "attribute vec3 a_nrm; uniform HP vec4 u_view;\n"
+    "#endif\n"
     "void main() { gl_Position = a_pos; v_col = a_col; v_uv = a_uv;\n"
     "#ifdef LIT\n"
     "  v_vp = vec3(a_pos.x * u_view.x + a_pos.w * u_view.y, a_pos.y * u_view.z + a_pos.w * u_view.w, -a_pos.w); v_n = a_nrm;\n"
+    "#endif\n"
+    "#ifdef LSAMP\n"
+    "  vlight(vec3(a_pos.x * u_view.x + a_pos.w * u_view.y, a_pos.y * u_view.z + a_pos.w * u_view.w, -a_pos.w), a_nrm);\n"
     "#endif\n"
     "#ifdef FOG\n"
     "  v_fd = a_pos.w * u_fog.x + a_pos.z / max(a_pos.w, 1e-6) * u_fog.y + u_fog.z;\n"
@@ -118,7 +138,8 @@ static const char *k_vs_3d =
  *   LIT   (HIGH) light per pixel;
  *   LBUF  (LOW)  the opaque scene drawn small (1/LB_DIV) into the light buffer: light / 4 and how
  *                much of it applies (0 where nothing lit is in front, less in fog);
- *   LSAMP (LOW)  translucent lit polygons, which read that buffer.
+ *   LSAMP (LOW)  translucent lit polygons: light per vertex. (They used to read that buffer, which
+ *                holds the light of what is behind them: none on glass roads over the sky.)
  * In LOW the opaque scene itself is drawn by the plain programs and lit afterwards by one pass
  * over the finished picture (k_fs_light): overlapping polygons cost no lighting.
  * v_vp = view-space position (rebuilt from the clip position: u_view inverts the projection and
@@ -132,7 +153,7 @@ static const char *k_vs_3d =
     "uniform HP vec4 u_lpos[LIT]; uniform mediump vec3 u_lcol[LIT];\n" \
     "#endif\n" \
     "#ifdef LSAMP\n" \
-    "uniform sampler2D u_lbuf; uniform HP vec4 u_lbs;\n" \
+    "varying lowp vec3 v_l;\n" \
     "#endif\n" \
     "#if defined(LIT) || defined(LSAMP)\n" \
     "uniform mediump vec4 u_amb;\n" \
@@ -165,7 +186,8 @@ static const char *k_vs_3d =
     "  lowp vec4 l = vec4(L * 0.25, 1.0);\n" \
     "#endif\n" \
     "#ifdef LSAMP\n" \
-    "  lowp vec4 l = texture2D(u_lbuf, gl_FragCoord.xy * u_lbs.xy);\n" \
+    "  lowp vec4 l = vec4(v_l, 1.0);\n" \
+    "  if (u_amb.w > 0.0) { mediump float q = u_amb.w * 4.0; l.rgb = floor(v_l * q + 0.5) / q; }\n" \
     "#endif\n" \
     "#ifdef LBUF\n" \
     "  c = l * u_mask.x;\n" \
@@ -393,7 +415,7 @@ static Fog3 s_f3[2];
 static int s_fog_live;
 /* Scene lighting variants [variant][fog][program], built on first use. */
 enum { LV_PIXEL, LV_BUFFER, LV_SAMPLE, LV_COUNT };
-typedef struct { GLint view, lpos, lcol, amb, lbs, mask; float mask_v; } Lit3;
+typedef struct { GLint view, lpos, lcol, amb, mask; float mask_v; } Lit3;
 static Prog3 s_p3l[LV_COUNT][2][2];
 static Fog3 s_f3l[LV_COUNT][2];
 static Lit3 s_l3u[LV_COUNT][2][2];
@@ -689,7 +711,7 @@ static void fog_begin(void)
 #define MAX_GL_VTX (SASR_GX_MAX_POLYS * (SASR_GX_MAX_CLIPPED_VERTS - 2) * 3)
 /* ---- scene lighting (sasr/scene_light.h) */
 static signed char s_nrm[MAX_GL_VTX][4];     /* view-space normals of s_vtx, filled only while lighting is on */
-static struct { int on, level, out_w; SasrLightFrame f; float view[4]; } s_light;   /* latched by build_3d */
+static struct { int on, level; SasrLightFrame f; float view[4]; } s_light;   /* latched by build_3d */
 static GLuint s_vbo_nrm[N_VBO];
 static u32 s_lrange[SASR_GX_MAX_POLYS][2];   /* lit polygons: s_vtx first, end */
 static int s_nlrange;
@@ -703,7 +725,7 @@ static int lit_build(int var)
     static char vs[4096], fs[12288];
     char def[96];
     for (int fog = 0; fog < 2; fog++) {
-        if (var == LV_SAMPLE) snprintf(def, sizeof def, "#define LSAMP\n%s", fog ? "#define FOG\n" : "");
+        if (var == LV_SAMPLE) snprintf(def, sizeof def, "#define LSAMP\n#define NL %d\n%s", SASR_LIGHT_MAX, fog ? "#define FOG\n" : "");
         else snprintf(def, sizeof def, "#define LIT %d\n%s%s", SASR_LIGHT_MAX, var == LV_BUFFER ? "#define LBUF\n" : "", fog ? "#define FOG\n" : "");
         for (int k = 0; k < 2; k++) {
             Prog3 *P = &s_p3l[var][fog][k];
@@ -721,14 +743,12 @@ static int lit_build(int var)
             U->lpos = p_glGetUniformLocation(P->p, "u_lpos");
             U->lcol = p_glGetUniformLocation(P->p, "u_lcol");
             U->amb = p_glGetUniformLocation(P->p, "u_amb");
-            U->lbs = p_glGetUniformLocation(P->p, "u_lbs");
             U->mask = p_glGetUniformLocation(P->p, "u_mask");
             U->mask_v = -1.0f;
             p_glUseProgram(P->p);
             p_glUniform1i(p_glGetUniformLocation(P->p, "u_tex"), 0);
             p_glUniform1i(p_glGetUniformLocation(P->p, "u_toon"), 1);
             p_glUniform1i(p_glGetUniformLocation(P->p, "u_fogt"), 2);
-            p_glUniform1i(p_glGetUniformLocation(P->p, "u_lbuf"), 3);
             p_glUniform4f(P->br, 0.0f, 0.0f, 0.0f, 0.0f);
             if (fog) {
                 s_f3l[var][k].fog = p_glGetUniformLocation(P->p, "u_fog");
@@ -756,6 +776,14 @@ static int lit_ready(int var)
     return s_lit_ok[var] > 0;
 }
 
+/* Attribute 3 = the list's normals (in the ring slot lit_begin filled). */
+static void lit_normals_attrib(int vbo)
+{
+    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_nrm[vbo]);
+    p_glEnableVertexAttribArray(3);
+    p_glVertexAttribPointer(3, 3, GL_BYTE, GL_TRUE, 4, (const void *)0);
+}
+
 /* After fog_begin: the uniforms of one variant (and the list's normals, for those that light);
  * sets s_lit_live. vbo = the ring slot of the list's vertices. */
 static void lit_begin(int var, u32 nv, int vbo)
@@ -770,21 +798,16 @@ static void lit_begin(int var, u32 nv, int vbo)
         if (!s_vbo_nrm[0]) p_glGenBuffers(N_VBO, s_vbo_nrm);
         p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_nrm[vbo]);
         p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * 4u), s_nrm, GL_STREAM_DRAW);
-        p_glEnableVertexAttribArray(3);
-        p_glVertexAttribPointer(3, 3, GL_BYTE, GL_TRUE, 4, (const void *)0);
     }
+    lit_normals_attrib(vbo);        /* LV_SAMPLE: uploaded for the light buffer */
     const SasrLightFrame *F = &s_light.f;
     for (int k = 0; k < 2; k++) {
         const Lit3 *U = &s_l3u[var][s_fog_live][k];
         p_glUseProgram(s_p3l[var][s_fog_live][k].p);
         p_glUniform4f(U->amb, F->ambient[0], F->ambient[1], F->ambient[2], F->steps);
-        if (var == LV_SAMPLE)
-            p_glUniform4f(U->lbs, (float)s_lb.used_w / (float)s_lb.w / (float)s_light.out_w, (float)s_lb.used_h / (float)s_lb.h / (float)s_h3d, 0.0f, 0.0f);
-        else {
-            p_glUniform4f(U->view, s_light.view[0], s_light.view[1], s_light.view[2], s_light.view[3]);
-            p_glUniform4fv(U->lpos, SASR_LIGHT_MAX, &F->pos[0][0]);
-            p_glUniform3fv(U->lcol, SASR_LIGHT_MAX, &F->col[0][0]);
-        }
+        p_glUniform4f(U->view, s_light.view[0], s_light.view[1], s_light.view[2], s_light.view[3]);
+        p_glUniform4fv(U->lpos, SASR_LIGHT_MAX, &F->pos[0][0]);
+        p_glUniform3fv(U->lcol, SASR_LIGHT_MAX, &F->col[0][0]);
         if (s_fog_live) {
             p_glUniform4f(s_f3l[var][k].fogc, s_fog.col[0], s_fog.col[1], s_fog.col[2], s_fog.col[3]);
             s_f3l[var][k].key = -1;
@@ -1245,7 +1268,7 @@ static void light_normals(void)
     }
 }
 
-/* Authoring aid: "FRAME:X,Y;..." (output fractions 0..1, top-left origin) logs the world position
+/* Authoring aid: "FRAME:X,Y;..." (FRAME -N = every N frames; output fractions 0..1, top-left origin) logs the world position
  * of the nearest opaque polygon under each point (host -lightpick). */
 const char *g_sasr_glr_pick;
 static void light_pick(const GlVtx *v, u32 nv)
@@ -1256,7 +1279,9 @@ static void light_pick(const GlVtx *v, u32 nv)
     frame = g_sasr_cheats_frame;
     for (const char *p = g_sasr_glr_pick; p && *p; p = strchr(p, ';'), p = p ? p + 1 : p) {
         long f; float px, py, best = 1e30f, hit[3] = { 0, 0, 0 };
-        if (sscanf(p, "%ld:%f,%f", &f, &px, &py) != 3 || f <= prev || f > frame) continue;
+        if (sscanf(p, "%ld:%f,%f", &f, &px, &py) != 3) continue;
+        if (f < 0) f = frame / -f * -f;            /* -N: every N frames */
+        if (f <= prev || f > frame) continue;
         px = px * 2.0f - 1.0f; py = 1.0f - py * 2.0f;
         for (u32 i = 0; i + 2 < nv; i += 3) {
             const GlVtx *t = &v[i];
@@ -1302,9 +1327,7 @@ static void build_3d(const SasrGxFrame *F)
     int wbuf = (F->swap_param & 2u) != 0;
     /* HQ track: drawn by hq_draw.c from its native draw; the DS chunks it replaces are left out. */
     if (s_l3.hq_model) { sasr_forest_release(s_l3.hq_model); s_l3.hq_model = NULL; }
-    int lit = 0;                                    /* the APK track's program has no lighting: a lit course is drawn as the DS one */
-    for (u32 i = 0; i < F->nnative; i++) lit |= F->native[i].kind == SASR_GXN_CAMERA;
-    for (u32 i = 0; i < F->nnative && !lit && !(g_sasr_glr_exp & 0x40000); i++) {
+    for (u32 i = 0; i < F->nnative && !(g_sasr_glr_exp & 0x40000); i++) {
         if (F->native[i].kind != SASR_GXN_TRACK) continue;
         s_l3.hq_model = sasr_hqtrack_acquire(F->native[i].arg);
         if (s_l3.hq_model) s_l3.hq = F->native[i];
@@ -1538,11 +1561,17 @@ static void lb_draw(int nb, float aref)
         if (!lb_solid(&s_batch[b])) { p3_batch(&s_batch[b], 0, aref); s_bench_cpu[2]++; }
 }
 
-/* LOW, before the scene: uploads the list and draws its opaque part into the light buffer. */
-static int light_buffer(u32 nv, int nb, int used_w, float aref)
+/* The APK track's opaque or blended parts, lit as level asks. */
+static int hq_pass(int translucent, int var)
+{
+    HqdLight L = { var, &s_light.f };
+    return hqd_draw(&s_l3.hq, translucent, s_l3.hq_wmin, var ? &L : NULL);
+}
+
+/* LOW, before the scene: uploads the list and draws the opaque scene into the light buffer. */
+static int light_buffer(u32 nv, int nb, int used_w, float aref, SasrForestModel *hq)
 {
     if (!lb_ready()) { list_upload(nv); return 0; }
-    s_light.out_w = used_w;
     int div = lb_div();
     s_lb.used_w = (used_w + div - 1) / div; s_lb.used_h = (s_h3d + div - 1) / div;
     p_glBindFramebuffer(GL_FRAMEBUFFER, s_lb.fbo);
@@ -1550,6 +1579,12 @@ static int light_buffer(u32 nv, int nb, int used_w, float aref)
     p_glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     p_glDepthMask(GL_TRUE);
     p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if (hq) {
+        hqd_use(hq);
+        p_glEnable(GL_DEPTH_TEST);
+        hq_pass(0, HQD_LIT_BUFFER);
+        p_glDepthMask(GL_TRUE);
+    }
     list_upload(nv);
     p3_begin(0.0f, 0.0f);
     fog_begin();
@@ -1648,7 +1683,7 @@ static void draw_3d(void)
     if (shiny) shiny_env(shown->tex, (float)shown->used_w / (float)s_w3d);
     int level = nb ? lit_level() : 0;
     double t_lb = s_bench_time ? now_ms() : 0.0;
-    if (level == SASR_LIGHT_LOW && !light_buffer(nv, nb, T->used_w, aref)) level = 0;
+    if (level == SASR_LIGHT_LOW && !light_buffer(nv, nb, T->used_w, aref, s_l3.hq_model)) level = 0;
     if (s_bench_time) { p_glFinish(); s_bench_part[0] += now_ms() - t_lb; }
     p_glBindFramebuffer(GL_FRAMEBUFFER, T->fbo);
     p_glViewport(0, 0, T->used_w, s_h3d);
@@ -1666,7 +1701,7 @@ static void draw_3d(void)
         /* HQ track: its opaque parts first, its blended parts before the list's translucent ones. */
         hqd_use(hq);
         p_glEnable(GL_DEPTH_TEST);
-        hqd_draw(&s_l3.hq, 0, s_l3.hq_wmin);
+        hq_pass(0, level == SASR_LIGHT_HIGH ? HQD_LIT_PIXEL : HQD_LIT_NONE);
         p_glDisable(GL_DEPTH_TEST);
         p_glDepthMask(GL_TRUE);
         s_p3_cur = -1;
@@ -1675,6 +1710,7 @@ static void draw_3d(void)
     s_st.frames3d++; s_st.polys += s_l3.npoly; s_st.batches += (u32)nb;
     upload_toon();
     if (level != SASR_LIGHT_LOW) list_upload(nv);
+    else if (hq) list_attribs();                    /* uploaded for the light buffer; the HQ track has its own attributes */
     p3_begin(0.0f, 0.0f);
     fog_begin();
     if (level == SASR_LIGHT_HIGH) lit_begin(LV_PIXEL, nv, list_vbo());
@@ -1691,16 +1727,6 @@ static void draw_3d(void)
             shiny_shadows();
             shiny_restore(level == SASR_LIGHT_HIGH);
         }
-        if (!hq_trans_done && (b == nb || s_batch[b].trans)) {
-            hq_trans_done = 1;
-            if (s_stencil_live) { p_glDisable(GL_STENCIL_TEST); s_stencil_live = 0; }
-            int hq_drew = hqd_draw(&s_l3.hq, 1, s_l3.hq_wmin);
-            blend_3d();                 /* hqd_draw leaves the default blend function */
-            if (hq_drew) {
-                s_p3_cur = -1;
-                list_attribs();
-            }
-        }
         if (level == SASR_LIGHT_LOW && !relit && (b == nb || s_batch[b].trans)) {
             /* The opaque scene is complete: light it, then the translucent polygons on top. */
             relit = 1;
@@ -1708,6 +1734,17 @@ static void draw_3d(void)
             light_apply(T->used_w);
             if (s_bench_time) { p_glFinish(); s_bench_part[1] += now_ms() - t_lb; }
             lit_begin(LV_SAMPLE, nv, list_vbo());
+        }
+        if (!hq_trans_done && (b == nb || s_batch[b].trans)) {
+            hq_trans_done = 1;
+            if (s_stencil_live) { p_glDisable(GL_STENCIL_TEST); s_stencil_live = 0; }
+            int hq_drew = hq_pass(1, level == SASR_LIGHT_HIGH ? HQD_LIT_PIXEL : level == SASR_LIGHT_LOW ? HQD_LIT_SAMPLE : HQD_LIT_NONE);
+            blend_3d();                 /* hqd_draw leaves the default blend function */
+            if (hq_drew) {
+                s_p3_cur = -1;
+                list_attribs();
+                if (s_lit_live) lit_normals_attrib(list_vbo());     /* hqd_draw used attribute 3 */
+            }
         }
         if (shine && (b == nb || s_batch[b].trans)) {
             shine = 0;
@@ -1736,7 +1773,7 @@ static void draw_3d(void)
     p_glDisable(GL_DEPTH_TEST);
     p_glDepthMask(GL_TRUE);
     p_glDisableVertexAttribArray(0); p_glDisableVertexAttribArray(1); p_glDisableVertexAttribArray(2);
-    if (level == SASR_LIGHT_HIGH) p_glDisableVertexAttribArray(3);
+    if (level) p_glDisableVertexAttribArray(3);
     s_lit_live = 0;
     if (g_sasr_glr_exp & 1024) log_batch_area(nb, (float)T->used_w, (float)s_h3d);
     if (g_sasr_glr_exp & 1) p_glFinish();
@@ -2973,7 +3010,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     s_progbg = link(k_vs_2d, k_fs_bg, a2, 2);
     s_progdecal = link(k_vs_decal, k_fs_decal, a3, 3);
     shiny_init(link, link_deriv);
-    if (!hqd_init(link)) SLOG_W("GL: HQ track program failed: DS tracks only");
+    if (!hqd_init(link, VS_VLIGHT, FS_LIT_DECL, FS_LIT)) SLOG_W("GL: HQ track program failed: DS tracks only");
     if (s_progdecal) {
         ud_fs = p_glGetUniformLocation(s_progdecal, "u_fs"); ud_ft = p_glGetUniformLocation(s_progdecal, "u_ft");
         ud_fh = p_glGetUniformLocation(s_progdecal, "u_fh"); ud_col = p_glGetUniformLocation(s_progdecal, "u_col");

@@ -14,10 +14,13 @@
  * Texture transforms (SasrFoPrim.uvx: UV scrolling, atlas flipbooks, fixed offsets) are the GL
  * texture matrix of SuRenderMaterial::Set: u_uvs/u_uvt (two rows of the 2x3 UV matrix,
  * sasr_forest_uv, evaluated once per animation tick), identity for the other primitives.
- * Lighting is not applied yet (colour = vertex colour x material colour x texture). Opaque pixels
+ * Colour = vertex colour x material colour x texture. Scene lighting (HqdLight) adds the same
+ * formula as the DS polygons (the shader text comes from gl_renderer.c); the files have no normals,
+ * so upload() works out smooth ones into a second static buffer. Opaque pixels
  * write alpha 1 (the 3D target's alpha is the layer's coverage for the 2D compositing); blended
  * ones leave the target's alpha alone. */
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "sasr/runtime.h"
@@ -26,29 +29,49 @@
 
 static const char *k_vs =
     "attribute vec3 a_pos; attribute vec4 a_col; attribute vec2 a_uv;\n"
+    "#ifdef LSAMP\n"
+    "attribute vec3 a_nrm; uniform HP mat4 u_wv;\n"
+    "#endif\n"
     "uniform HP mat4 u_mvp; uniform HP vec4 u_vp; uniform HP vec4 u_wb; uniform lowp vec4 u_mat;\n"
     "uniform HP vec3 u_uvs; uniform HP vec3 u_uvt;\n"
     "varying lowp vec4 v_col; varying HP vec2 v_uv;\n"
+    "#ifdef LIT\n"
+    "attribute vec3 a_nrm; uniform HP mat4 u_wv; varying HP vec3 v_vp; varying mediump vec3 v_n;\n"
+    "#endif\n"
     "void main() {\n"
     "  HP vec4 c = u_mvp * vec4(a_pos, 1.0);\n"
     "  HP float z = u_wb.x > 0.0 ? c.w - 2.0 * u_wb.x : c.z;\n"
     "  gl_Position = vec4(c.x * u_vp.x + c.w * u_vp.y, c.y * u_vp.z + c.w * u_vp.w, z, c.w);\n"
     "  HP vec3 t = vec3(a_uv, 1.0);\n"
     "  v_col = a_col * u_mat; v_uv = vec2(dot(u_uvs, t), dot(u_uvt, t));\n"
+    "#ifdef LIT\n"
+    "  v_vp = (u_wv * vec4(a_pos, 1.0)).xyz;\n"
+    "  HP vec3 n = normalize((u_wv * vec4(a_nrm, 0.0)).xyz);\n"
+    "  v_n = dot(n, v_vp) > 0.0 ? -n : n;\n"        /* turned to the camera, as the DS polygons' */
+    "#endif\n"
+    "#ifdef LSAMP\n"
+    "  HP vec3 p = (u_wv * vec4(a_pos, 1.0)).xyz, n = normalize((u_wv * vec4(a_nrm, 0.0)).xyz);\n"
+    "  vlight(p, dot(n, p) > 0.0 ? -n : n);\n"
+    "#endif\n"
     "}\n";
 /* u_cfg: x alpha-test threshold, y 1 = write alpha 1 (opaque modes). */
-static const char *k_fs =
+static const char *k_fs_head =
     "varying lowp vec4 v_col; varying HP vec2 v_uv;\n"
     "uniform sampler2D u_tex; uniform vec4 u_cfg;\n"
     "void main() {\n"
     "  vec4 c = texture2D(u_tex, v_uv) * v_col;\n"
-    "  if (c.a < u_cfg.x) discard;\n"
+    "  if (c.a < u_cfg.x) discard;\n";
+static const char *k_fs_tail =
     "  if (u_cfg.y > 0.5) c.a = 1.0;\n"
     "  gl_FragColor = c;\n"
     "}\n";
 
-static GLuint s_prog, s_white;
-static GLint u_mvp, u_vp, u_wb, u_mat, u_cfg, u_tex, u_uvs, u_uvt;
+/* Programs: plain, then the scene lighting variants, built on first use (HQD_LIT_*). */
+typedef struct { GLuint p; int state; GLint mvp, vp, wb, mat, cfg, uvs, uvt, wv, lpos, lcol, amb; } HqProg;
+static HqProg s_pr[HQD_LIT_COUNT];
+static HqdLinkFn s_link;
+static const char *s_lit_vs, *s_lit_decl, *s_lit_body;
+static GLuint s_white, s_nbo;
 static SasrForestModel *s_model;
 static GLuint s_vbo, s_ibo, *s_tex;
 static u8 *s_tex_wrap;       /* per texture: the SasrFoPrim.wrap set in GL + 0x10, 0 = unset, 0xFF = fixed (NPOT) */
@@ -64,39 +87,56 @@ static float *s_uv;          /* 6 per texture transform: at s_uv_ticks */
 static u32 s_uv_ticks;
 static int s_uv_set;
 
-int hqd_init(HqdLinkFn link)
+static int prog_build(int var)
 {
-    static const char *const attribs[3] = { "a_pos", "a_col", "a_uv" };
-    /* (Re)init, also after a context loss: earlier GL names are gone with the old context. */
-    s_vbo = s_ibo = 0; s_ntex = 0;
-    hqd_reset();
-    s_prog = link(k_vs, k_fs, attribs, 3);
-    u_mvp = p_glGetUniformLocation(s_prog, "u_mvp");
-    u_vp = p_glGetUniformLocation(s_prog, "u_vp");
-    u_wb = p_glGetUniformLocation(s_prog, "u_wb");
-    u_mat = p_glGetUniformLocation(s_prog, "u_mat");
-    u_cfg = p_glGetUniformLocation(s_prog, "u_cfg");
-    u_tex = p_glGetUniformLocation(s_prog, "u_tex");
-    u_uvs = p_glGetUniformLocation(s_prog, "u_uvs");
-    u_uvt = p_glGetUniformLocation(s_prog, "u_uvt");
-    p_glUseProgram(s_prog);
-    p_glUniform1i(u_tex, 0);
+    static const char *const attribs[4] = { "a_pos", "a_col", "a_uv", "a_nrm" };
+    static char vs[4096], fs[8192];
+    HqProg *P = &s_pr[var];
+    char def[64] = "";
+    GLint ok = 0;
+    if (var == HQD_LIT_SAMPLE) snprintf(def, sizeof def, "#define LSAMP\n#define NL %d\n", HQD_LIGHTS);
+    else if (var) snprintf(def, sizeof def, "#define LIT %d\n%s", HQD_LIGHTS, var == HQD_LIT_BUFFER ? "#define LBUF\n" : "");
+    snprintf(vs, sizeof vs, "%s%s%s", def, var ? s_lit_vs : "", k_vs);
+    snprintf(fs, sizeof fs, "%s%s%s%s%s", def, var ? s_lit_decl : "", k_fs_head, var ? s_lit_body : "", k_fs_tail);
+    P->p = s_link(vs, fs, attribs, var ? 4 : 3);
+    if (P->p) p_glGetProgramiv(P->p, GL_LINK_STATUS, &ok);
+    P->state = ok ? 1 : -1;
+    if (!ok) { SLOG_W("hq draw: program %d failed", var); return 0; }
+#define U(f, name) P->f = p_glGetUniformLocation(P->p, name)
+    U(mvp, "u_mvp"); U(vp, "u_vp"); U(wb, "u_wb"); U(mat, "u_mat"); U(cfg, "u_cfg"); U(uvs, "u_uvs"); U(uvt, "u_uvt");
+    U(wv, "u_wv"); U(lpos, "u_lpos"); U(lcol, "u_lcol"); U(amb, "u_amb");
+#undef U
+    p_glUseProgram(P->p);
+    p_glUniform1i(p_glGetUniformLocation(P->p, "u_tex"), 0);
+    p_glUniform4f(p_glGetUniformLocation(P->p, "u_mask"), 1.0f, 0.0f, 0.0f, 0.0f);
     p_glUseProgram(0);
+    return 1;
+}
+
+int hqd_init(HqdLinkFn link, const char *lit_vs, const char *lit_decl, const char *lit_body)
+{
+    /* (Re)init, also after a context loss: earlier GL names are gone with the old context. */
+    s_vbo = s_ibo = s_nbo = 0; s_ntex = 0;
+    hqd_reset();
+    memset(s_pr, 0, sizeof s_pr);
+    s_link = link; s_lit_vs = lit_vs; s_lit_decl = lit_decl; s_lit_body = lit_body;
+    prog_build(HQD_LIT_NONE);
     static const u32 white = 0xFFFFFFFFu;
     p_glGenTextures(1, &s_white);
     p_glBindTexture(GL_TEXTURE_2D, s_white);
     p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &white);
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    return s_prog != 0;
+    return s_pr[HQD_LIT_NONE].state > 0;
 }
 
 static void drop_gl(void)
 {
     if (s_vbo) p_glDeleteBuffers(1, &s_vbo);
     if (s_ibo) p_glDeleteBuffers(1, &s_ibo);
+    if (s_nbo) p_glDeleteBuffers(1, &s_nbo);
     if (s_ntex) p_glDeleteTextures(s_ntex, s_tex);
-    s_vbo = s_ibo = 0;
+    s_vbo = s_ibo = s_nbo = 0;
     free(s_tex); free(s_tex_wrap); free(s_order); free(s_key);
     free(s_delta); free(s_node_mvp); free(s_node_stamp); free(s_uv);
     s_uv = NULL; s_uv_set = 0;
@@ -113,6 +153,39 @@ void hqd_reset(void)
 }
 
 static int is_pow2(int v) { return v > 0 && !(v & (v - 1)); }
+
+/* Smooth world-space normals (area-weighted; vertices the file keeps apart stay apart, so its hard
+ * edges stay hard), made when lighting first needs them. */
+static int normals(SasrForestModel *m)
+{
+    if (s_nbo) return 1;
+    float *N = calloc(m->nvtx ? m->nvtx : 1u, 3u * sizeof *N);
+    signed char *c = malloc(m->nvtx * 4u + 4u);
+    if (!N || !c) { free(N); free(c); return 0; }
+    for (int i = 0; i < m->nprim; i++) {
+        const SasrFoPrim *P = &m->prim[i];
+        for (u32 k = 0; k + 2 < P->nidx; k += 3) {
+            u32 v[3];
+            for (int j = 0; j < 3; j++) v[j] = m->idx[P->ifirst + k + (u32)j] + P->vfirst;
+            const SasrFoVtx *a = &m->vtx[v[0]], *b = &m->vtx[v[1]], *d = &m->vtx[v[2]];
+            float e[3] = { b->x - a->x, b->y - a->y, b->z - a->z }, f[3] = { d->x - a->x, d->y - a->y, d->z - a->z };
+            float n[3] = { e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0] };
+            for (int j = 0; j < 3; j++) for (int q = 0; q < 3; q++) N[v[j] * 3u + (u32)q] += n[q];
+        }
+    }
+    for (u32 i = 0; i < m->nvtx; i++) {
+        const float *n = &N[i * 3u];
+        float l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        for (int q = 0; q < 3; q++) c[i * 4u + (u32)q] = (signed char)(l > 0.0f ? n[q] * 127.0f / l : q == 1 ? 127.0f : 0.0f);
+        c[i * 4u + 3u] = 0;
+    }
+    p_glGenBuffers(1, &s_nbo);
+    p_glBindBuffer(GL_ARRAY_BUFFER, s_nbo);
+    p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(m->nvtx * 4u), c, GL_STATIC_DRAW);
+    p_glBindBuffer(GL_ARRAY_BUFFER, 0);
+    free(N); free(c);
+    return 1;
+}
 
 static void upload(SasrForestModel *m)
 {
@@ -198,14 +271,20 @@ static void mat_mul(const float *a, const float *b, float *o)     /* row-major o
             o[i * 4 + j] = a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + a[i * 4 + 3] * b[12 + j];
 }
 
-/* Scene matrix of a moved node: rows of delta^T (row vectors) times mvp. */
+/* o = a moved node's matrix (rows of delta^T: row vectors) times m. */
+static void node_mul(int node, const float *m, float *o)
+{
+    const float *d = s_delta + 12 * node;
+    float dt[16] = { d[0], d[4], d[8], 0.0f, d[1], d[5], d[9], 0.0f, d[2], d[6], d[10], 0.0f, d[3], d[7], d[11], 1.0f };
+    mat_mul(dt, m, o);
+}
+
+/* Scene matrix of a moved node, kept for the pass. */
 static const float *node_mvp(int node, const float *mvp)
 {
     float *o = s_node_mvp + 16 * node;
     if (s_node_stamp[node] == s_stamp) return o;
-    const float *d = s_delta + 12 * node;
-    float dt[16] = { d[0], d[4], d[8], 0.0f, d[1], d[5], d[9], 0.0f, d[2], d[6], d[10], 0.0f, d[3], d[7], d[11], 1.0f };
-    mat_mul(dt, mvp, o);
+    node_mul(node, mvp, o);
     s_node_stamp[node] = s_stamp;
     return o;
 }
@@ -231,10 +310,31 @@ static int cmp_far_first(const void *x, const void *y)
 }
 static int cmp_near_first(const void *x, const void *y) { return cmp_far_first(y, x); }
 
-int hqd_draw(const SasrGxNative *n, int translucent, float wmin)
+/* The program of a pass: its uniforms that stay the same. */
+static const HqProg *use_prog(int var, const SasrGxNative *n, float wmin, const HqdLight *L)
+{
+    const HqProg *P = &s_pr[var];
+    float vw = (float)(n->vp[2] - n->vp[0] + 1), vh = (float)(n->vp[3] - n->vp[1] + 1);
+    p_glUseProgram(P->p);
+    p_glUniform4f(P->wb, wmin, 0.0f, 0.0f, 0.0f);
+    p_glUniform4f(P->vp, vw / 256.0f, (2.0f * n->vp[0] + vw) / 256.0f - 1.0f, vh / 192.0f, (2.0f * n->vp[1] + vh) / 192.0f - 1.0f);
+    if (!var) return P;
+    p_glUniform4f(P->amb, L->f->ambient[0], L->f->ambient[1], L->f->ambient[2], L->f->steps);
+    p_glUniform4fv(P->lpos, HQD_LIGHTS, &L->f->pos[0][0]);
+    p_glUniform3fv(P->lcol, HQD_LIGHTS, &L->f->col[0][0]);
+    return P;
+}
+
+int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight *L)
 {
     SasrForestModel *m = s_model;
-    if (!m || !s_prog || n->arg != m->gen) return 0;
+    if (!m || s_pr[HQD_LIT_NONE].state <= 0 || n->arg != m->gen) return 0;
+    int var = L ? L->var : HQD_LIT_NONE, need_n = var != HQD_LIT_NONE;
+    if (var && !s_pr[var].state) prog_build(var);
+    if (var && (s_pr[var].state < 0 || (need_n && !normals(m)))) {
+        if (var == HQD_LIT_BUFFER) return 0;
+        var = HQD_LIT_NONE; need_n = 0;
+    }
     float mvp[16];
     mat_mul(n->world_to_view, n->proj, mvp);
     /* Frustum planes (clip = p * M): columns of M. */
@@ -304,11 +404,6 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin)
     if (!(g_sasr_glr_exp & 0x400000))   /* debug: file order */
         qsort(s_order, (size_t)cnt, sizeof s_order[0], translucent ? cmp_far_first : cmp_near_first);
 
-    float vw = (float)(n->vp[2] - n->vp[0] + 1), vh = (float)(n->vp[3] - n->vp[1] + 1);
-    p_glUseProgram(s_prog);
-    p_glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp);   /* row-major M uploaded as is = M^T: u_mvp * p */
-    p_glUniform4f(u_wb, wmin, 0.0f, 0.0f, 0.0f);
-    p_glUniform4f(u_vp, vw / 256.0f, (2.0f * n->vp[0] + vw) / 256.0f - 1.0f, vh / 192.0f, (2.0f * n->vp[1] + vh) / 192.0f - 1.0f);
     p_glActiveTexture(GL_TEXTURE0);
     p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo);
     p_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s_ibo);
@@ -316,9 +411,8 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin)
     p_glFrontFace(GL_CCW);
     p_glCullFace(GL_BACK);
     p_glDepthFunc(GL_LESS);
-    int cull = -1, mode = -1, cur_node = -1, cur_uvx = -1;
-    p_glUniform3f(u_uvs, 1.0f, 0.0f, 0.0f);
-    p_glUniform3f(u_uvt, 0.0f, 1.0f, 0.0f);
+    int cull = -1, mode = -1, cur_node = -2, cur_uvx = -2, cur_var = -1;
+    const HqProg *Q = NULL;
     float cfg_x = -2.0f, cfg_y = -2.0f;
     u32 rgba = 0;
     int have_rgba = 0;
@@ -328,9 +422,23 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin)
         p_glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(SasrFoVtx), (const void *)12);
         p_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(SasrFoVtx), (const void *)16);
     }
+    if (need_n) {
+        p_glEnableVertexAttribArray(3);
+        if (s_abs) {
+            p_glBindBuffer(GL_ARRAY_BUFFER, s_nbo);
+            p_glVertexAttribPointer(3, 3, GL_BYTE, GL_TRUE, 4, (const void *)0);
+            p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo);
+        }
+    }
     if (translucent) p_glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
     for (int k = 0; k < cnt; k++) {
         const SasrFoPrim *P = &m->prim[s_order[k]];
+        /* Multiplied and added parts (shadows, glows) are not surfaces: never lit. */
+        int v = P->mode == SASR_FO_MULTIPLY || P->mode == SASR_FO_ADDITIVE ? HQD_LIT_NONE : var;
+        if (v != cur_var) {
+            Q = use_prog(v, n, wmin, L);
+            cur_var = v; cur_node = cur_uvx = -2; cfg_x = -2.0f; have_rgba = 0;
+        }
         int c = !P->two_sided && !(g_sasr_glr_exp & 0x20000);
         if (c != cull) { if (c) p_glEnable(GL_CULL_FACE); else p_glDisable(GL_CULL_FACE); cull = c; }
         if (P->mode != mode) {
@@ -345,14 +453,15 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin)
         }
         float cx = P->mode == SASR_FO_ALPHATEST ? 0.5f : P->mode >= SASR_FO_BLEND ? P->aref : -1.0f;
         float cy = P->mode < SASR_FO_BLEND ? 1.0f : 0.0f;
-        if (cx != cfg_x || cy != cfg_y) { p_glUniform4f(u_cfg, cx, cy, 0.0f, 0.0f); cfg_x = cx; cfg_y = cy; }
+        if (cx != cfg_x || cy != cfg_y) { p_glUniform4f(Q->cfg, cx, cy, 0.0f, 0.0f); cfg_x = cx; cfg_y = cy; }
         u32 col = (u32)P->rgba[0] | (u32)P->rgba[1] << 8 | (u32)P->rgba[2] << 16 | (u32)P->rgba[3] << 24;
         if (!have_rgba || col != rgba) {
-            p_glUniform4f(u_mat, P->rgba[0] / 255.0f, P->rgba[1] / 255.0f, P->rgba[2] / 255.0f, P->rgba[3] / 255.0f);
+            p_glUniform4f(Q->mat, P->rgba[0] / 255.0f, P->rgba[1] / 255.0f, P->rgba[2] / 255.0f, P->rgba[3] / 255.0f);
             rgba = col; have_rgba = 1;
         }
         GLuint tex = s_white;
-        if (P->tex >= 0 && P->tex < s_ntex && !(g_sasr_glr_exp & 0x80000)) {
+        /* The light buffer needs textures only for their holes. */
+        if (P->tex >= 0 && P->tex < s_ntex && !(g_sasr_glr_exp & 0x80000) && (v != HQD_LIT_BUFFER || P->mode == SASR_FO_ALPHATEST)) {
             tex = s_tex[P->tex];
             if (tex != bound) { p_glBindTexture(GL_TEXTURE_2D, tex); bound = tex; }
             u8 want = (u8)(0x10u | P->wrap);
@@ -369,22 +478,34 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin)
             p_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(SasrFoVtx), base);
             p_glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(SasrFoVtx), base + 12);
             p_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(SasrFoVtx), base + 16);
+            if (need_n) {
+                p_glBindBuffer(GL_ARRAY_BUFFER, s_nbo);
+                p_glVertexAttribPointer(3, 3, GL_BYTE, GL_TRUE, 4, (const void *)(size_t)(P->vfirst * 4u));
+                p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo);
+            }
         }
         int want_node = anim ? P->node : -1;
         if (want_node != cur_node) {
-            p_glUniformMatrix4fv(u_mvp, 1, GL_FALSE, want_node >= 0 ? node_mvp(want_node, mvp) : mvp);
+            /* row-major M uploaded as is = M^T: u_mvp * p */
+            p_glUniformMatrix4fv(Q->mvp, 1, GL_FALSE, want_node >= 0 ? node_mvp(want_node, mvp) : mvp);
+            if (v) {
+                float wv[16];
+                if (want_node >= 0) node_mul(want_node, n->world_to_view, wv);
+                p_glUniformMatrix4fv(Q->wv, 1, GL_FALSE, want_node >= 0 ? wv : n->world_to_view);
+            }
             cur_node = want_node;
         }
         int want_uvx = s_uv && !(g_sasr_glr_exp & 0x2000000) ? P->uvx : -1;   /* debug: no texture transforms */
         if (want_uvx != cur_uvx) {
             static const float ident[6] = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
             const float *u = want_uvx >= 0 ? s_uv + 6 * want_uvx : ident;
-            p_glUniform3f(u_uvs, u[0], u[1], u[2]);
-            p_glUniform3f(u_uvt, u[3], u[4], u[5]);
+            p_glUniform3f(Q->uvs, u[0], u[1], u[2]);
+            p_glUniform3f(Q->uvt, u[3], u[4], u[5]);
             cur_uvx = want_uvx;
         }
         p_glDrawElements(GL_TRIANGLES, (GLsizei)P->nidx, GL_UNSIGNED_SHORT, (const void *)(size_t)(P->ifirst * 2u));
     }
+    if (need_n) p_glDisableVertexAttribArray(3);
     p_glDisable(GL_CULL_FACE);
     p_glDisable(GL_BLEND);
     p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
