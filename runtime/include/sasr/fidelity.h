@@ -8,8 +8,9 @@
  *   level 0  DS behaviour (default): byte-exact with the original game.
  *   level 1  "high fidelity": every track section visible at full detail (no low-detail stand-ins,
  *            no section pop-in), LOD 0 and smooth animation for every object, bounding spheres
- *            grown 25% before the frustum test, object draw distances x4 (item boxes, boost
- *            pads, props, hazards: no pop-in), and the geometry engine's polygon / vertex budget
+ *            grown 25% before the frustum test, object draw distances x16 (item boxes,
+ *            boost pads, props, hazards: as far as the track), the track's
+ *            chunks in one fixed draw order (the DS changes it with the camera's section), and the geometry engine's polygon / vertex budget
  *            x3 (the whole track needs up to ~3500 polygons; the DS holds 2048).
  *
  * Costs CPU on the game thread (more display lists through gx) and GPU fill: a toggle for devices
@@ -27,7 +28,7 @@
 #include "sasr/cpu.h"
 
 typedef struct {
-    int all_sections;   /* draw every track section (low-detail stand-ins stay hidden) */
+    int all_sections;   /* draw every track section (low-detail stand-ins stay hidden), in a fixed order */
     int max_lod;        /* always LOD 0, animation interpolated at any distance */
     s32 radius_grow;    /* 20.12 factor on each object's bounding radius for the frustum test (4096 = DS) */
     s32 draw_dist;      /* 20.12 factor on each object's draw distance (4096 = DS) */

@@ -47,7 +47,12 @@ static float stick_axis(s16 raw)
 
 void hle_racer_set_controls(Cpu *c)
 {
-    if (c->ret != RET_HUMAN_CONTROLS) { O_02027294(c); return; }
+    if (c->ret != RET_HUMAN_CONTROLS) {
+        u32 ai = c->r[0];
+        O_02027294(c);
+        sasr_cheats_ai(ai);
+        return;
+    }
     u32 racer = c->r[0];
     int gas_src = sasr_portcfg_get(SASR_CFG_ANALOG + SASR_AN_GAS);
     if (gas_src) {

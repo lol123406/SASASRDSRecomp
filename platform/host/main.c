@@ -161,7 +161,7 @@ static long s_hq_flip_at = -1;
 static void on_vblank(void *user)
 {
     (void)user;
-    s_frames++;
+    g_sasr_cheats_frame = ++s_frames;
     if (s_frames == s_hq_flip_at) {       /* debug: flip the APK music switch mid-run */
         int id = SASR_CFG_HQ + SASR_HQ_AUDIO;
         sasr_portcfg_set(id, !sasr_portcfg_get(id));
@@ -335,6 +335,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-nowidesrc")) g_sasr_wide_src = 0;
         else if (!strcmp(argv[i], "-dbgitem") && i + 1 < argc) g_sasr_cheats.item = atoi(argv[++i]);   /* sasr/cheats.h */
         else if (!strcmp(argv[i], "-dbgrainbow")) g_sasr_cheats.rainbow = 1;
+        else if (!strcmp(argv[i], "-dbgdrive")) g_sasr_cheats.drive = 1;       /* autopilot along the AI racers' trail */
+        else if (!strcmp(argv[i], "-camrec") && i + 1 < argc) g_sasr_cheats.cam_rec = argv[++i];               /* sasr/cheats.h */
+        else if (!strcmp(argv[i], "-camplay") && i + 2 < argc) { g_sasr_cheats.cam_play = argv[++i]; g_sasr_cheats.cam_from = atol(argv[++i]); }
+        else if (!strcmp(argv[i], "-camsection") && i + 1 < argc) g_sasr_cheats.cam_section = atoi(argv[++i]) + 1;
         else if (!strcmp(argv[i], "-dbgtrack") && i + 1 < argc) snprintf(g_sasr_cheats.track, sizeof g_sasr_cheats.track, "%s", argv[++i]);
         else if (!strcmp(argv[i], "-fidelity") && i + 1 < argc) sasr_fidelity_set(atoi(argv[++i]));   /* 1 = high fidelity scene */
         else if (!strcmp(argv[i], "-fidlog") && i + 1 < argc) g_sasr_fidelity_log = atoi(argv[++i]);  /* scene culling stats every N frames */

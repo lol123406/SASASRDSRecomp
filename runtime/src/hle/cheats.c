@@ -1,4 +1,6 @@
 /* Debug cheats, see sasr/cheats.h. */
+#include <math.h>
+#include <stdio.h>
 #include "sasr/runtime.h"
 #include "sasr/cheats.h"
 
@@ -63,8 +65,103 @@ void hle_track_select_name(Cpu *c)
     O_02034340(c);
 }
 
+/* Autopilot (drive): breadcrumbs of each AI racer every CRUMB world units; the player aims at the
+ * trail LOOKAHEAD crumbs past the nearest one. */
+#define R_POS      0x004u
+#define R_STEER    0x840u
+#define R_VEL      0xA60u
+#define TRAILS     8
+#define CRUMBS     4096
+#define CRUMB      40.0f
+#define LOOKAHEAD  6
+typedef struct { u32 racer; int n; float x[CRUMBS], y[CRUMBS], z[CRUMBS]; } Trail;
+static Trail s_trail[TRAILS];
+static float fx(u32 a) { return (float)(s32)rd32(a) / 4096.0f; }
+
+void sasr_cheats_ai(u32 racer)
+{
+    if (!g_sasr_cheats.drive) return;
+    Trail *T = NULL;
+    for (int i = 0; i < TRAILS && !T; i++) if (s_trail[i].racer == racer || !s_trail[i].racer) T = &s_trail[i];
+    if (!T) return;
+    T->racer = racer;
+    float x = fx(racer + R_POS), y = fx(racer + R_POS + 4), z = fx(racer + R_POS + 8);
+    if (T->n) {
+        float dx = x - T->x[T->n - 1], dy = y - T->y[T->n - 1], dz = z - T->z[T->n - 1], d = dx * dx + dy * dy + dz * dz;
+        if (d < CRUMB * CRUMB) return;
+        if (d > 1000.0f * 1000.0f) T->n = 0;        /* respawn / new race: a new trail */
+    }
+    if (T->n < CRUMBS) { T->x[T->n] = x; T->y[T->n] = y; T->z[T->n] = z; T->n++; }
+}
+
+static void drive_player(u32 racer)
+{
+    float x = fx(racer + R_POS), y = fx(racer + R_POS + 4), z = fx(racer + R_POS + 8), best = 1e30f;
+    const Trail *T = NULL;
+    int k = 0;
+    for (int i = 0; i < TRAILS; i++)
+        for (int j = 0; j + LOOKAHEAD < s_trail[i].n; j++) {
+            const Trail *t = &s_trail[i];
+            float dx = t->x[j] - x, dy = t->y[j] - y, dz = t->z[j] - z, d = dx * dx + dy * dy * 4.0f + dz * dz;
+            if (d < best) { best = d; T = t; k = j; }
+        }
+    float vx = fx(racer + R_VEL), vz = fx(racer + R_VEL + 8);
+    if (!T || vx * vx + vz * vz < 0.01f) return;
+    float dx = T->x[k + LOOKAHEAD] - x, dz = T->z[k + LOOKAHEAD] - z;
+    float a = atan2f(dz * vx - dx * vz, dx * vx + dz * vz) * 2.5f;     /* > 0: the trail is to the right */
+    wr32(racer + R_STEER, (u32)(s32)((a > 1.0f ? 1.0f : a < -1.0f ? -1.0f : a) * 4096.0f));
+}
+
+/* Race camera record / playback / forced section (cam_*). */
+void F_02033168(Cpu *c);            /* STTrack::SetVisibleSection(track, section) */
+long g_sasr_cheats_frame;
+
+void sasr_cheats_camera(Cpu *c, int after)
+{
+    static const u32 off[9] = { 0x2060, 0x2064, 0x2068, 0x206C, 0x2070, 0x2074, 0x2078, 0x207C, 0x2080 };
+    static u32 list[1024][9];
+    static int n = -1;
+    static FILE *rec;
+    const SasrCheats *G = &g_sasr_cheats;
+    if (!G->cam_rec && !G->cam_play) return;
+    u32 scene = rd32(0x027E0188u);
+    if (!scene) return;
+    int play = G->cam_play && g_sasr_cheats_frame >= G->cam_from;
+    if (after) {
+        u32 trk = rd32(0x02114718u);
+        if (!play || !G->cam_section || !trk || (s32)rd32(trk + 0x154u) <= 0) return;
+        Cpu saved = *c;
+        c->r[0] = trk;
+        c->r[1] = (u32)(G->cam_section - 1) % rd32(trk + 0x154u);
+        c->r[14] = c->ret = 0x02039C85u;
+        F_02033168(c);
+        *c = saved;
+        return;
+    }
+    if (G->cam_play && n < 0) {
+        FILE *f = fopen(G->cam_play, "r");
+        n = 0;
+        for (int k = 0; f && n < 1024 && fscanf(f, "%x", &list[n][k]) == 1;) if (++k == 9) { k = 0; n++; }
+        if (f) fclose(f);
+        SLOG_I("camera playback: %d cameras", n);
+    }
+    if (play && n > 0) {
+        long i = (g_sasr_cheats_frame - G->cam_from) / SASR_CAM_HOLD;
+        wr32(scene + 0x205Cu, 0);
+        for (int k = 0; k < 9; k++) wr32(scene + off[k], list[i < n ? i : n - 1][k]);
+    }
+    if (G->cam_rec && !rec) rec = fopen(G->cam_rec, "w");
+    if (rec) {
+        fprintf(rec, "%ld", g_sasr_cheats_frame);
+        for (int k = 0; k < 9; k++) fprintf(rec, " %08x", rd32(scene + off[k]));
+        fputc('\n', rec);
+        fflush(rec);
+    }
+}
+
 void sasr_cheats_player(Cpu *c, u32 racer)
 {
+    if (g_sasr_cheats.drive) drive_player(racer);
     if (g_sasr_cheats.item > 0 && rd32(racer + R_ITEM) == 0) {
         Cpu saved = *c;
         c->r[0] = racer;

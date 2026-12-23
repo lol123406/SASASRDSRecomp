@@ -104,6 +104,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, glBindRenderbuffer, (GLenum, GLuint)) \
     X(void, glBindTexture, (GLenum, GLuint)) \
     X(void, glBlendFunc, (GLenum, GLenum)) \
+    X(void, glBlendFuncSeparate, (GLenum, GLenum, GLenum, GLenum)) \
     X(void, glBufferData, (GLenum, GLsizeiptr, const void *, GLenum)) \
     X(GLenum, glCheckFramebufferStatus, (GLenum)) \
     X(void, glClear, (GLbitfield)) \

@@ -621,7 +621,7 @@ static void compose_line(Engine *E, int y, int vl)
     u32 run_back = 0, run_fx = 0, run_bd = 0;
     if (gpu_only) {
         int fx = (t1 & 1u) != 0;
-        run_back = c18_to_rgb8(backdrop) | 0xFF000000u;
+        run_back = c18_to_rgb8(backdrop) | ((t2 >> 5) & 1u ? 0xFF000000u : 0u);
         if (fx && effect == 2 && bldy) run_fx = 0x00FFFFFFu | (bldy * 255u / 16u) << 24;
         else if (fx && effect == 3 && bldy) run_fx = (bldy * 255u / 16u) << 24;
         run_bd = cut & 1u;
@@ -683,7 +683,7 @@ static void compose_line(Engine *E, int y, int vl)
             fc[x] = fl[x] = fr[x] = 0;
             if (ctop & V3D) {
                 /* GPU layer on top: the GPU draws it; fades of that layer go to the fx layer as a mix. */
-                back[x] = c18_to_rgb8(csec) | 0xFF000000u;
+                back[x] = c18_to_rgb8(csec) | (sec_t2 ? 0xFF000000u : 0u);
                 if (fx && effect == 2 && bldy) fxl[x] = 0x00FFFFFFu | (bldy * 255u / 16u) << 24;
                 else if (fx && effect == 3 && bldy) fxl[x] = (bldy * 255u / 16u) << 24;
                 else fxl[x] = 0;
@@ -706,7 +706,7 @@ static void compose_line(Engine *E, int y, int vl)
                 E->used |= 1u << an;
                 if (y < E->anc_y0[an]) E->anc_y0[an] = (s16)y;
                 if (y >= E->anc_y1[an]) E->anc_y1[an] = (s16)(y + 1);
-                back[x] = c18_to_rgb8(col[2]) | 0xFF000000u;
+                back[x] = c18_to_rgb8(col[2]) | ((t2 >> id[2]) & 1u ? 0xFF000000u : 0u);
                 E->line_c18[x] = c;
                 continue;
             }

@@ -203,7 +203,9 @@ static const char *k_fs_bg =
 /* Split composite over a rectangle (a_uv 0..1, top-down). u_geo (vertex): x = width of a 4:3 layer as
  * a fraction of the rectangle, y = used u extent of the GPU layer's texture. u_k (fragment): z =
  * master brightness mode (1 up, 2 down), w = its factor. u_m.x = GPU layer alpha rule
- * (SASR_VALPHA_*). back, the GPU layer and fx stretch over the rectangle; the front layers keep the
+ * (SASR_VALPHA_*; the live 3D also follows back's alpha: 0 = not a blend target, the 3D is opaque
+ * wherever it has any alpha: races clear it to alpha 1/31 with a visible colour, dark red in
+ * Turbine Loop, which came out black). back, the GPU layer and fx stretch over the rectangle; the front layers keep the
  * 4:3 pixel aspect, anchored to the left edge, the centre and the right edge; u_geo.z / u_geo.w move
  * the left / right ones inward by that fraction of the rectangle (display cutouts). Every texture
  * coordinate is affine in a_uv, so all of them come from the vertex shader: no dependent texture
@@ -223,7 +225,7 @@ static const char *k_fs_split =
     "uniform sampler2D u_back; uniform sampler2D u_3d; uniform sampler2D u_fx;\n"
     "uniform sampler2D u_fl; uniform sampler2D u_fc; uniform sampler2D u_fr; uniform sampler2D u_sc; uniform vec4 u_k; uniform vec4 u_m;\n"
     "void main() {\n"
-    "  vec3 c = texture2D(u_back, v_uv).rgb;\n"
+    "  vec4 b = texture2D(u_back, v_uv); vec3 c = b.rgb;\n"
     "  vec4 t = texture2D(u_3d, v_u3);\n"
     "  vec4 f = texture2D(u_fx, v_uv);\n"
     "  vec4 s = texture2D(u_sc, v_uv);\n"
@@ -231,6 +233,7 @@ static const char *k_fs_split =
     "  vec4 m = texture2D(u_fc, v_fc);\n"
     "  vec4 r = texture2D(u_fr, v_fr);\n"
     "  if (u_m.x > 1.5) t.a = 1.0; else if (u_m.x > 0.5) t.a = step(0.004, t.a);\n"
+    "  else t.a = max(t.a, step(0.004, t.a) * (1.0 - b.a));\n"
     "  c = mix(c, t.rgb, t.a);\n"
     "  c = mix(c, f.rgb, f.a);\n"
     "  c = mix(c, s.rgb, s.a);\n"
@@ -892,6 +895,23 @@ static struct {
      * reference, taken here with the game stopped); its GXP_REPLACED polygons are left out. */
     SasrForestModel *hq_model; SasrGxNative hq; float hq_wmin;
 } s_l3;
+
+/* Four triangles around the middle of an unclipped quad, which gets the average of the corners as
+ * it does on the DS. The edges stay whole, so there are no cracks to the neighbours. */
+static u32 quad_split(const GlVtx *q, u32 nv)
+{
+    if (nv + 12u > MAX_GL_VTX) return nv;
+    GlVtx m = q[0];
+#define MID(f) (0.25f * (q[0].f + q[1].f + q[2].f + q[3].f))
+#define MIDC(f) (u8)((q[0].f + q[1].f + q[2].f + q[3].f + 2) >> 2)
+    m.x = MID(x); m.y = MID(y); m.z = MID(z); m.w = MID(w); m.s = MID(s); m.t = MID(t);
+    m.r = MIDC(r); m.g = MIDC(g); m.b = MIDC(b);
+#undef MID
+#undef MIDC
+    for (int i = 0; i < 4; i++) { s_vtx[nv++] = q[i]; s_vtx[nv++] = q[(i + 1) & 3]; s_vtx[nv++] = m; }
+    return nv;
+}
+
 static void build_3d(const SasrGxFrame *F)
 {
     double t_start = now_ms();
@@ -1018,6 +1038,21 @@ static void build_3d(const SasrGxFrame *F)
             s_ndrange = r0;
         }
         if (nv + (u32)(P->count - 2) * 3u > MAX_GL_VTX) break;
+        if (P->quad && wbuf && !(g_sasr_glr_exp & 0x4000000)) {
+            /* Unevenly shaded quad: a fixed split of the whole quad, clipped by the GPU, so its
+             * colours and texture stay put when it crosses a screen edge (exp 0x4000000 = off). */
+            GlVtx q[4];
+            for (int i = 0; i < 4; i++) {
+                const SasrGxVertex *g = &F->quad[P->quad - 1][i];
+                float x = (float)g->x / 4096.0f, y = (float)g->y / 4096.0f, w = (float)g->w / 4096.0f;
+                GlVtx *o = &q[i];
+                o->x = x * sx + w * ox; o->y = y * sy + w * oy; o->z = w - 2.0f * wmin; o->w = w;
+                o->r = (u8)(g->r * 255u / 31u); o->g = (u8)(g->g * 255u / 31u); o->b = (u8)(g->b * 255u / 31u);
+                o->a = (u8)(alpha * 255u / 31u);
+                o->s = (float)g->s * su; o->t = (float)g->t * tv;
+            }
+            nv = quad_split(q, nv);
+        } else
         for (int i = 1; i + 1 < P->count; i++) { s_vtx[nv++] = pv[0]; s_vtx[nv++] = pv[i]; s_vtx[nv++] = pv[i + 1]; }
         cur.count = nv - cur.first;
         {
@@ -1076,6 +1111,12 @@ static void draw_decal(const Decal *D, int blending)
     for (int i = 0; i < D->nr; i++) p_glDrawArrays(GL_TRIANGLES, (GLint)s_drange[D->r0 + i][0], (GLsizei)s_drange[D->r0 + i][1]);
 }
 
+/* Blending into a 3D target: colour as usual, alpha as on the DS, where a translucent pixel over an
+ * opaque one stays opaque (max(source, destination); a + d(1 - a) is the same for d = 1 and d = 0).
+ * With SRC_ALPHA for alpha too the target got see-through there (a*a + 1 - a) and the composite
+ * mixed the black backdrop in: dark rings around snowflakes, smoke, glows (user report 2026-12-22). */
+static void blend_3d(void) { p_glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA); }
+
 static void draw_3d(void)
 {
     if (!s_l3.pending) return;
@@ -1132,13 +1173,16 @@ static void draw_3d(void)
     p3_begin(0.0f, 0.0f);
     fog_begin();
     p_glEnable(GL_DEPTH_TEST);
+    blend_3d();
     int blending = (disp3d & 8u) != 0;
     int idrule = s_stencil && !(g_sasr_glr_exp & 65536);
     for (int b = 0; b <= nb; b++) {
         if (!hq_trans_done && (b == nb || s_batch[b].trans)) {
             hq_trans_done = 1;
             if (s_stencil_live) { p_glDisable(GL_STENCIL_TEST); s_stencil_live = 0; }
-            if (hqd_draw(&s_l3.hq, 1, s_l3.hq_wmin)) {
+            int hq_drew = hqd_draw(&s_l3.hq, 1, s_l3.hq_wmin);
+            blend_3d();                 /* hqd_draw leaves the default blend function */
+            if (hq_drew) {
                 s_p3_cur = -1;
                 p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo[(s_vbo_next + N_VBO - 1) % N_VBO]);
                 p_glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GlVtx), (const void *)offsetof(GlVtx, x));
@@ -1162,6 +1206,7 @@ static void draw_3d(void)
     }
     if (s_stencil_live) { p_glDisable(GL_STENCIL_TEST); s_stencil_live = 0; }
     sasr_forest_release(hq);
+    p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     p_glDisable(GL_BLEND);
     p_glDisable(GL_DEPTH_TEST);
     p_glDepthMask(GL_TRUE);

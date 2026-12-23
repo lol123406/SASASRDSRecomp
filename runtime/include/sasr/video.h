@@ -68,13 +68,15 @@ u32 sasr_video_bright(int engine);
 
 /* GPU 3D: set by a platform whose GPU renderer draws the 3D layer at native resolution. Engine A
  * then renders frames with 3D on BG0 in "split" form, all RGBA8 at 256x192:
- *   back      2D seen where the 3D is transparent (stretchable: backdrop/BG behind the 3D);
+ *   back      2D seen where the 3D is transparent (stretchable: backdrop/BG behind the 3D). Its alpha
+ *             is the blend rule of the 3D over it: 255 = this layer is a BLDCNT 2nd target, so the
+ *             3D blends by its alpha; 0 = it is not, so any 3D alpha > 0 shows opaque;
  *   fx        colour effects applied to the 3D layer itself (BLDY fades), stretchable;
  *   scr       screen effects over the 3D (OBJ groups covering most of the screen, e.g. the rainbow
  *             blind; only with anchor_objs), alpha = blend weight, stretchable like fx;
  *   front[a]  2D above the 3D (alpha = coverage or blend weight), one layer per anchor. Without
  *             anchoring everything is in front[SASR_ANCHOR_CENTER].
- * Final = mix(mix(mix(mix(back, 3D, 3D.a), fx, fx.a), scr, scr.a), front.., front.a), then master
+ * Final (3D.a after the rule above) = mix(mix(mix(mix(back, 3D, 3D.a), fx, fx.a), scr, scr.a), front.., front.a), then master
  * brightness. With a screen effect on, sasr_video_frame of split lines leaves the effect out.
  * Frames that are not split (no 3D BG, VRAM display, capture) are complete in sasr_video_frame. */
 extern int g_sasr_video_gpu3d;

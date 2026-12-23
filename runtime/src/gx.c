@@ -5,6 +5,7 @@
  * Swap timing: on hardware, commands after SWAP_BUFFERS stall until VBlank. Here the stream is
  * never stalled, so SWAP_BUFFERS closes the frame being built into a pending slot at once and later
  * commands go into the next frame. At VBlank the pending frame becomes the render frame. */
+#include <math.h>
 #include <string.h>
 #include <stddef.h>
 #include "sasr/runtime.h"
@@ -219,6 +220,24 @@ static inline u32 outcode(const SasrGxVertex *v)
            (u32)(w + z < 0) << 4 | (u32)(w - z < 0) << 5;
 }
 
+/* Is a quad's shading more than one linear function over a plane (see SasrGxPoly.quad)? With
+ * P3 = a P0 + b P1 + c P2 in (x, y, w), flat means a + b + c = 1 and linear means the same weights
+ * give corner 3's colour and texture coordinates. The weights do not depend on the camera. */
+static int quad_uneven(const SasrGxVertex *q)
+{
+    float p[4][3];
+    for (int i = 0; i < 4; i++) { p[i][0] = (float)q[i].x; p[i][1] = (float)q[i].y; p[i][2] = (float)q[i].w; }
+#define DET(a, b, c) (p[a][0] * (p[b][1] * p[c][2] - p[b][2] * p[c][1]) - p[a][1] * (p[b][0] * p[c][2] - p[b][2] * p[c][0]) + \
+                      p[a][2] * (p[b][0] * p[c][1] - p[b][1] * p[c][0]))
+    float d = DET(0, 1, 2);
+    if (d == 0.0f) return 0;
+    float a = DET(3, 1, 2) / d, b = DET(0, 3, 2) / d, c = DET(0, 1, 3) / d;
+#undef DET
+#define OFF(k) fabsf(a * (float)q[0].k + b * (float)q[1].k + c * (float)q[2].k - (float)q[3].k)
+    return fabsf(a + b + c - 1.0f) > 0.004f || OFF(r) > 0.75f || OFF(g) > 0.75f || OFF(b) > 0.75f || OFF(s) > 8.0f || OFF(t) > 8.0f;
+#undef OFF
+}
+
 static void emit_polygon(const SasrGxVertex *in, int n)
 {
     SasrGxFrame *F = s_build;
@@ -304,6 +323,11 @@ static void emit_polygon(const SasrGxVertex *in, int n)
     }
     P->tex = s_teximage;
     P->pltt = s_pltt;
+    P->quad = 0;
+    if (n == 4 && s_proj[15] == 0 && F->nquad < SASR_GX_MAX_QUADS && quad_uneven(in)) {
+        memcpy(F->quad[F->nquad], in, sizeof F->quad[0]);
+        P->quad = (u16)++F->nquad;
+    }
     memcpy(P->vp, s_viewport, 4);
     u32 alpha = (attr >> 16) & 31u, fmt = (s_teximage >> 26) & 7u;
     P->flags = (u8)((front ? GXP_FRONT : 0) |
@@ -403,6 +427,7 @@ static void close_frame(u32 param)
     }
     s_build->npoly = 0;
     s_build->nvtx = 0;
+    s_build->nquad = 0;
     s_build->nproj = 0;
     s_build->nnative = 0;
     s_vtx_count = 0;

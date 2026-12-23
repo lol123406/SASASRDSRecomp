@@ -38,6 +38,7 @@
 #include "sasr/runtime.h"
 #include "sasr/gx.h"
 #include "sasr/fidelity.h"
+#include "sasr/cheats.h"
 #include "sasr/track_registry.h"
 #include "sasr/hq_track.h"
 
@@ -48,7 +49,13 @@
 #define TRK_CHUNK    0x054u
 #define TRK_LOW      0x0D4u
 #define TRK_NSEC     0x154u
+#define SCENE_BINS   0x0004u          /* 4 bins of BIN_MAX instance pointers */
+#define SCENE_BINCNT 0x2004u          /* u32 count[4] */
+#define SCENE_BINON  0x2014u          /* u8 enabled[4] */
+#define BIN_MAX      512u
 #define INST_SHOWN   0x04u
+#define INST_SLOT    0x0Cu            /* s16 index in its bin */
+#define INST_BIN     0x0Fu
 #define INST_LODTAB  0x14u
 #define INST_LOD     0x18u
 #define INST_NLOD    0x1Cu
@@ -68,15 +75,16 @@ int sasr_fidelity_set(int level)
 {
     static const SasrFidelity presets[2] = {
         { 0, 0, 4096, 4096, 1 },
-        /* High fidelity: whole track, LOD 0, spheres +25%, draw distances x4, geometry budget x3.
+        /* High fidelity: whole track, LOD 0, spheres +25%, draw distances x16, geometry budget x3.
          * Measured (Turbine Loop GP, -fidlog): track chunks have scale 1.0 (cut = the projection's
          * far plane, 4000 in >>3 units) and are only hidden by sections; item boxes, boost pads and
          * props 0.05-0.12 (cut 1600-3800 world units, popping in several times a frame) while the
-         * track is drawn out to ~9300; x4 puts every object class at or past that. Racers switch
+         * track is drawn out to ~9300; x16 puts every object class past
+         * the farthest track piece (up to 16000; x4 still cut item boxes and props at 9000-9600). Racers switch
          * LOD at 90 and 290 world units. Peak lists at this level (DS: 1600-1900 polygons):
          * Icicle Valley 2461, Shibuya 2595, Treetops 3532 polygons / 9406 vertices -> x3 leaves
          * room for the tracks not measured (unused capacity costs no memory: BSS). */
-        { 1, 1, 5120, 16384, 3 },
+        { 1, 1, 5120, 65536, 3 },
     };
     if (level < 0) level = 0;
     if (level > 1) level = 1;
@@ -91,7 +99,7 @@ int sasr_fidelity_level(void) { return s_level; }
 /* ------------------------------------------------------------------ track sections */
 /* Every section is shown only while the scene is drawn: the camera update inside the render loop
  * sets the DS section state (SetVisibleSection), then all sections are made visible and the
- * stand-ins hidden, and after the loop the DS state is put back. Game logic outside the render
+ * stand-ins hidden (and the draw order fixed), and after the loop the DS state is put back. Game logic outside the render
  * loop keeps seeing the DS state: props in hidden sections hold their animation there
  * (FUN_0201f654), and that must not change with the fidelity level (it would change the race). */
 static int s_in_render, s_saved;
@@ -121,6 +129,64 @@ static void sections_show_all(void)
     }
 }
 
+/* Draw order. The DS draws the camera section's chunk first (bin 0), then the racers, the props
+ * (bin 1), and the other chunks last (bin 2, in an order its swap-removes keep changing). That is
+ * harmless there: only sections made to be seen together are drawn. With all of them shown,
+ * neighbouring chunks hold the same wall twice with different baked shading, and the first one drawn
+ * wins, so walls changed tint at section changes (user report 2026-12-22, Treetops). So every chunk
+ * is drawn first, in index order, whatever the section: they move to the end of bin 0 (the loop
+ * walks a bin from its end). Everything else keeps its place: props and mist need theirs, and
+ * attached parts (boost flames) use their racer's pose from the same frame. The game's lists are put
+ * back afterwards. */
+static u32 s_ord_old[2][BIN_MAX], s_ord_n[2], s_ord_scene, s_ord_new_n[2];
+
+static void bin_write(u32 scene, u32 bin, const u32 *v, u32 n)
+{
+    for (u32 i = 0; i < n; i++) {
+        wr32(scene + SCENE_BINS + bin * 4u * BIN_MAX + 4u * i, v[i]);
+        wr16(v[i] + INST_SLOT, (u16)i);
+        wr8(v[i] + INST_BIN, (u8)bin);
+    }
+    wr32(scene + SCENE_BINCNT + 4u * bin, n);
+}
+
+static void order_fix(void)
+{
+    u32 trk = rd32(TRACK_PTR), scene = rd32(SCENE_PTR);
+    if (!trk || !scene || s_ord_scene || !rd8(scene + SCENE_BINON) || !rd8(scene + SCENE_BINON + 2)) return;
+    s32 nsec = (s32)rd32(trk + TRK_NSEC);
+    if (nsec <= 0 || nsec > 32) return;
+    static u32 keep[2][BIN_MAX];
+    u32 chunk[32], nk[2] = { 0, 0 }, found[32] = { 0 };
+    for (s32 k = 0; k < nsec; k++) chunk[k] = rd32(trk + TRK_CHUNK + 4u * (u32)k);
+    for (u32 b = 0; b < 2; b++) {
+        u32 n = s_ord_n[b] = rd32(scene + SCENE_BINCNT + 8u * b);
+        if (n > BIN_MAX) return;
+        for (u32 i = 0; i < n; i++) {
+            u32 inst = s_ord_old[b][i] = rd32(scene + SCENE_BINS + b * 8u * BIN_MAX + 4u * i);
+            s32 k = 0;
+            while (k < nsec && chunk[k] != inst) k++;
+            if (k < nsec) found[k] = 1;
+            else keep[b][nk[b]++] = inst;
+        }
+    }
+    if (nk[0] + (u32)nsec > BIN_MAX) return;
+    for (s32 k = nsec - 1; k >= 0; k--) if (found[k]) keep[0][nk[0]++] = chunk[k];
+    for (u32 b = 0; b < 2; b++) bin_write(scene, 2u * b, keep[b], s_ord_new_n[b] = nk[b]);
+    s_ord_scene = scene;
+}
+
+static void order_restore(void)
+{
+    u32 scene = s_ord_scene;
+    s_ord_scene = 0;
+    if (!scene || rd32(SCENE_PTR) != scene) return;
+    /* An instance added or removed while drawing (not seen to happen): the lists as they are now
+     * are valid too, so they stay. */
+    for (u32 b = 0; b < 2; b++) if (rd32(scene + SCENE_BINCNT + 8u * b) != s_ord_new_n[b]) return;
+    for (u32 b = 0; b < 2; b++) bin_write(scene, 2u * b, s_ord_old[b], s_ord_n[b]);
+}
+
 static void sections_restore(void)
 {
     if (!s_saved) return;
@@ -137,8 +203,10 @@ static void sections_restore(void)
  * SetVisibleSection for the camera's section. */
 void hle_camera_update(Cpu *c)
 {
+    if (s_in_render) sasr_cheats_camera(c, 0);
     O_02039C84(c);
-    if (s_in_render && g_sasr_fidelity.all_sections) sections_show_all();
+    if (s_in_render) sasr_cheats_camera(c, 1);
+    if (s_in_render && g_sasr_fidelity.all_sections) { sections_show_all(); order_fix(); }
 }
 
 /* ------------------------------------------------------------------ culling statistics (debug) */
@@ -233,6 +301,7 @@ void hle_scene_render(Cpu *c)
     sasr_hqtrack_scene_begin();
     O_01FFF010(c);
     s_in_render = 0;
+    order_restore();
     sections_restore();
     if (extra) g_sasr_time_frozen--;
     if (g_sasr_fidelity_log > 0) {

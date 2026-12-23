@@ -26,6 +26,7 @@
 #define SASR_GX_MAX_VERTS (SASR_GX_HW_VERTS * SASR_GX_MAX_BUDGET)
 #define SASR_GX_MAX_CLIPPED_VERTS 10    /* a quad clipped by 6 planes */
 #define SASR_GX_VTX_POOL (SASR_GX_MAX_POLYS * 6)
+#define SASR_GX_MAX_QUADS 8192          /* quads kept unclipped per frame (SasrGxPoly.quad) */
 #define SASR_GX_MAX_PROJ 8              /* projection matrices kept per frame for tagged polygons */
 
 typedef struct {
@@ -72,6 +73,11 @@ typedef struct {
     u32 attr;               /* POLYGON_ATTR */
     u32 tex;                /* TEXIMAGE_PARAM */
     u32 pltt;               /* PLTT_BASE */
+    u16 quad;               /* quads whose colour or texture is not one linear function over them (or
+                               that are not flat): 1 + index into SasrGxFrame.quad, else 0. The DS
+                               interpolates along the edges and then across, so clipping such a
+                               quad does not change its inside. Triangles cut from the clipped
+                               outline would: they change with every edge the clipping adds */
 } SasrGxPoly;
 const SasrGxPoly *sasr_gx_build_poly(u32 i);   /* polygon i of the list being built */
 
@@ -102,6 +108,8 @@ typedef struct {
                                          included): row-major 20.12, row vectors (clip = view * P) */
     SasrGxPoly poly[SASR_GX_MAX_POLYS];
     SasrGxVertex vtx[SASR_GX_VTX_POOL];
+    u32 nquad;
+    SasrGxVertex quad[SASR_GX_MAX_QUADS][4];    /* as sent, before clipping */
 } SasrGxFrame;
 
 /* Widescreen: set by a renderer that shows the top screen's 3D wider than 4:3 (e.g. 16:9 -> 4096
