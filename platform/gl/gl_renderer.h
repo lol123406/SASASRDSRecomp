@@ -41,6 +41,13 @@ void sasr_glr_screen_rect(int which, int *x, int *y, int *w, int *h);
  * (top-left origin). Race HUD elements on the left / right edges that would overlap one move
  * inward; n = 0: none. Call on the GL thread (or before frames are drawn). */
 void sasr_glr_set_cutouts(const float *rects, int n);
+/* Scene lighting authoring: points to log world positions for (gl_renderer.c light_pick). */
+extern const char *g_sasr_glr_pick;
+/* Scene lighting benchmark (host -lightbench, Android debug.sasr.lightbench=1, 2 = without HIGH): the first N lit
+ * lists are each drawn off / low / high with glFinish around every pass (GPU time of the same scene
+ * at the same clocks); after them it cycles off / low / high every 300 lists and late frames are counted. */
+extern int g_sasr_light_div;        /* scene lighting LOW: size divisor of the light buffer (0 = default) */
+extern int g_sasr_light_bench;
 /* Window point (top-left origin) -> touch-screen coordinates for the last layout (through moved
  * and anchored UI elements). Returns 0 when the point is not on the touch screen. */
 int sasr_glr_touch(float px, float py, int *tx, int *ty);

@@ -10,12 +10,14 @@ const BACK_TO = u"FE_options_menu";
 const TOP_IMAGE = "Resource/SumoToolResources/texture/Topboximg_mainmenu_options";
 // Rows: [label, port setting id (SASR_VID_*), value names...]
 const ROWS = [["RACE DETAIL", 0, "DS", "HIGH"],
+              ["LIGHTING", 6, "OFF", "LOW", "HIGH"],
               ["WIDESCREEN", 1, "OFF", "ON"],
               ["RACE HUD", 2, "DS", "EDGES"],
               ["MINIMAP", 3, "DS", "HD"],
               ["MAP VIEW", 4, "COURSE", "FOLLOW"],
               ["MAP SIZE", 5, "SMALL", "MED", "LARGE"]];
 const HELP = ["HIGH: THE WHOLE TRACK AT FULL\nDETAIL, NO POP-IN. COSTS SPEED.",
+              "COLOURED LIGHTS (FINAL FORTRESS).\nHIGH IS FOR FAST DEVICES ONLY.",
               "WIDEN THE RACE VIEW TO FILL\nTHE SCREEN.",
               "EDGES: RACE HUD AT THE SCREEN\nEDGES. DS: ORIGINAL PLACES.",
               "HD: SHARP MINIMAP DRAWN AT\nSCREEN RESOLUTION.",

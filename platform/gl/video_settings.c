@@ -1,6 +1,7 @@
 /* Video settings from the port settings store (sasr/portcfg.h) applied to the renderer's layout
  * parameters. Registered by the platform as g_sasr_video_apply before sasr_portcfg_load. */
 #include "sasr/portcfg.h"
+#include "sasr/scene_light.h"
 #include "gl_renderer.h"
 
 void sasr_glr_apply_settings(void)
@@ -12,4 +13,5 @@ void sasr_glr_apply_settings(void)
     g_sasr_layout.map_follow = sasr_portcfg_get(SASR_VID_MAP_FOLLOW);
     int sz = sasr_portcfg_get(SASR_VID_MAP_SIZE);
     g_sasr_layout.map_h = k_map_h[sz < 0 ? 1 : sz > 2 ? 2 : sz];
+    g_sasr_light_level = sasr_portcfg_get(SASR_VID_LIGHTING);
 }

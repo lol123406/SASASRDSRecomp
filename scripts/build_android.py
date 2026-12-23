@@ -143,6 +143,8 @@ def package(abis, apk_name='sasr.apk'):
         for abi in abis:
             z.write(OUT / 'lib' / abi / 'libsasr.so', f'lib/{abi}/libsasr.so')
         add_port_data(z)
+        for p in sorted((ROOT / 'data' / 'lights').glob('*.txt')):    # scene lighting, sasr/scene_light.h
+            z.write(p, f'assets/lights/{p.name}')
     aligned = OUT / 'aligned.apk'
     run([BT / 'zipalign.exe', '-p', '-f', '4', unaligned, aligned])
     apk = OUT / apk_name

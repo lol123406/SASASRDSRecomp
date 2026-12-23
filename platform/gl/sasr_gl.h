@@ -41,6 +41,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
 #define GL_PACK_ALIGNMENT 0x0D05
 #define GL_TEXTURE_2D 0x0DE1
 #define GL_UNSIGNED_BYTE 0x1401
+#define GL_BYTE 0x1400
 #define GL_FLOAT 0x1406
 #define GL_RGBA 0x1908
 #define GL_RGB 0x1907
@@ -59,6 +60,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
 #define GL_TEXTURE0 0x84C0
 #define GL_TEXTURE1 0x84C1
 #define GL_TEXTURE2 0x84C2
+#define GL_TEXTURE3 0x84C3
 #define GL_ARRAY_BUFFER 0x8892
 #define GL_STREAM_DRAW 0x88E0
 #define GL_FRAGMENT_SHADER 0x8B30
@@ -113,6 +115,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, glClearStencil, (GLint)) \
     X(void, glColorMask, (GLboolean, GLboolean, GLboolean, GLboolean)) \
     X(void, glCompileShader, (GLuint)) \
+    X(void, glCopyTexSubImage2D, (GLenum, GLint, GLint, GLint, GLint, GLint, GLsizei, GLsizei)) \
     X(GLuint, glCreateProgram, (void)) \
     X(GLuint, glCreateShader, (GLenum)) \
     X(void, glDeleteTextures, (GLsizei, const GLuint *)) \
@@ -156,6 +159,8 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, glUniform1i, (GLint, GLint)) \
     X(void, glUniform3f, (GLint, GLfloat, GLfloat, GLfloat)) \
     X(void, glUniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) \
+    X(void, glUniform3fv, (GLint, GLsizei, const GLfloat *)) \
+    X(void, glUniform4fv, (GLint, GLsizei, const GLfloat *)) \
     X(void, glUniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat *)) \
     X(void, glUseProgram, (GLuint)) \
     X(void, glVertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void *)) \

@@ -58,6 +58,7 @@
 #include "sasr/cheats.h"
 #include "sasr/apk.h"
 #include "sasr/hq.h"
+#include "sasr/scene_light.h"
 #include "sasr/portcfg.h"
 #include "sasr/analog.h"
 #include "audio_sles.h"
@@ -159,6 +160,7 @@ static void surface_create(ANativeWindow *win)
         s_key_log = prop_int("debug.sasr.keylog", 0);
         g_sasr_cheats.item = prop_int("debug.sasr.item", 0);         /* sasr/cheats.h */
         g_sasr_cheats.rainbow = prop_int("debug.sasr.rainbow", 0) > 0;
+        g_sasr_cheats.drive = prop_int("debug.sasr.drive", 0) > 0;   /* autopilot, as host -dbgdrive */
         {
             char v[PROP_VALUE_MAX] = { 0 };
             g_sasr_cheats.track[0] = 0;
@@ -362,6 +364,32 @@ static char *asset_text(AAssetManager *am, const char *name)
     return t;
 }
 
+/* Scene lighting data (assets/lights, from data/lights): unpacked at every start, a few KB. */
+static const char *light_data_dir(void)
+{
+    static char root[512];
+    AAssetManager *am = s_app->activity->assetManager;
+    const char *base = s_app->activity->internalDataPath;
+    AAssetDir *d = am && base ? AAssetManager_openDir(am, "lights") : NULL;
+    if (!d) return "";
+    snprintf(root, sizeof root, "%s/lights", base);
+    mkdir(base, 0700);
+    mkdir(root, 0700);
+    int n = 0;
+    for (const char *name; (name = AAssetDir_getNextFileName(d)); ) {
+        char src[256], dst[800];
+        snprintf(src, sizeof src, "lights/%s", name);
+        snprintf(dst, sizeof dst, "%s/%s", root, name);
+        char *text = asset_text(am, src);
+        FILE *o = text ? fopen(dst, "wb") : NULL;
+        if (o) { fputs(text, o); fclose(o); n++; }
+        free(text);
+    }
+    AAssetDir_close(d);
+    SLOG_I("lighting: %d track file(s) in the APK", n);
+    return root;
+}
+
 /* -> the unpacked folder (static buffer), NULL when the APK has none or unpacking failed */
 static const char *port_data_dir(void)
 {
@@ -494,6 +522,15 @@ static int load_rom_from_dir(const char *dir)
     if (hq_mask >= 0)
         for (int k = 0; k < SASR_HQ_COUNT; k++) sasr_portcfg_set(SASR_CFG_HQ + k, (hq_mask >> k) & 1);
     sasr_hq_report();
+    /* Scene lighting (sasr/scene_light.h), VIDEO SETTINGS; debug.sasr.light=1 low, 2 high overrides it.
+     * Data files: <ROM folder>/lights if the player put any there, else the APK's. */
+    if (prop_int("debug.sasr.light", 0) > 0) g_sasr_light_level = prop_int("debug.sasr.light", 0);
+    g_sasr_light_div = prop_int("debug.sasr.lightdiv", 0);
+    g_sasr_light_bench = prop_int("debug.sasr.lightbench", 0);
+    if (g_sasr_light_bench > 0) g_sasr_light_level = SASR_LIGHT_HIGH;
+    else g_sasr_light_bench = 0;
+    snprintf(path, sizeof path, "%s/lights", dir);
+    sasr_light_init(path, light_data_dir());
     snprintf(path, sizeof path, "%s/input.txt", dir);
     if ((f = fopen(path, "rb"))) {
         static char script[16384];

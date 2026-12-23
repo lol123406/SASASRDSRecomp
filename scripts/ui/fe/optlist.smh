@@ -67,8 +67,9 @@ func move(d) {
     if (v < 0 || v >= row_count()) { return; }
     Sfx_Play(u"Move");
     sel = v;
-    if (sel < top) { top = sel; }
-    if (sel > top + 4) { top = sel - 4; }
+    // scroll one row early: while there is more above / below, the next row is always in view
+    if (sel < top + 1 && top > 0) { top = sel - 1; if (top < 0) { top = 0; } }
+    if (sel > top + 3 && top + 5 < row_count()) { top = sel - 3; }
     draw();
 }
 

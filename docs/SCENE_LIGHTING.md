@@ -1,0 +1,101 @@
+# Scene lighting (Turbine Loop, Dark Arsenal, Thunder Deck; 2026-12-22)
+
+Optional coloured lights on top of the DS's baked colours. Off by default, visual only.
+User's art direction: it must fit the low-fidelity DS picture and **not** look like the PS2 Virtua Racing port
+(glossy, smooth light on flat polygons). That look may come later as a separate, optional graphics mode.
+
+## Use
+- In the game: OPTIONS > VIDEO SETTINGS > LIGHTING = OFF / LOW / HIGH (`video.lighting`, portcfg id 6, default OFF). Second row: it was the 7th, below the 5 visible rows, and the user never found it (2026-12-22); lists now scroll one row early (`optlist.smh`).
+  LOW = light worked out at 1/16 of the pixels, HIGH = at every pixel; both 4 lights (user decision 2026-12-22).
+- Host: `-light 0-2`, F8 cycles (and re-reads the data file), `-lightdir DIR`, `-dbgtrack ff_easy` = always Turbine Loop.
+- Android: `debug.sasr.light=1|2` overrides the setting. Data: `<ROM folder>/lights/<track>.txt` if present, else the APK's
+  (`assets/lights`, packed from `data/lights`).
+- **With lighting on, a course that has a light file is drawn as the DS track even when the official APK is there**: the
+  APK track's program (`hq_draw.c`) has no lighting yet.
+
+## How it works
+- `data/lights/<track folder, lower case>.txt`: format in `runtime/include/sasr/scene_light.h`. Not in the mod folder: files
+  *added* there turn on the expansion heap (`sasr_romfs_mods_added`), which changes game state.
+- Game side `runtime/src/hle/scene_light.c`: track listener, parser, animation clock (logic steps, stops when paused), one
+  `SASR_GXN_CAMERA` native per list; `sasr_light_latch` picks the nearest lights (distance / radius) and fades the last ranks.
+- Renderer (`gl_renderer.c`): view position rebuilt from the clip position in the vertex shader, flat polygon normals
+  (`light_normals`, draw thread) in a second vertex buffer.
+  - HIGH: `LV_PIXEL` variants of the 3D programs. The cost is multiplied by the overdraw (3-4 screens).
+  - LOW: `light_buffer` draws the opaque list into a 1/4 x 1/4 target (`LV_BUFFER`: light / 4, alpha = how much applies);
+    the opaque scene is drawn by the plain programs; `light_apply` lights the picture in one full-screen pass
+    (`NV_` / `EXT_shader_framebuffer_fetch`, else a picture copy; exp 0x8000000 forces the copy); translucent polygons read the
+    buffer (`LV_SAMPLE`). The formula is shared (`FS_RELIGHT`) and stays inside lowp range on purpose (Tegra 4 speed).
+- Look: wrapped matte light, no highlights, quantised (`steps`), added into the room below white. Bright pixels keep their
+  baked colour. Not lit: screen-space 2D, translucent A3I5/A5I3 effects.
+- Tracks: `ff_easy` = Turbine Loop, `ff_medium` = Dark Arsenal, `ff_hard` = Thunder Deck.
+- Lightning (`flash R G B TICKS`, Thunder Deck): added to the ambient when the **game's own** lightning strikes. In world 5
+  `FUN_020316F4` rolls 1 in 500 every logic step, then starts a white screen fade from strength 15 and plays `LIGHTNING`.
+  `watch_lightning` only reads the fader (`*0x02114A04`: +0x14 colour, +0x1C strength, +0x20 target); every other white
+  fade starts at 31, so 0 -> 15 is lightning. All three tracks have the game's white flash; only Thunder Deck's lights react.
+- Colours: amber and pale light turn the blue karts and road pinkish / beige, strong red turns blue road magenta. Keep
+  amber near `0.85 0.40 0.05`, red near `0.9-1.05 0.07 0.03` with gain 2.1; check red at the top of its beat.
+- Placing lights: `-lightpick "FRAME:X,Y;..."` (picture fractions) logs world positions (needs `-light 1` and a data file).
+
+## Checked (host, Turbine Loop, one autopilot lap)
+- Off = pixel-identical to the build before (23 pictures); state hashes identical off / low / high (49 samples).
+- No light pops while driving: steady lights vs. a tint-only control, 3 windows of 64 pictures.
+- LOW vs HIGH: mean difference 0.34 of 255 over a lap, differences only along edges.
+- CPU on the host: 3D build about +0.05-0.1 ms.
+
+- Dark Arsenal, Thunder Deck (62 pictures and 55 state hashes per lap): off = pixel-identical on all three tracks; states
+  identical off / low / high; LOW vs HIGH mean 0.79 and 0.31 of 255; popping check, 3 windows each: the jumps are scenery and items.
+- Lights behind the camera now rank gradually lower (they were dropped at once, which could make the others jump).
+
+## Device measurements (2026-12-22, Turbine Loop, DS detail, autopilot)
+3D pass in ms including GPU, the same frames at each level (`debug.sasr.lightbench=1`; `=2` leaves HIGH out: use that on the Shield):
+
+| | off | LOW | HIGH |
+|---|---|---|---|
+| Thor 1080p | 1.42 | 1.94 | 1.99 |
+| Shield 720p | 7.3 | 10.9 | 28.8 (older per-pixel shader, 380 frames) |
+
+- Normal play, mean frame time: Shield off 17.2 ms (58 fps), **LOW 18.1 ms (55 fps)**, HIGH about 27 fps (slow motion). Thor 16.7 at all levels.
+- LOW's own passes on the Shield: light buffer ~3.8 ms (incl. vertex upload and normals), applying it ~1.3 ms.
+- **Dark Arsenal / Thunder Deck** (same day, DS detail, about one lap of normal play, levels taking turns every 300 frames):
+
+| | 3D pass off / LOW / HIGH (ms) | normal play off / LOW / HIGH (ms per frame) |
+|---|---|---|
+| Shield, Dark Arsenal | 8.09 / 11.36 / - | 17.43 / 18.90 / - (57.4 / 52.9 fps) |
+| Shield, Thunder Deck | 9.13 / 12.90 / - | 17.29 / 18.46 / - (57.8 / 54.2 fps) |
+| Thor, Dark Arsenal | 1.45 / 2.08 / 2.08 | 16.71 / 16.72 / 16.71 |
+| Thor, Thunder Deck | 1.40 / 2.03 / 2.15 | 16.71 / 16.71 / 16.72 |
+
+- Frames over 25 ms in those: Shield 10 -> 21 and 8 -> 25 of about 3240, Thor 0. No GPU timeouts. The Shield's 3D pass numbers
+  cover only the start of the lap (820 frames). It misses 60 fps with lighting off, too.
+- **Making LOW cheaper on the Shield** (evening of 2026-12-22, `lightbench=3`: the same frames drawn each way, then 1 s turns in normal play).
+  All rows but off use LOW; "old" is what the tables above measured.
+
+| | 3D pass, Dark Arsenal / Thunder Deck (ms) | normal play (ms per frame) |
+|---|---|---|
+| off | 7.47 / 8.37 | 17.44 / 17.16 |
+| 1/4 old | 10.76 / 12.00 | 18.63 / 18.34 |
+| **1/4, solid surfaces merged (now used)** | 9.64 / 10.76 | 17.86 / 17.42 |
+| 1/6 | 9.40 / 10.42 | 17.93 / 17.45 |
+| 1/8 | 9.33 / 10.27 | 17.96 / 17.37 |
+
+  - `lb_draw`: surfaces without see-through texels use a program without a texture (`k_fs_lb_solid`), merged across textures, all of
+    them before the ones with holes. Same picture to the pixel. **Switching programs is slow on Tegra 4**: mixed order took 1.9 ms of CPU for 25 calls.
+  - A smaller buffer (`debug.sasr.lightdiv` / host `-lightdiv`, 6 or 8) looks nearly the same, but gains nothing in normal play: kept at 1/4.
+- Not measured: fidelity 1 (RACE DETAIL HIGH), 120 fps, Odin 3, RG Slide.
+- An early benchmark with 8 lights per pixel hung the Shield's GPU ("Submit exceeded threshold 10000ms"). Not seen again
+  with LOW (one full benchmark lap plus normal play, two builds). Cause unknown.
+- `debug.sasr.drive=1` = autopilot on Android. `build/ref/drive_fast.txt` = input script that skips the intro film (A at frames 120-780,
+  user tip 2026-12-22): race at frame ~4100 instead of ~10350 with `drive_in.txt`; also for `-input` on the host. The race differs
+  (other start frame), so compare only runs made with the same script.
+
+## Shield: extensions it reports (adb, 2026-12-22) and what they would allow
+- Shadows: `EXT_shadow_samplers`, `OES_depth_texture`, `OES_depth24` = hardware-compared shadow map. The list
+  only holds polygons in the camera's view, so casters off screen are missing: start with racers only.
+- Post-processing: `EXT_color_buffer_half_float`, `OES_texture_half_float_linear`, `EXT_packed_float` (HDR glow at 1/4 size),
+  `NV_shader_framebuffer_fetch` (grading without an extra pass), `NV_framebuffer_blit`, `NV_draw_buffers`.
+- Measuring: `NV_timer_query` = GPU time per pass, without glFinish.
+- Use them as optional paths; Adreno/Mali equivalents exist for most (ES 3 core, `EXT_shader_framebuffer_fetch`).
+
+## Next
+1. Same lighting in `hq_draw.c` (APK tracks). 2. Lights from boosts / items; racer
+shadow map; glow. 3. Shield: indexed vertices for the second pass (a smaller light buffer was tried: no gain).

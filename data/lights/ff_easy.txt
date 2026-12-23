@@ -1,0 +1,47 @@
+# Turbine Loop (Final Fortress). Format: runtime/include/sasr/scene_light.h
+# Dark, cold machine hall; red alarms, the green hologram, the cyan turbines, amber work lights.
+ambient 0.48 0.48 0.64
+gain 2.1
+steps 24
+
+# start straight: amber gate lamps, red alarms on both sides
+light   -250  520  2500   900   1.10 0.70 0.25
+light   -560  420  4700   850   1.30 0.10 0.05   beat 90 0.15
+light     40  420  5600   850   1.30 0.10 0.05   beat 90 0.15 45
+light   -620  420  6700   800   1.30 0.10 0.05   beat 90 0.15
+# Eggman hologram: green spill, slightly unsteady
+light   -900  420  8300  1500   0.15 1.10 0.25   flicker 7 0.80
+light   -250  420  9600   900   0.10 0.75 0.20   flicker 7 0.80 3
+# bend into the cyan reactor wall
+light   -900  620 11200   700   1.10 0.60 0.20
+light  -2750  260 11300  1300   0.10 0.95 1.05   pulse 150 0.60
+light  -4000  300 11450   850   1.20 0.10 0.05   beat 90 0.15
+light  -5300  300 11500   900   1.20 0.10 0.05   beat 90 0.15 45
+light  -6500  300 12200   800   1.10 0.60 0.20
+light  -7900  300 11000   850   1.20 0.10 0.05   beat 90 0.15
+light  -9200  300 11300   800   0.70 0.15 1.10   pulse 60 0.55
+light -10500  520 11950   800   1.10 0.60 0.20
+light -12300  620 11150   900   1.20 0.10 0.05   beat 90 0.15 45
+# long straight towards the first turbine
+light -13500  600  9700   850   1.10 0.60 0.20
+light -13170  400  7960   600   0.70 0.15 1.10   pulse 60 0.55
+light -12700  560  6700   850   1.20 0.10 0.05   beat 90 0.15
+light -13400  520  5200   850   1.10 0.60 0.20
+light -13170  260  4060   600   0.70 0.15 1.10   pulse 60 0.55
+light -12700  460  2900   850   1.20 0.10 0.05   beat 90 0.15 45
+light -13000  300 -1450  2300   0.04 0.75 0.85   pulse 40 0.75
+# lower deck
+light -10930 -260 -1240   700   0.70 0.15 1.10   pulse 60 0.55
+light -10100  -60 -1500   850   1.20 0.10 0.05   beat 90 0.15
+light  -8850   40  -650   800   0.18 0.42 0.36
+light  -8300  240   900   850   1.10 0.60 0.20
+light  -8900  420  2300   850   1.20 0.10 0.05   beat 90 0.15 45
+light  -7770  600  3500  1000   0.10 0.26 0.24
+light  -6100  330  4000  1200   0.10 0.85 0.95   pulse 150 0.60
+light  -5000  260  3000   900   0.10 0.80 0.90   pulse 150 0.60 75
+# second turbine and the climb back
+light  -3740  270 -1450  2100   0.04 0.50 0.60   pulse 40 0.75 20
+light  -2670 -250 -1240   600   0.70 0.15 1.10   pulse 60 0.55
+light  -1700   40 -1500   850   1.10 0.60 0.20
+light   -430   60 -1080   600   0.70 0.15 1.10   pulse 60 0.55
+light    -50  330   400   850   1.20 0.10 0.05   beat 90 0.15

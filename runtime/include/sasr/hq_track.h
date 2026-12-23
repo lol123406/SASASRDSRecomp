@@ -30,6 +30,11 @@ void sasr_hqtrack_scene_begin(void);
 u8 sasr_hqtrack_inst_begin(u32 inst);
 void sasr_hqtrack_inst_end(void);
 
+/* Is this instance a chunk (or low-detail stand-in) of the track? */
+int sasr_hqtrack_is_chunk(u32 inst);
+/* The game's current camera: world units (fx32 / 4096) to view space, row vectors. */
+void sasr_hqtrack_camera(float world_to_view[16]);
+
 /* The loaded model if its generation is gen (0 = whatever is current), with a reference
  * (sasr_forest_release when done); NULL when none. */
 SasrForestModel *sasr_hqtrack_acquire(u32 gen);

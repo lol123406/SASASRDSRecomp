@@ -24,6 +24,7 @@ enum {
     SASR_VID_MAP_NATIVE,    /* race minimap: 0 DS bottom screen, 1 high resolution */
     SASR_VID_MAP_FOLLOW,    /* high resolution minimap: 0 whole course, 1 follows the player */
     SASR_VID_MAP_SIZE,      /* race minimap size: 0 small, 1 medium, 2 large */
+    SASR_VID_LIGHTING,      /* scene lighting (sasr/scene_light.h): 0 off, 1 low, 2 high */
     SASR_VID_COUNT
 };
 

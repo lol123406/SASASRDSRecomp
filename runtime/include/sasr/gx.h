@@ -83,7 +83,8 @@ const SasrGxPoly *sasr_gx_build_poly(u32 i);   /* polygon i of the list being bu
 
 /* A native draw: something the renderer draws itself at this point of the list, with the game's
  * camera at that moment (e.g. the APK track model). Polygons it replaces are tagged GXP_REPLACED. */
-enum { SASR_GXN_TRACK = 1 };
+enum { SASR_GXN_TRACK = 1,
+       SASR_GXN_CAMERA = 2 };  /* draws nothing: the scene camera, for lighting (sasr/scene_light.h) */
 #define SASR_GX_MAX_NATIVE 4
 typedef struct {
     u32 kind;               /* SASR_GXN_* */

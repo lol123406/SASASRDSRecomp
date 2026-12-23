@@ -3,7 +3,8 @@
  * X = A, Z = B, S = X, A = Y, Q = L, W = R, Enter = Start, Backspace = Select, 1/2 = LT/RT, 3/4 = L3/R3,
  * TFGH = left stick, IJKL = right stick,
  * left mouse on the bottom screen = touch, Tab (held) = run unthrottled, Esc = quit,
- * F7 = official APK music on/off (settings stub until the settings screen has it, sasr/hq.h). */
+ * F7 = official APK music on/off (settings stub until the settings screen has it, sasr/hq.h),
+ * F8 = scene lighting off / low / high (sasr/scene_light.h). */
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -14,6 +15,7 @@
 #include "sasr/touchpad.h"
 #include "sasr/analog.h"
 #include "sasr/hq.h"
+#include "sasr/scene_light.h"
 #include "../gl/sasr_gl.h"
 #include "../gl/gl_renderer.h"
 #include "win_gl.h"
@@ -96,6 +98,13 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             sasr_portcfg_save();
             SLOG_I("F7: APK music %s%s", sasr_portcfg_get(id) ? "on" : "off",
                    sasr_hq_available(SASR_HQ_AUDIO) ? "" : " (no official APK found: DS music either way)");
+        }
+        if (wp == VK_F8 && !(lp & (1 << 30))) {      /* scene lighting: off / low / high; re-reads its data */
+            static const char *const k_name[] = { "off", "low", "high" };
+            sasr_portcfg_set(SASR_VID_LIGHTING, (g_sasr_light_level + 1) % SASR_LIGHT_LEVELS);
+            sasr_portcfg_save();
+            sasr_light_reload();
+            SLOG_I("F8: scene lighting %s", k_name[g_sasr_light_level]);
         }
         s_keys |= key_bit(wp);
         return 0;

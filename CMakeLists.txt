@@ -75,6 +75,7 @@ add_library(sasr_runtime STATIC
   runtime/src/inflate.c
   runtime/src/forest.c
   runtime/src/hle/hq_track.c
+  runtime/src/hle/scene_light.c
   runtime/src/log.c
   runtime/src/coro.c
   runtime/src/threads.c

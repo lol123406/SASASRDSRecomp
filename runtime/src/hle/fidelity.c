@@ -41,6 +41,7 @@
 #include "sasr/cheats.h"
 #include "sasr/track_registry.h"
 #include "sasr/hq_track.h"
+#include "sasr/scene_light.h"
 
 #define TRACK_PTR    0x02114718u
 #define SCENE_PTR    0x027E0188u
@@ -299,6 +300,7 @@ void hle_scene_render(Cpu *c)
     if (extra) g_sasr_time_frozen++;
     s_in_render = 1;
     sasr_hqtrack_scene_begin();
+    sasr_light_scene_begin();
     O_01FFF010(c);
     s_in_render = 0;
     order_restore();
@@ -340,12 +342,14 @@ static void inst_draw_tagged(Cpu *c)
     /* HQ tracks: the DS chunks and the props the APK model contains still draw (same GX state for
      * the game), tagged for the renderer. */
     if (!s_in_render) { O_020395E0(c); return; }
-    u8 tag = sasr_hqtrack_inst_begin(c->r[0]);
+    u32 inst = c->r[0];
+    u8 tag = sasr_hqtrack_inst_begin(inst);
     u8 old = g_sasr_gx_tag;
     g_sasr_gx_tag = (u8)(old | tag);
     O_020395E0(c);
     g_sasr_gx_tag = old;
     sasr_hqtrack_inst_end();
+    sasr_light_inst_end(inst);
 }
 
 void hle_inst_draw(Cpu *c)

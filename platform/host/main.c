@@ -26,6 +26,7 @@
 #include "sasr/save.h"
 #include "sasr/apk.h"
 #include "sasr/hq.h"
+#include "sasr/scene_light.h"
 #include "win_gl.h"
 #include "audio_win.h"
 #include "sasr/sound.h"
@@ -320,7 +321,8 @@ int main(int argc, char **argv)
     signal(SIGSEGV, on_crash);
     signal(SIGILL, on_crash);
     signal(SIGFPE, on_crash);
-    const char *path = NULL, *wav = NULL, *mods = NULL, *portdata = NULL, *save = NULL, *cfg = NULL, *apk = NULL;
+    const char *path = NULL, *wav = NULL, *mods = NULL, *portdata = NULL, *save = NULL, *cfg = NULL, *apk = NULL, *lightdir = NULL;
+    int light = -1;
     int audio = 1, hq_mask = -1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-v")) g_sasr_log_level = SASR_LOG_DEBUG;
@@ -333,6 +335,11 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-dump3d")) s_dump3d = 1;
         else if (!strcmp(argv[i], "-exp") && i + 1 < argc) g_sasr_glr_exp = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-nowidesrc")) g_sasr_wide_src = 0;
+        else if (!strcmp(argv[i], "-light") && i + 1 < argc) light = atoi(argv[++i]);   /* scene lighting 0-2 (F8) */
+        else if (!strcmp(argv[i], "-lightdiv") && i + 1 < argc) g_sasr_light_div = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-lightbench")) { g_sasr_light_bench = 1; light = 2; }
+        else if (!strcmp(argv[i], "-lightdir") && i + 1 < argc) lightdir = argv[++i];
+        else if (!strcmp(argv[i], "-lightpick") && i + 1 < argc) g_sasr_glr_pick = argv[++i];        /* F:X,Y;... -> world positions */
         else if (!strcmp(argv[i], "-dbgitem") && i + 1 < argc) g_sasr_cheats.item = atoi(argv[++i]);   /* sasr/cheats.h */
         else if (!strcmp(argv[i], "-dbgrainbow")) g_sasr_cheats.rainbow = 1;
         else if (!strcmp(argv[i], "-dbgdrive")) g_sasr_cheats.drive = 1;       /* autopilot along the AI racers' trail */
@@ -492,6 +499,15 @@ int main(int argc, char **argv)
     if (hq_mask >= 0)
         for (int k = 0; k < SASR_HQ_COUNT; k++) sasr_portcfg_set(SASR_CFG_HQ + k, (hq_mask >> k) & 1);
     sasr_hq_report();
+    /* Scene lighting data: -lightdir DIR, default <exe folder>/../../data/lights (the repository's). */
+    {
+        char def[1024];
+        const char *slash = strrchr(argv[0], '/'), *bs = strrchr(argv[0], '\\');
+        if (bs > slash) slash = bs;
+        snprintf(def, sizeof def, "%.*s../../data/lights", slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
+        sasr_light_init(NULL, lightdir ? lightdir : def);
+        if (light >= 0) g_sasr_light_level = light;     /* over the settings file, not saved */
+    }
 
     if (s_gl) {
         if (!sasr_win_open(s_win_w, s_win_h, s_gl_visible, s_gl_scale, s_gl_lines)) { fprintf(stderr, "GL window failed\n"); return 1; }

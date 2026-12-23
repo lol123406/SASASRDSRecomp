@@ -499,6 +499,24 @@ u8 sasr_hqtrack_inst_begin(u32 inst)
     return 0;
 }
 
+int sasr_hqtrack_is_chunk(u32 inst)
+{
+    u32 owner = 0;
+    return inst_kind(inst, &owner) == K_CHUNK;
+}
+
+void sasr_hqtrack_camera(float M[16])
+{
+    /* view = (world / 8) * camera matrix: rows 0-2 rotation (20.12), row 3 translation. */
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 3; c++) {
+            float v = (float)(s32)rd32(NNS_GLB_CAM + 4u * (u32)(r * 3 + c)) / 4096.0f;
+            M[r * 4 + c] = r < 3 ? v / 8.0f : v;
+        }
+        M[r * 4 + 3] = r == 3 ? 1.0f : 0.0f;
+    }
+}
+
 static void add_marker(void)
 {
     /* After the chunk's draw: it loaded the scene projection and viewport (the GX state before it
@@ -509,14 +527,7 @@ static void add_marker(void)
     n.kind = SASR_GXN_TRACK;
     n.arg = s_model->gen;
     n.anim_ticks = s_anim_ticks;
-    /* view = (world / 8) * camera matrix: rows 0-2 rotation (20.12), row 3 translation. */
-    for (int r = 0; r < 4; r++) {
-        for (int c = 0; c < 3; c++) {
-            float v = (float)(s32)rd32(NNS_GLB_CAM + 4u * (u32)(r * 3 + c)) / 4096.0f;
-            n.world_to_view[r * 4 + c] = r < 3 ? v / 8.0f : v;
-        }
-        n.world_to_view[r * 4 + 3] = r == 3 ? 1.0f : 0.0f;
-    }
+    sasr_hqtrack_camera(n.world_to_view);
     if (sasr_gx_add_native(&n)) s_marker_done = 1;
 }
 

@@ -1,0 +1,56 @@
+# Thunder Deck (Final Fortress). Format: runtime/include/sasr/scene_light.h
+# Open deck under a storm: cold and dark, red sirens on the ships, amber pillars, cyan machinery;
+# the game's own lightning lights up everything.
+ambient 0.54 0.52 0.70
+flash 1.05 1.15 1.18 75
+gain 2.1
+steps 24
+
+# start deck
+light   -350  330  -300  1150   0.90 0.06 0.03   beat 90 0.15
+light    -90  150 -1130   480   0.50 0.10 0.85   pulse 60 0.55
+light    350  320   900  1150   0.90 0.06 0.03   beat 90 0.15 45
+light    -90   60  2300   480   0.50 0.10 0.85   pulse 60 0.55
+light    800  280  3400   950   0.85 0.40 0.05
+light    900  350  5100   950   0.85 0.40 0.05
+light   -300  420  6300  1150   0.90 0.06 0.03   beat 90 0.15
+light  -1700  480  6350   950   0.85 0.40 0.05
+light  -2950  360  5200  1150   0.90 0.06 0.03   beat 90 0.15 45
+light  -2950  280  3700   950   0.85 0.40 0.05
+light  -2125   70  2065   480   0.50 0.10 0.85   pulse 60 0.55
+light  -2500  330   900  1150   0.90 0.06 0.03   beat 90 0.15
+light  -2290  140  -576   480   0.50 0.10 0.85   pulse 60 0.55
+# tunnel and red ship walls
+light  -2150  130 -2400   850   0.85 0.40 0.05
+light  -1800   20 -3900  1150   0.90 0.06 0.03   beat 90 0.15 45
+light  -2700  -60 -4900   850   0.85 0.40 0.05
+light  -3700 -100 -3600  1150   0.90 0.06 0.03   beat 90 0.15
+light  -5200 -250 -3200   900   0.85 0.40 0.05
+light  -5450 -300 -4700  1150   0.90 0.06 0.03   beat 90 0.15 45
+# reactor
+light  -4950 -350 -7300  1800   0.06 0.80 0.95   pulse 60 0.70
+light  -4150 -300 -8900  1150   0.90 0.06 0.03   beat 90 0.15
+light  -5000 -200 -10200 1000   0.10 0.80 0.90   pulse 150 0.60
+light  -5400 -370 -11808  700   0.70 0.15 1.10   pulse 60 0.55
+# first loop: cyan domes, yellow exhaust
+light  -4300  500 -12900 1300   0.10 0.85 0.95   pulse 150 0.60 75
+light  -4400   50 -13900 1150   0.90 0.06 0.03   beat 90 0.15
+light  -2361  -70 -14240  480   0.50 0.10 0.85   pulse 60 0.55
+light  -1390  200 -14100 1300   1.15 0.85 0.15   flicker 5 0.80
+light    300  150 -14250  950   0.10 0.80 0.90   pulse 150 0.60
+light   1500  100 -14100 1150   0.90 0.06 0.03   beat 90 0.15 45
+light   2320 -190 -13240  650   0.70 0.15 1.10   pulse 60 0.55
+# second loop: the big dome
+light   3700  600 -12800 1500   0.10 0.85 0.95   pulse 150 0.60
+light   3150    0 -11700 1150   0.90 0.06 0.03   beat 90 0.15
+light   3000 -150 -10300 1100   0.10 0.80 0.90   pulse 150 0.60 75
+light   2700 -200  -8900 1150   0.90 0.06 0.03   beat 90 0.15 45
+# climb home between the hulls
+light   3650 -350  -7700  950   0.85 0.40 0.05
+light   3400 -450  -6300 1150   0.90 0.06 0.03   beat 90 0.15
+light   3150 -380  -4800  950   0.85 0.40 0.05
+light   2900 -280  -3300 1150   0.90 0.06 0.03   beat 90 0.15 45
+light   1700 -120  -3200  950   0.10 0.80 0.90   pulse 150 0.60
+light    400  -30  -4800  900   0.85 0.40 0.05
+light   -500   50  -4000 1150   0.90 0.06 0.03   beat 90 0.15
+light     80  -90  -2456  480   0.50 0.10 0.85   pulse 60 0.55

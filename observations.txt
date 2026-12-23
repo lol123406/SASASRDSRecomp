@@ -50,6 +50,8 @@ ui bug: held items do not take into account device camera cutouts, like the s10+
 - extend the max amount of racers to 8 and laps to 9 through settings
 - implement a second item box system with the ability to switch, like mario kart double dash
 - frame interpolation for 120fps support
+- coloured scene lighting toggle for dramatic tracks, the three eggman tracks first (turbine loop, dark arsenal, thunder deck done, video settings > lighting; docs/SCENE_LIGHTING.md); must fit the low-fidelity DS visuals
+- optional graphics mode: glossy lighting on flat polygons, like the ps2 port of virtua racing
 - implement basic, low-res fitting eyecandy, like stencil shadows, tire tracks and ambient particles
 - natively port android models, textures and maps, toggleable
 - an achievement style popup for challenge unlocks
