@@ -1394,6 +1394,7 @@ void sasr_snd_reset(void)
     memset(s_org_pan, 0, sizeof s_org_pan);
     snd_hw_reset();
     snd_music_reset();
+    snd_fx_reset();
     snd_hw_set_master(0x8000u | 0x7Fu);    /* SND_Enable + SND_SetMasterVolume(127) in the SDK thread */
     s_next_frame = sasr_now() + SND_FRAME_CYCLES;
     sasr_sched(EV_SND_FRAME, s_next_frame);

@@ -78,7 +78,7 @@ typedef struct { float x, y, z, yaw, pitch, roll, wide, high, deep; u32 texture;
 static u32 s_player;                    /* the player's racer */
 
 /* The Chain Chomp on its stake (UpdateWanwanState0-3), MKDS units: how far it is off its usual round. */
-static struct { u32 state, frames, tick; float x, z, vx, vz, tx, tz, dx, dz, yaw; } s_chomp;
+static struct { u32 state, frames, tick, began; float x, z, vx, vz, tx, tz, dx, dz, yaw; } s_chomp;
 
 static float s16_at(u32 a) { return (float)(s16)rd16(a); }
 
@@ -191,7 +191,7 @@ static void facing(const Pose *p, const float *v, s32 *m)
 /* Objects that do something to racers, as they stand at step s_hot_tick. */
 typedef struct { u32 o; float x, y, z, size[3], ax[2], az[2]; u32 shape, does; int down; } Hot;
 static Hot s_hot[MOST];
-static u32 s_nhot, s_hot_tick, s_file, s_seen;
+static u32 s_nhot, s_hot_tick, s_file, s_seen, s_table, s_first, s_objects;      /* the chunk, its table, its first object */
 
 /* Platforms that take racers along: the unit axes and the place a step ago and now, world units. */
 typedef struct { float ax[9], at[3]; } Frame;
@@ -358,6 +358,7 @@ int sasr_track_objects_touch(u32 r, u32 tick, int proof, float *nx, float *nz)
         Hot *h = &s_hot[i];
         float dx = x - h->x, dy = y - h->y, dz = z - h->z;
         if (depth(h, dx, dy, dz, RACER, nx, nz) <= 0) continue;
+        if (proof != 1) sasr_track_sounds_touch((h->o - s_first) / (4u * OBJ_WORDS), r, tick, proof == 2);
         u32 does = h->does;
         if (does == CRUSH) does = h->down && dy < 0 && 5 * (dx * dx + dz * dz) < 4 * dy * dy ? SPIN : SOLID;
         if (rd32(h->o + 88u) >> 8 && (does != SOLID || v > 3 * UNIT * 4096.0f || proof)) {      /* gives way */
@@ -397,7 +398,7 @@ static void chase(u32 t, u32 o, u32 tick)
     s_chomp.frames++;
     if (!was) {
         if (!minds(o)) return;
-        s_chomp.state = 1; s_chomp.frames = 0;
+        s_chomp.state = 1; s_chomp.frames = 0; s_chomp.began = tick;
         s_chomp.x = p.x / UNIT; s_chomp.z = p.z / UNIT;
         s_chomp.vx = (p.x - q.x) / UNIT; s_chomp.vz = (p.z - q.z) / UNIT;
         s_chomp.tx = (player(0) - cx) / UNIT; s_chomp.tz = (player(2) - cz) / UNIT;
@@ -477,6 +478,7 @@ void sasr_track_objects(u32 file, u32 tick)
     if (!sasr_is_ram(t) || rd32(t) != TOBJ_MAGIC) return;
     if (s_file != file) { s_file = file; s_hot_tick = tick - 1u; memset(&s_chomp, 0, sizeof s_chomp); }
     s_seen = tick;
+    s_table = t; s_first = t + 16u + 8u * rd32(t + 8u); s_objects = rd32(t + 12u);
     u32 room = rd32(t + 4u), npiece = rd32(t + 8u), nobj = rd32(t + 12u), pieces = t + 16u, first = pieces + 8u * npiece, at = 0;
     float rx, rz, card[9] = { 0 }, face[9];
     card_axes(&rx, &rz);
@@ -541,4 +543,41 @@ void sasr_track_objects(u32 file, u32 tick)
     }
     if (!at) { wr32(list, 0); at = 4u; }
     wr32(file + LIST_SIZE, at);
+    sasr_track_sounds(tick);
+}
+
+/* For track_sounds.c, during and after sasr_track_objects. */
+u32 sasr_track_objects_player(void) { return s_player; }
+
+s32 sasr_track_object_step(u32 object, u32 tick)
+{
+    u32 o = s_first + 4u * OBJ_WORDS * object, track = object < s_objects ? rd32(o + 80u) : 0, at;
+    if (object >= s_objects) return -1;
+    if (!track) return 0;
+    at = rd32(o + HIT_AT);
+    if (rd32(o + 88u) >> 8 && at && (!rd32(o + 56u) || tick - at < rd32(o + 56u))) return -1;     /* hit, not back yet */
+    u32 steps = rd32(s_table + track);
+    if (rd32(o + 148u) != NEAR) return (s32)((tick + rd32(o + 84u)) % steps);
+    u32 since = tick - rd32(o + BEGAN);
+    return rd32(o + BEGAN) && (s32)since > 0 && since < steps ? (s32)since : -1;
+}
+
+s32 sasr_track_object_hit(u32 object, u32 tick)
+{
+    u32 at = object < s_objects ? rd32(s_first + 4u * OBJ_WORDS * object + HIT_AT) : 0;
+    return at && rd32(s_first + 4u * OBJ_WORDS * object + 88u) >> 8 && (s32)(tick - at) >= 0 ? (s32)(tick - at) : -1;
+}
+
+s32 sasr_track_object_lunged(u32 tick) { return s_chomp.state && s_chomp.began == tick ? 0 : -1; }
+
+int sasr_track_object_place(u32 object, u32 tick, int fixed, float *at)
+{
+    u32 o = s_first + 4u * OBJ_WORDS * object;
+    Pose p;
+    memset(&p, 0, sizeof p);
+    if (object >= s_objects || (!fixed && !pose_at(s_table, o, tick, &p))) return 0;
+    at[0] = (float)(s32)rd32(o + 8u) / 4096.0f + p.x;
+    at[1] = (float)(s32)rd32(o + 12u) / 4096.0f + p.y;
+    at[2] = (float)(s32)rd32(o + 16u) / 4096.0f + p.z;
+    return 1;
 }

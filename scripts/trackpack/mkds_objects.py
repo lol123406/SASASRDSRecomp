@@ -15,6 +15,7 @@ import random
 import mkds_anim
 import mkds_motion as mo
 import mkds_sky
+import mkds_sounds
 import mmkr_convert as m
 from mmkr_convert import FX, mul
 
@@ -28,11 +29,12 @@ Hit = namedtuple('Hit', 'shape does fate back size lift aside ahead', defaults=(
 # size, lift (centre above the position), aside and ahead (centre along the object's own x and z): MKDS units
 DISC, LOG, PLATE = 1, 2, 3              # what carries racers: (radius), (radius, y from, to), (half width, z from, to), its own axes
 WALL_KIND = 8                           # KCL kind
-Prop = namedtuple('Prop', 'kind file behaviour pos axes variant params poses first step hit owner ride floor sets flip',
-                  defaults=((), None, 0, 4, None, 0, None, (), None, 0))
+Prop = namedtuple('Prop', 'kind file behaviour pos axes variant params poses first step hit owner ride floor sets flip sounds',
+                  defaults=((), None, 0, 4, None, 0, None, (), None, 0, ()))
 # poses: one loop of the motion (mkds_motion), first: steps before it starts, step: how far apart its samples may be;
 # owner: how many objects back the one is whose hits this one shares; ride: (DISC ..., sizes) turns or slides racers with it;
 # sets: Sets, what the player does to it; flip: steps per picture of the file's sliding texture
+# sounds: mkds_sounds.Cue
 # floor: triangles in the object's own space that move with it (collision; mkds_convert gives them numbers)
 NEAR, HAUNT, CHOMP, LINK = 1, 2, 3, 4   # motion starts as the player comes near; follows the player; chases it; its chain
 Sets = namedtuple('Sets', 'how centre radius facing cosine', defaults=(0, -1))  # MKDS units, degrees; LINK: cosine = share
@@ -111,8 +113,10 @@ def collect(folder, s, donors, faces=()):
                     out.append(Prop(kind, f'{name}_water{part}', WATER, (pos[0], (high + low) / 2, pos[2]), flat, 0,
                                     (radius, (high - low) / 2, angle, frames, up, down)))
         else:
-            out += [p for p in hazard(kind, pos, rot, size, ways[path] if 0 <= path < len(ways) else None, param, n,
+            made = [p for p in hazard(kind, pos, rot, size, ways[path] if 0 <= path < len(ways) else None, param, n,
                                       sizes(donors).get(kind, (0, (0, 0, 0))), ways, ground) if not p.file or has(p.file)]
+            heard = {f: next(p for p in made if p.file == f) for f in {p.file for p in made}}
+            out += [p._replace(sounds=mkds_sounds.cues(p, param, heard[p.file] is p)) for p in made]
     out = [q for p in out for q in rig(p, folder)]
     return out + [q for p in out for q in shadow(p, ground, s)]
 
@@ -187,7 +191,7 @@ def shadow(p, ground, s):
                              math.degrees(math.acos(min(n[1], 1))) if n[1] < 0.999 else 0, wide=share) if share > 0.02 else None)
     if any(poses):
         yield p._replace(file=f'obj_shadow@{dark}', behaviour=STILL, axes=mo_scale(wide / 10), variant=0, params=(), poses=poses, hit=None,
-                         owner=0, sets=None, flip=0)
+                         owner=0, sets=None, flip=0, sounds=())
 
 
 def skeleton(folder, file):
@@ -237,7 +241,7 @@ def rig(p, folder):
             track, step = [poses[0]] * 2, 1
         else:
             track, step = [poses[min(f, len(poses) - 1)] for f in p.params.frames], p.params.step
-        out.append(p._replace(file=f'{p.file}#{"_".join(map(str, meshes))}', behaviour=PART, params=(), poses=track, step=step, hit=None,
+        out.append(p._replace(file=f'{p.file}#{"_".join(map(str, meshes))}', behaviour=PART, params=(), poses=track, step=step, hit=None, sounds=(),
                               first=p.first if len(track) == len(p.poses or ()) else 0, owner=len(out), ride=None, floor=(),
                               sets=p.sets if p.sets and len(track) == len(p.poses or ()) else None))
     return out

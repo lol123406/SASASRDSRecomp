@@ -56,6 +56,7 @@ static void set_out_step(double ratio)
     double cyc = BUS_HZ / ((double)s_rate * ratio);
     s_out_step = (u64)(cyc * 4294967296.0);
     snd_music_set_out_step(s_out_step);
+    snd_fx_set_out_step(s_out_step);
 }
 
 void sasr_audio_config(int rate, int live_target_frames)
@@ -268,9 +269,9 @@ static inline s32 ch_sample(const HwChan *c)
 }
 
 /* An imported song brought to the level of the game's own, its peaks rounded off instead of cut. */
-static s32 own_level(s32 v)
+s32 snd_round_off(float x)
 {
-    float x = (float)v * s_own_level, a = fabsf(x);
+    float a = fabsf(x);
     if (a > 22000.0f) a = 22000.0f + 10000.0f * (1.0f - expf((22000.0f - a) / 10000.0f));
     return (s32)(x < 0 ? -a : a);
 }
@@ -298,9 +299,10 @@ void snd_hw_mix_to(u64 now)
             L += (v * (128 - pan)) >> 7;
             R += (v * pan) >> 7;
         }
-        if (own_l | own_r) { L += own_level(own_l); R += own_level(own_r); }
+        if (own_l | own_r) { L += snd_round_off((float)own_l * s_own_level); R += snd_round_off((float)own_r * s_own_level); }
         s_mix_time = t;
         if (g_snd_music_streams) snd_music_mix(&L, &R);
+        if (g_snd_fx_voices) snd_fx_mix(&L, &R);
         if (enabled) {
             L = (L * (s32)mvol) >> 7;
             R = (R * (s32)mvol) >> 7;

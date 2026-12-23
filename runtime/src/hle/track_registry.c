@@ -459,6 +459,7 @@ static void load_panels(int xp)
     u32 size = 0;
     s_panel_xp = xp;
     s_npanel = 0;
+    sasr_track_sounds_load(s_xp[xp].name);
     snprintf(p, sizeof p, "/Expansions/%s.pad", s_xp[xp].name);
     const u8 *d = sasr_romfs_file(p, &size);
     if (!d || size < 4) return;
@@ -559,7 +560,7 @@ static int touch_objects(Cpu *c, u32 r, float *nx, float *nz)
     if (seen[a].rest) seen[a].rest--;
     u32 star = rd32(r + R_STAR);
     int proof = star == 1 || star == 2 || (s32)rd32(r + R_PROOF_A) > 0 || (s32)rd32(r + R_PROOF_B) > 0;
-    int what = sasr_track_objects_touch(r, anim_clock(), proof || seen[a].rest, nx, nz);
+    int what = sasr_track_objects_touch(r, anim_clock(), star == 1 || star == 2 ? 2 : proof || seen[a].rest, nx, nz);
     if (what != SASR_TOUCH_SPIN) {
         if (what != SASR_TOUCH_NONE && getenv("SASR_LOG_HITS"))
             SLOG_I("objects: racer %08X against a %s, speed %.1f, out %.2f %.2f", r, what == SASR_TOUCH_BUMP ? "bumper" : "wall",

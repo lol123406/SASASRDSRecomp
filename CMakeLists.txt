@@ -69,6 +69,7 @@ add_library(sasr_runtime STATIC
   runtime/src/sound/snd_hw.c
   runtime/src/sound/snd_tables.c
   runtime/src/sound/snd_music.c
+  runtime/src/sound/snd_fx.c
   third_party/minimp3/minimp3_impl.c
   runtime/src/apk.c
   runtime/src/hq.c
@@ -89,6 +90,7 @@ add_library(sasr_runtime STATIC
   runtime/src/hle/frame_tick.c
   runtime/src/hle/track_registry.c
   runtime/src/hle/track_objects.c
+  runtime/src/hle/track_sounds.c
   runtime/src/hle/heap.c
   runtime/src/hle/fe_natives.c
   runtime/src/hle/analog.c

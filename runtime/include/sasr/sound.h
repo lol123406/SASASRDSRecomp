@@ -31,6 +31,15 @@ int sasr_sound_find_seq(const char *name);
  * keeps 8 for its effects, so this one plays on 16 channels of its own, `level` times as loud. */
 void sasr_sound_own_channels(int seq, float level);
 
+/* ---- clips of the port's own, beside the DS channels (snd_fx.c; game thread) ----
+ * key: names a playing clip; number: of a clip in /Audio/mk_objects.snd; left, right: gains; pitch: semitones. */
+int sasr_fx_start(int key, int number, float left, float right, float pitch);     /* 0: no such clip, or all voices busy */
+void sasr_fx_move(int key, float left, float right, float pitch);
+void sasr_fx_stop(int key);
+void sasr_fx_stop_all(void);
+int sasr_fx_playing(int key);
+void sasr_fx_tick(void);                    /* every step of the race: the clips are held while this stays away */
+
 /* ---- consumer side (any one thread) ----
  * Copies up to `frames` stereo frames (interleaved L/R) and zero-fills the rest. Returns the
  * number of real frames delivered. */

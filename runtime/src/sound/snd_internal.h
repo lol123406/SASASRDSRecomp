@@ -48,6 +48,13 @@ void snd_music_set_out_step(u64 out_step_32_32);        /* mixer output period (
 void snd_music_mix(s32 *L, s32 *R);                     /* adds one output frame */
 extern int g_snd_music_streams;
 
+/* ---- clips of the port's own (snd_fx.c; sasr/sound.h) ---- */
+void snd_fx_reset(void);
+void snd_fx_set_out_step(u64 out_step_32_32);
+void snd_fx_mix(s32 *L, s32 *R);                        /* adds one output frame */
+extern int g_snd_fx_voices;
+s32 snd_round_off(float v);                             /* to s16 range, peaks rounded off instead of cut */
+
 /* ---- tables (snd_tables.c, from the game's ARM7 binary) ---- */
 extern const s16 g_snd_db_sq[128];
 extern const s8 g_snd_lfo_sin[33];

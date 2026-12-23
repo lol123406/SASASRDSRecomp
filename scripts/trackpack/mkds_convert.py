@@ -14,6 +14,7 @@ import mkds_map
 import mkds_menu
 import mkds_music
 import mkds_objects
+import mkds_sounds
 import mkds_sky
 import mmkr_convert as m
 from mmkr_convert import FX, add, sub, mul, dot, cross, norm
@@ -569,6 +570,8 @@ def convert(job):
     (mods / 'Audio/tracks' / (name + '.xml')).write_text(NO_SOUNDS, newline='\r\n')
     pads = panels(kcl, scale, gravity)
     (mods / 'Expansions' / (name + '.pad')).write_bytes(pads)
+    around = [c for kind, pos, *_ in mkds_objects.rows(s) for c in mkds_sounds.ambience(kind, pos, source)]
+    (mods / 'Expansions' / (name + '.snd')).write_bytes(mkds_sounds.table_of(props, around, scale))
     return [mods.name, source, name, len(tris), len(nav), items, len(pads) // 44, colours, trimmed]
 
 
@@ -600,6 +603,7 @@ def main():
                     print('ERROR', *errors[-1], flush=True)
             if rows:
                 mkds_music.write(mods)
+                mkds_sounds.write(mods)
                 if pack == 'mkds' and len(rows) == len(courses):
                     mkds_menu.write(mods, [row[2] for row in rows])
                 with (args.output / (pack+'.csv')).open('w', newline='') as f:

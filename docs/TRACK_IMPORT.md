@@ -227,8 +227,19 @@ built-in menus: regenerate.)
   - Flames and lava bubbles were invisible since the second part: their .nsbta also shifts the texture sideways and widens it.
     `mkds_anim.flames` reads all of it, one picture every 2 steps.
   - Seagulls (0x139) are not in MKDS's kind table: they never appear in the original either.
-  - Left: object sounds, Piranha Plant mouths, spinning tyres, fish splash, the sun's fireballs are a borrowed picture (MKDS draws particles) and it keeps
+  - Left: Piranha Plant mouths, spinning tyres, fish splash, the sun's fireballs are a borrowed picture (MKDS draws particles) and it keeps
     time-attack timing, sliding textures of flippers and stars.
+- **Object sounds (2026-12-23, host-verified; app and packs together, no change to the object record):**
+  - `mkds_sounds.py` plays each sound of MKDS's first sequence archive once (entry = the game's sound number) and keeps it as a clip:
+    `Audio/mk_objects.snd`, 63 clips, 105 s, 4.6 MB, the same file in every pack. Endless ones are cut to a loop and blended.
+    Checked against the port's own driver by playing 12 of them as a course song: loudness curves agree 0.94 to 0.999.
+  - `Expansions/<name>.snd` = cues (`mkds_sounds.cues`): LOOP over spans of the motion, SHOT at steps of it, HIT, AFTER a hit, LUNGE, AMBIENT
+    (beach surf and insects, mansion). The steps come from the poses, so a change of a motion moves its sounds along.
+  - `hle/track_sounds.c` runs them once per step of the animation clock with MKDS's distance, side and pitch rules (`SoundFalloff.c`);
+    `sound/snd_fx.c` mixes up to 24 clips beside the DS channels: the game's own effects lose no channel, the guest sees nothing.
+    They follow the effects volume of the options, and are held when the race is paused.
+  - Level: `LEVEL` in `snd_fx.c` (1.4). `SASR_LOG_SOUNDS=1` logs every clip that starts.
+  - Not there: a vehicle's horn after a star hit it (ours do not hop), the cheering figures of Delfino Square, water splashes, kart surface sounds.
 - **Broken CTGP courses (seen 2026-12-22, older than the skies):** ct_41, 4a, 52, 65, 7b, 7e, 84 show missing or turned
   roads. Likely cause: course models of several nodes, whose transforms `render()` ignores; `mkds_sky.parts()` already walks them.
   Also, with all five CTGP packs in one mod folder (75 tracks) several `-dbgtrack` names load a native track; one pack at a time works.
