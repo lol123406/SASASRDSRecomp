@@ -28,16 +28,22 @@
 enum { SASR_SHINE_NONE, SASR_SHINE_PAINT, SASR_SHINE_CHROME, SASR_SHINE_METAL, SASR_SHINE_GLASS, SASR_SHINE_CLASSES };
 
 /* The parts, each with its own setting (VIDEO SETTINGS). */
-enum { SASR_SHINY_RACERS = 1 /* racers' shadows */, SASR_SHINY_TRACK = 2 /* landmarks' shadows */,
+enum { SASR_SHINY_RACERS = 1 /* racers' shadows */, SASR_SHINY_TRACK = 2 /* shadows of landmarks, trees, objects */,
        SASR_SHINY_SHINE = 4 /* highlights, reflections */, SASR_SHINY_FILTER = 8 /* these smooth, not in blocks */,
        SASR_SHINY_ALL = 15 };
 extern int g_sasr_shiny;            /* parts that are on, 0 = off; may change at any time */
 
 #define SASR_SHINY_CASTS 32
+/* The shadow map covers this many world units each way, across the sun, around a point ahead of the camera. */
+#define SASR_SHINY_MAP_HALF  1700.0f
+#define SASR_SHINY_MAP_AHEAD (0.85f * SASR_SHINY_MAP_HALF)
+
 typedef struct {
     int parts, ncast;
     float ground[SASR_SHINY_CASTS + 1][4];      /* per region id (from 1): the plane its shadow ends on */
     float sun[3], up[3];            /* view space, unit length */
+    float side[3], fore[3], at[3];  /* the shadow map's axes across the sun (view space, unit length, fixed in the world), and where the
+                                       world's origin lies along side, fore and sun: view units */
     float suncol[3], shadow[3], reflect;
 } SasrShinyFrame;
 

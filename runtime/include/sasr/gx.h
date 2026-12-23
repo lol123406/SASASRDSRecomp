@@ -50,6 +50,8 @@ enum {
                                contains (hle/hq_track.c measures it); left out like GXP_REPLACED */
     GXP_GLOW = 64,          /* tag: gives light itself (boost flames, hle/scene_light.c): the scene
                                lighting leaves its colours alone */
+    GXP_CASTER = 128,       /* stands upright and casts into the shadow map (SASR_MESH_PROP ...): takes no
+                               shadow from it */
 };
 /* Tags (GXP_DROP_SHADOW, ...) OR'ed into the flags of the polygons emitted while set: HLE hooks set
  * it around the game routines whose output a renderer may treat specially. */
@@ -102,23 +104,26 @@ typedef struct {
 /* Whole meshes (shiny mode, sasr/shiny.h): between sasr_gx_mesh_begin and _end every polygon sent is
  * also kept as it was before clipping and culling, with view-space positions and normals: what
  * shadow volumes and reflections need. Nothing the game can see changes. */
-enum { SASR_MESH_RACER = 1, SASR_MESH_TRACK /* scenery, through a filter */, SASR_MESH_GROUND /* a racer's drop shadow quad: the ground under it */ };
-#define SASR_GX_MESH_OBJS 48
+enum { SASR_MESH_RACER = 1, SASR_MESH_TRACK /* scenery, through a filter */, SASR_MESH_GROUND /* a racer's drop shadow quad: the ground under it */,
+       SASR_MESH_PROP /* an object: casts into the shadow map */, SASR_MESH_PROPS /* many objects in one list, likewise */ };
+#define SASR_MESH_CUTOUT 255
+#define SASR_GX_MESH_OBJS 128
 #define SASR_GX_MESH_POLYS 8192
 #define SASR_GX_MESH_VERTS (SASR_GX_MESH_POLYS * 4)
 typedef struct {
     s32 x, y, w;            /* clip space, 20.12, as SasrGxVertex */
     s32 v[3];               /* view space, 20.12 (world / 8) */
     s16 o[4];               /* model space, as sent */
+    s32 s, t;               /* as SasrGxVertex */
     s8 n[4];                /* view-space normal x 127; 0 0 0 = none sent */
 } SasrGxMeshVertex;
 typedef struct {
     u32 first;              /* index into SasrGxFrame.mvtx */
     u8 count;               /* 3 or 4 */
     u8 cls;                 /* RACER: material class given to sasr_gx_mesh_end (sasr/shiny.h), 0 = none;
-                               TRACK: number of the region it lies in */
+                               TRACK: number of the region it lies in, SASR_MESH_CUTOUT = none, but it has holes */
     u8 sides;               /* bit 1 front side drawn, bit 0 back side drawn */
-    u8 trans;               /* translucent */
+    u8 trans;               /* translucent: 1 only by its texture, 2 polygon alpha */
     u32 tex, pltt;
 } SasrGxMeshPoly;
 typedef struct { u32 first, count; u32 kind; } SasrGxMeshObj;     /* polygons */
@@ -178,6 +183,10 @@ void sasr_gx_mesh_begin(u32 kind);
  * until the end. */
 typedef struct { float c[3], r, plane[4]; int id; } SasrGxMeshRegion;
 void sasr_gx_mesh_filter(const SasrGxMeshRegion *reg, int n);
+/* After a begin of kind TRACK, PROP or PROPS: these cast into the shadow map. up = the world's up in view space, any
+ * length. Their upright polygons get GXP_CASTER; TRACK also keeps upright polygons with see-through texels
+ * (trees, fences built into the course). Read until the end. */
+void sasr_gx_mesh_casts(const float up[3]);
 void sasr_gx_mesh_end(const u8 *cls, int ncls);
 
 /* The list the renderers draw: the one most recently swapped in (at VBlank after SWAP_BUFFERS). */

@@ -20,6 +20,7 @@
 #define MDL_BATCHES  0x2Cu          /* 16 bytes each: hash of the material name, ... */
 #define MDL_NBATCH   0x42Cu
 #define MAX_BATCH    64
+#define MDL_OBJECTS  0x41Cu         /* 'TOB' + version: a pack track's objects (hle/track_objects.c) */
 #define MAX_MATERIALS 512
 
 int g_sasr_shiny;
@@ -196,6 +197,56 @@ static int chunk_regions(u32 d, SasrGxMeshRegion *R)
     return n;
 }
 
+/* Objects that cast into the shadow map, by the class of their owner (instance +0x20 = owner + 4): props, item boxes,
+ * thrown items and hazards. Not: racers (own shadows), the distant scenery and the sky (the track's own). Radii in world units:
+ * smaller ones are confetti and sparks, larger ones backdrops. */
+#define INST_OWNER 0x20u
+#define PROP_MIN   6.0f
+#define PROP_MOST  1500.0f
+static int casts(u32 inst, u32 d)
+{
+    u32 ow = rd32(inst + INST_OWNER) - 4u;
+    if (!sasr_is_ram(ow)) return 0;
+    u32 vt = rd32(ow);
+    if (vt != 0x02104788u && vt != 0x02104010u && vt != 0x02106B3Cu && vt != 0x021042FCu) return 0;
+    float r = (float)(s32)rd32(d + MDL_SPHERE + 12u) / 4096.0f;
+    return r >= PROP_MIN && r <= PROP_MOST;
+}
+/* Two level-ish axes across the sun (world), the shadow map's. */
+static void sun_axes(float a[3], float b[3])
+{
+    const float *S = s_p.sun;
+    float h = sqrtf(S[0] * S[0] + S[2] * S[2]);
+    a[0] = 1.0f; a[1] = a[2] = 0.0f;
+    if (h > 0.01f) { a[0] = S[2] / h; a[2] = -S[0] / h; }
+    b[0] = S[1] * a[2] - S[2] * a[1]; b[1] = S[2] * a[0] - S[0] * a[2]; b[2] = S[0] * a[1] - S[1] * a[0];
+}
+/* Can anything in a course chunk lie in the shadow map? */
+static int in_map(u32 d)
+{
+    float s[4], M[16], ax[2][3], to[3], f[2];
+    for (u32 i = 0; i < 4; i++) s[i] = (float)(s32)rd32(d + MDL_SPHERE + 4u * i) / 4096.0f;
+    sasr_hqtrack_camera(M);
+    f[0] = -M[2]; f[1] = -M[10];                                /* ahead on the level */
+    float l = 8.0f * sqrtf(f[0] * f[0] + f[1] * f[1]);
+    l = l > 0.05f ? 8.0f * SASR_SHINY_MAP_AHEAD / l : 0.0f;
+    for (int r = 0; r < 3; r++)                                 /* from the map's middle; the camera = -translation x rotation */
+        to[r] = s[r] + 64.0f * (M[12] * M[4 * r] + M[13] * M[4 * r + 1] + M[14] * M[4 * r + 2]);
+    to[0] -= l * f[0]; to[2] -= l * f[1];
+    sun_axes(ax[0], ax[1]);
+    for (int k = 0; k < 2; k++)
+        if (fabsf(ax[k][0] * to[0] + ax[k][1] * to[1] + ax[k][2] * to[2]) > SASR_SHINY_MAP_HALF + s[3] + 32.0f) return 0;
+    return 1;
+}
+static const float *view_up(void)
+{
+    static float up[3];
+    float M[16];
+    sasr_hqtrack_camera(M);
+    for (int c = 0; c < 3; c++) up[c] = M[4 + c];
+    return up;
+}
+
 int sasr_shiny_inst_begin(u32 inst)
 {
     static SasrGxMeshRegion reg[SASR_SHINY_CASTS];
@@ -210,10 +261,23 @@ int sasr_shiny_inst_begin(u32 inst)
         sasr_gx_mesh_begin(SASR_MESH_RACER);
         return 1;
     }
-    int n = (g_sasr_shiny & SASR_SHINY_TRACK) && s_p.ncast && sasr_hqtrack_is_chunk(inst) ? chunk_regions(d, reg) : 0;
-    if (!n) return 0;
-    sasr_gx_mesh_begin(SASR_MESH_TRACK);
-    sasr_gx_mesh_filter(reg, n);
+    if (!(g_sasr_shiny & SASR_SHINY_TRACK)) return 0;
+    if (!sasr_hqtrack_is_chunk(inst)) {
+        if (!casts(inst, d)) return 0;
+        sasr_gx_mesh_begin(SASR_MESH_PROP);
+    } else if ((rd32(d + MDL_OBJECTS) & 0xFFFFFFu) == 0x424F54u) sasr_gx_mesh_begin(SASR_MESH_PROPS);
+    else {
+        int n = s_p.ncast ? chunk_regions(d, reg) : 0;
+        if (!in_map(d)) {
+            if (!n) return 0;
+            sasr_gx_mesh_begin(SASR_MESH_TRACK);
+            sasr_gx_mesh_filter(reg, n);
+            return 1;
+        }
+        sasr_gx_mesh_begin(SASR_MESH_TRACK);
+        sasr_gx_mesh_filter(reg, n);
+    }
+    sasr_gx_mesh_casts(view_up());
     return 1;
 }
 
@@ -246,6 +310,15 @@ int sasr_shiny_latch(const SasrGxNative *cam, SasrShinyFrame *out)
     for (int c = 0; c < 3; c++) {
         out->sun[c] = 8.0f * (s_p.sun[0] * M[c] + s_p.sun[1] * M[4 + c] + s_p.sun[2] * M[8 + c]);
         out->up[c] = 8.0f * M[4 + c];
+    }
+    /* Two axes across the sun, the first level. */
+    float a[3], b[3];
+    sun_axes(a, b);
+    out->at[0] = out->at[1] = out->at[2] = 0.0f;
+    for (int c = 0; c < 3; c++) {
+        out->side[c] = 8.0f * (a[0] * M[c] + a[1] * M[4 + c] + a[2] * M[8 + c]);
+        out->fore[c] = 8.0f * (b[0] * M[c] + b[1] * M[4 + c] + b[2] * M[8 + c]);
+        out->at[0] += out->side[c] * M[12 + c]; out->at[1] += out->fore[c] * M[12 + c]; out->at[2] += out->sun[c] * M[12 + c];
     }
     memcpy(out->suncol, s_p.suncol, sizeof out->suncol);
     memcpy(out->shadow, s_p.shadow, sizeof out->shadow);

@@ -246,6 +246,24 @@ static SasrGxMeshVertex s_mesh_v[8];   /* the last vertices sent; SasrGxVertex.p
 static u32 s_mesh_slot;
 static const SasrGxMeshRegion *s_mesh_reg;
 static int s_mesh_nreg;
+static const float *s_mesh_up;
+static int s_mesh_live;             /* the vertices being sent may belong to a polygon that is kept */
+static int s_mesh_nrm;              /* normals are wanted (racers: reflections) */
+static u8 s_mesh_tag;               /* GXP_CASTER for the polygon being sent */
+
+/* Texture with see-through texels on an opaque polygon. */
+static int mesh_holes(u32 attr)
+{
+    u32 fmt = (s_teximage >> 26) & 7u;
+    return ((attr >> 16) & 31u) == 31u && (fmt == 5 || (fmt >= 2 && fmt <= 4 && (s_teximage & (1u << 29))));
+}
+/* At every BEGIN_VTXS: most of a course is solid and outside every region, its vertices cost nothing extra. */
+static void mesh_live(void)
+{
+    s_mesh_live = s_build->mobj[s_build->nmobj].kind != SASR_MESH_TRACK || s_mesh_nreg || (s_mesh_up && mesh_holes(s_attr));
+}
+
+void sasr_gx_mesh_casts(const float up[3]) { s_mesh_up = up; }
 
 void sasr_gx_mesh_filter(const SasrGxMeshRegion *reg, int n) { s_mesh_reg = reg; s_mesh_nreg = n; }
 
@@ -273,6 +291,9 @@ void sasr_gx_mesh_begin(u32 kind)
     F->mobj[F->nmobj].first = F->nmpoly; F->mobj[F->nmobj].count = 0; F->mobj[F->nmobj].kind = kind;
     s_mesh_mat = 0;
     s_mesh_nreg = 0;
+    s_mesh_up = NULL;
+    s_mesh_live = 0;
+    s_mesh_nrm = kind == SASR_MESH_RACER;
     s_nrm[0] = s_nrm[1] = s_nrm[2] = 0.0f;
 }
 
@@ -280,31 +301,44 @@ void sasr_gx_mesh_end(const u8 *cls, int ncls)
 {
     SasrGxFrame *F = s_build;
     if (!s_mesh) return;
-    s_mesh = 0;
+    s_mesh = s_mesh_live = 0; s_mesh_tag = 0;
     SasrGxMeshObj *O = &F->mobj[F->nmobj];
     if (F->nmpoly <= O->first) return;
     O->count = F->nmpoly - O->first;
     F->nmobj++;
-    if (O->kind == SASR_MESH_TRACK) return;
+    if (O->kind == SASR_MESH_TRACK || O->kind >= SASR_MESH_PROP) return;
     for (u32 i = O->first; i < F->nmpoly; i++) {
         int m = F->mpoly[i].cls;            /* until here: the batch number, from 1 */
         F->mpoly[i].cls = cls && m > 0 && m <= ncls ? cls[m - 1] : 0;
     }
 }
 
-static u8 mesh_vertex(const s32 clip[4])
+static u8 mesh_vertex(const s32 clip[4], s32 tex_s, s32 tex_t)
 {
     u32 k = s_mesh_slot++ & 7u;
     SasrGxMeshVertex *V = &s_mesh_v[k];
     s32 p[4];
     xform4(s_pos, s_vx, s_vy, s_vz, 0x1000, p);
     V->x = clip[0]; V->y = clip[1]; V->w = clip[3];
-    float l = sqrtf(s_nrm[0] * s_nrm[0] + s_nrm[1] * s_nrm[1] + s_nrm[2] * s_nrm[2]);
+    float l = s_mesh_nrm ? sqrtf(s_nrm[0] * s_nrm[0] + s_nrm[1] * s_nrm[1] + s_nrm[2] * s_nrm[2]) : 0.0f;
     l = l > 0.0f ? 127.0f / l : 0.0f;
     for (int i = 0; i < 3; i++) { V->v[i] = p[i]; V->n[i] = (s8)(s_nrm[i] * l); }
     V->n[3] = 0;
+    V->s = tex_s; V->t = tex_t;
     V->o[0] = (s16)s_vx; V->o[1] = (s16)s_vy; V->o[2] = (s16)s_vz; V->o[3] = 0;
     return (u8)k;
+}
+
+/* Leans less than about 65 degrees from the vertical. */
+static int mesh_upright(const SasrGxVertex *in)
+{
+    float a[3], b[3];
+    const s32 *p = s_mesh_v[in[0].pad & 7u].v, *q = s_mesh_v[in[1].pad & 7u].v, *r = s_mesh_v[in[2].pad & 7u].v;
+    for (int k = 0; k < 3; k++) { a[k] = (float)(q[k] - p[k]); b[k] = (float)(r[k] - p[k]); }
+    float n[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+    const float *w = s_mesh_up;
+    float d = n[0] * w[0] + n[1] * w[1] + n[2] * w[2];
+    return d * d < 0.82f * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) * (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
 }
 
 static void mesh_polygon(const SasrGxVertex *in, int n)
@@ -312,12 +346,16 @@ static void mesh_polygon(const SasrGxVertex *in, int n)
     SasrGxFrame *F = s_build;
     if (s_proj[15] != 0 || F->nmpoly >= SASR_GX_MESH_POLYS) return;     /* 4 vertices per polygon always fit */
     int reg = 0;
-    if (F->mobj[F->nmobj].kind == SASR_MESH_TRACK && !(reg = mesh_region(in, n))) return;
-    SasrGxMeshPoly *P = &F->mpoly[F->nmpoly++];
     u32 fmt = (s_teximage >> 26) & 7u, alpha = (s_attr_latched >> 16) & 31u;
+    if (F->mobj[F->nmobj].kind == SASR_MESH_TRACK && !(reg = mesh_region(in, n))) {
+        if (!s_mesh_up || !mesh_holes(s_attr_latched) || !mesh_upright(in)) return;
+        reg = SASR_MESH_CUTOUT;
+        s_mesh_tag = GXP_CASTER;
+    } else if (s_mesh_up && F->mobj[F->nmobj].kind >= SASR_MESH_PROP && mesh_upright(in)) s_mesh_tag = GXP_CASTER;
+    SasrGxMeshPoly *P = &F->mpoly[F->nmpoly++];
     P->first = F->nmvtx; P->count = (u8)n; P->cls = reg ? (u8)reg : s_mesh_mat;
     P->sides = (u8)((s_attr_latched >> 6) & 3u);
-    P->trans = fmt == 1 || fmt == 6 || alpha < 31;
+    P->trans = alpha < 31 ? 2 : fmt == 1 || fmt == 6;
     P->tex = s_teximage; P->pltt = s_pltt;
     for (int i = 0; i < n; i++) F->mvtx[F->nmvtx++] = s_mesh_v[in[i].pad & 7u];
 }
@@ -325,7 +363,8 @@ static void mesh_polygon(const SasrGxVertex *in, int n)
 static void emit_polygon(const SasrGxVertex *in, int n)
 {
     SasrGxFrame *F = s_build;
-    if (s_mesh) mesh_polygon(in, n);
+    s_mesh_tag = 0;
+    if (s_mesh_live) mesh_polygon(in, n);
     g_sasr_gx_stat[0]++;
     int share_new = s_strip_new, prev_ok = s_strip_prev_ok;
     s_strip_prev_ok = 0;
@@ -417,7 +456,7 @@ static void emit_polygon(const SasrGxVertex *in, int n)
     u32 alpha = (attr >> 16) & 31u, fmt = (s_teximage >> 26) & 7u;
     P->flags = (u8)((front ? GXP_FRONT : 0) |
                     (((alpha > 0 && alpha < 31) || fmt == 1 || fmt == 6) ? GXP_TRANSLUCENT : 0) |
-                    (s_proj[15] != 0 ? GXP_SCREEN : g_sasr_gx_tag));
+                    (s_proj[15] != 0 ? GXP_SCREEN : g_sasr_gx_tag | s_mesh_tag));
     /* Screen-space y extent (top = smallest screen y) for the hardware's sort order. */
     float vh = (float)(s_viewport[3] - s_viewport[1] + 1);
     float ymin = 1e9f, ymax = -1e9f;
@@ -465,7 +504,7 @@ static void add_vertex(void)
     V.x = c[0]; V.y = c[1]; V.z = c[2]; V.w = c[3];
     if (((s_teximage >> 30) & 3u) == 3u) texcoord_from_source(s_vx, s_vy, s_vz, 24);
     V.s = s_cur_s; V.t = s_cur_t;
-    V.r = s_cr; V.g = s_cg; V.b = s_cb; V.pad = s_mesh ? mesh_vertex(c) : 0;
+    V.r = s_cr; V.g = s_cg; V.b = s_cb; V.pad = s_mesh_live ? mesh_vertex(c, V.s, V.t) : 0;
     s_prim[s_prim_n++] = V;
     switch (s_prim_type) {
     case 0:
@@ -516,7 +555,7 @@ static void close_frame(u32 param)
     s_build->nproj = 0;
     s_build->nnative = 0;
     s_build->nmobj = s_build->nmpoly = s_build->nmvtx = 0;
-    s_mesh = 0;
+    s_mesh = s_mesh_live = 0;
     s_vtx_count = 0;
     /* The budget applies per list (a change never splits one). */
     int b = g_sasr_gx_budget < 1 ? 1 : g_sasr_gx_budget > SASR_GX_MAX_BUDGET ? SASR_GX_MAX_BUDGET : g_sasr_gx_budget;
@@ -640,7 +679,7 @@ static GX_NOINLINE void exec_slow(u32 cmd, const u32 *p)
             texcoord_from_source(nx, ny, nz, 21);
         }
         if (s_attr_latched & 15u) { float tn[3]; xform_vec3(n, tn); do_lighting(tn); }
-        if (s_mesh) xform_vec3(n, s_nrm);
+        if (s_mesh && s_mesh_nrm) xform_vec3(n, s_nrm);
         break;
     }
     case 0x22: {  /* TEXCOORD */
@@ -688,6 +727,7 @@ static GX_NOINLINE void exec_slow(u32 cmd, const u32 *p)
     case 0x40:
         s_prim_type = (int)(p[0] & 3u); s_prim_n = 0; s_strip_odd = 0; s_strip_new = 0; s_strip_prev_ok = 0;
         s_attr_latched = s_attr;
+        if (s_mesh) mesh_live();
         break;
     case 0x41: break;   /* END_VTXS: no effect on hardware */
     case 0x50: close_frame(p[0] & 3u); break;

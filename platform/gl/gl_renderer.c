@@ -636,7 +636,7 @@ static TexEnt *tc_get(u32 tex, u32 pltt)
 
 /* ------------------------------------------------------------------ 3D */
 struct GlVtx { float x, y, z, w; u8 r, g, b, a; float s, t; };
-typedef struct { u32 first, count; TexEnt *tex; u32 wrap, mode, trans, zwrite, zequal, pid, fog, lit; } Batch;
+typedef struct { u32 first, count; TexEnt *tex; u32 wrap, mode, trans, zwrite, zequal, pid, fog, lit, caster; } Batch;
 enum { BATCH_DECAL = 8 };   /* Batch.mode: a drop shadow decal, first = index into s_decal */
 /* Batch.zwrite: 0 = no depth writes, 1 = depth writes, ZW_OPAQUE_PIXELS = a translucent-classified
  * polygon (alpha 31 with an A3I5/A5I3 texture, no translucent depth update) whose fully opaque
@@ -886,18 +886,23 @@ static void lb_mask(int k, u32 lit)
     p_glUniform4f(U->mask, m, 0.0f, 0.0f, 0.0f);
 }
 
+/* The bound texture's wrapping, set only when it changes. */
+static void tex_wrap(TexEnt *te, u32 wrap)
+{
+    if (te->wrap == (wrap | 0x100u)) return;
+    s_dbg_wrapchg++;
+    te->wrap = wrap | 0x100u;
+    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (wrap & 1u) ? ((wrap & 4u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
+    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (wrap & 2u) ? ((wrap & 8u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
+}
+
 /* Bind a batch's texture (white for untextured polygons) and pick its program. */
 static void p3_batch(const Batch *B, u32 mode, float aref)
 {
     int lit = s_lit_live && (B->lit || s_lit_var == LV_BUFFER);
     if (B->tex) {
         p_glBindTexture(GL_TEXTURE_2D, B->tex->id);
-        if (B->tex->wrap != (B->wrap | 0x100u)) {
-            s_dbg_wrapchg++;
-            B->tex->wrap = B->wrap | 0x100u;
-            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (B->wrap & 1u) ? ((B->wrap & 4u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
-            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (B->wrap & 2u) ? ((B->wrap & 8u) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE);
-        }
+        tex_wrap(B->tex, B->wrap);
     }
     if (mode >= 2 || (g_sasr_glr_exp & 512)) {
         p3_use(P3_TOON, lit);
@@ -1307,7 +1312,20 @@ static void light_pick(const GlVtx *v, u32 nv)
     }
 }
 
-static int tex_is_solid(u32 tex, u32 pltt) { return tc_get(tex, pltt)->solid; }
+/* For the shiny mode (ShinyTex, ShinyBind). */
+static void *shiny_tex(u32 tex, u32 pltt, int *solid, float *su, float *sv)
+{
+    TexEnt *te = tc_get(tex, pltt);
+    *solid = te->solid; *su = 1.0f / (16.0f * te->w); *sv = 1.0f / (16.0f * te->h);
+    return te;
+}
+static void tex_wrap(TexEnt *te, u32 wrap);
+static void shiny_bind(void *tex, u32 teximage)
+{
+    TexEnt *te = tex;
+    p_glBindTexture(GL_TEXTURE_2D, te ? te->id : s_tex_white);
+    if (te) tex_wrap(te, (teximage >> 16) & 15u);
+}
 
 static void build_3d(const SasrGxFrame *F)
 {
@@ -1369,7 +1387,7 @@ static void build_3d(const SasrGxFrame *F)
         }
     }
     s_l3.hq_wmin = wbuf ? wmin : 0.0f;
-    shiny_latch(F, s_l3.hq_wmin, s_stencil, tex_is_solid);
+    shiny_latch(F, s_l3.hq_wmin, s_stencil, shiny_tex, shiny_bind);
     /* Fog (sasr/fog.h): latched with the list. Table position per unit of clip w (W-buffered: depth
      * = w in 20.12) or of NDC z (Z-buffered: depth ~ (ndc + 1) * 0x800000). */
     u32 fog_on = (disp3d & 0x80u) != 0;
@@ -1417,7 +1435,7 @@ static void build_3d(const SasrGxFrame *F)
                       fog_on ? (attr >> 15) & 1u : 0u,
                       /* Lit: scene geometry. Not the screen-space 2D, nor glows, smoke and other
                        * effects (translucent, A3I5 / A5I3 textures) nor boost flames, which give light themselves. */
-                      s_light.on && s_bench_lv && !(P->flags & (GXP_SCREEN | GXP_GLOW)) && !(trans && (fmt == 1 || fmt == 6)) };
+                      s_light.on && s_bench_lv && !(P->flags & (GXP_SCREEN | GXP_GLOW)) && !(trans && (fmt == 1 || fmt == 6)), P->flags & GXP_CASTER };
         float vw = (float)(P->vp[2] - P->vp[0] + 1), vh = (float)(P->vp[3] - P->vp[1] + 1);
         float sx = vw / 256.0f, ox = (2.0f * P->vp[0] + vw) / 256.0f - 1.0f;
         float sy = vh / 192.0f, oy = (2.0f * P->vp[1] + vh) / 192.0f - 1.0f;
@@ -1451,7 +1469,7 @@ static void build_3d(const SasrGxFrame *F)
             int r0 = s_ndrange;
             if (decal_setup(D, F, P, pv, sx, ox, sy, oy) && decal_receivers(D, npr, bx)) {
                 D->tex = te;
-                Batch dec = { (u32)s_ndecal++, 0, te, cur.wrap, BATCH_DECAL, 1u, 0u, 0u, 0u, 0u, 0u };
+                Batch dec = { (u32)s_ndecal++, 0, te, cur.wrap, BATCH_DECAL, 1u, 0u, 0u, 0u, 0u, 0u, 0u };
                 s_batch[nb++] = dec;
                 continue;
             }
@@ -1498,7 +1516,7 @@ static void build_3d(const SasrGxFrame *F)
         Batch *last = nb ? &s_batch[nb - 1] : NULL;
         if (last && last->tex == cur.tex && last->wrap == cur.wrap && last->mode == cur.mode && last->trans == cur.trans &&
             last->zwrite == cur.zwrite && last->zequal == cur.zequal && last->pid == cur.pid && last->fog == cur.fog &&
-            last->lit == cur.lit && nb != scene_end &&
+            last->lit == cur.lit && last->caster == cur.caster && nb != scene_end &&
             last->first + last->count == cur.first)
             last->count += cur.count;
         else
@@ -1586,7 +1604,7 @@ static void lb_draw(int nb, float aref)
 /* The APK track's opaque or blended parts, lit as level asks. */
 static int hq_pass(int translucent, int var)
 {
-    HqdLight L = { var, &s_light.f };
+    HqdLight L = { var, &s_light.f, NULL };
     return hqd_draw(&s_l3.hq, translucent, s_l3.hq_wmin, var ? &L : NULL);
 }
 
@@ -1674,6 +1692,40 @@ static void shiny_restore(void)
     blend_3d();
 }
 
+/* What a shadow of the map can fall on: the opaque scene's triangles, nothing but positions, in one draw. */
+static u32 s_recv_nb;
+static GLuint s_recv_vbo[N_VBO];
+static int s_recv_hq;
+static float s_recv[MAX_GL_VTX][4];
+static void shadow_receivers(const float rows[12])
+{
+    u32 n = 0;
+    for (u32 b = 0; b < s_recv_nb && !s_batch[b].trans; b++) {
+        const Batch *B = &s_batch[b];
+        if (B->caster) continue;
+        for (u32 i = B->first; i + 3 <= B->first + B->count; i += 3) {
+            float lo[3], hi[3];
+            for (int r = 0; r < 3; r++) {
+                const float *R = rows + 4 * r;
+                float q[3];
+                for (u32 k = 0; k < 3; k++) q[k] = R[0] * s_vtx[i + k].x + R[1] * s_vtx[i + k].y + R[2] * s_vtx[i + k].w + R[3];
+                lo[r] = q[0] < q[1] ? q[0] : q[1]; if (q[2] < lo[r]) lo[r] = q[2];
+                hi[r] = q[0] > q[1] ? q[0] : q[1]; if (q[2] > hi[r]) hi[r] = q[2];
+            }
+            if (!shiny_reaches(lo, hi)) continue;
+            for (u32 k = 0; k < 3; k++) memcpy(s_recv[n++], &s_vtx[i + k].x, sizeof s_recv[0]);
+        }
+    }
+    if (n) {
+        p_glBindBuffer(GL_ARRAY_BUFFER, s_recv_vbo[list_vbo()]);
+        p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(n * sizeof s_recv[0]), s_recv, GL_STREAM_DRAW);
+        p_glEnableVertexAttribArray(0); p_glDisableVertexAttribArray(1); p_glDisableVertexAttribArray(2);
+        p_glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof s_recv[0], (const void *)0);
+        p_glDrawArrays(GL_TRIANGLES, 0, (GLsizei)n);
+    }
+    if (s_recv_hq) { HqdLight L = { HQD_SHADOW, NULL, rows }; hqd_draw(&s_l3.hq, 0, s_l3.hq_wmin, &L); }
+}
+
 static void draw_3d(void)
 {
     if (!s_l3.pending) return;
@@ -1699,7 +1751,7 @@ static void draw_3d(void)
     if (s_layout == SASR_LAYOUT_UI && T->snap.valid) { s_st.ms[T_DRAW3D] += now_ms() - t_built; return; }
     /* Shiny mode reflects the last picture: read before its target is cleared. */
     int shiny = nb && shiny_on();
-    if (shiny) shiny_env(shown->tex, (float)shown->used_w / (float)s_w3d);
+    if (shiny) { shiny_env(shown->tex, (float)shown->used_w / (float)s_w3d); shiny_map(); }
     int level = nb ? lit_level() : 0;
     double t_lb = s_bench_time ? now_ms() : 0.0;
     if (level == SASR_LIGHT_LOW && !light_buffer(nv, nb, T->used_w, aref, s_l3.hq_model)) level = 0;
@@ -1738,13 +1790,14 @@ static void draw_3d(void)
     int blending = (disp3d & 8u) != 0, relit = 0;
     int idrule = s_stencil && !(g_sasr_glr_exp & 65536);
     int shade = shiny, shine = shiny;
+    s_recv_nb = (u32)nb; s_recv_hq = hq != NULL;
     for (int b = 0; b <= nb; b++) {
         int opaque_done = b == nb || s_batch[b].trans || b == s_l3.bloom_at;
         if (shade && opaque_done) {
             /* Shiny mode: the opaque scene is complete, its shadows; light and glass go over them. */
             shade = 0;
             if (s_lit_live) p_glDisableVertexAttribArray(3);
-            shiny_shadows();
+            shiny_shadows(shadow_receivers);
             shiny_restore();
         }
         if (level == SASR_LIGHT_LOW && !relit && opaque_done) {
@@ -2531,7 +2584,7 @@ static void draw_ui(const SasrSplitFrame sp[2], int top, int W, int H)
                 ax = 256.0f * X->sx / (float)W; bx = 2.0f * (128.0f * X->sx + X->ox) / (float)W - 1.0f;
                 ay = 192.0f * X->sy / (float)H; by = 1.0f - 2.0f * (96.0f * X->sy + X->oy) / (float)H;
             }
-            Batch cur = { nv, R->count, R->tex, R->wrap, R->mode, R->trans, R->zwrite, R->zequal, 0u, 0u, 0u };   /* the UI layout draws without the ID rule */
+            Batch cur = { nv, R->count, R->tex, R->wrap, R->mode, R->trans, R->zwrite, R->zequal, 0u, 0u, 0u, 0u };   /* the UI layout draws without the ID rule */
             for (u32 k = 0; k < R->count; k++) {
                 GlVtx v = P->vtx[R->first + k];
                 /* Snap to the DS pixel grid first: the hardware rasterizes from integer screen
@@ -3065,6 +3118,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     for (int i = 0; i < 7; i++) p_glUniform1i(p_glGetUniformLocation(s_progsplit, samplers[i]), i);
     p_glGenBuffers(N_VBO, s_vbo);
     p_glGenBuffers(N_VBO, s_vbo_ui);
+    p_glGenBuffers(N_VBO, s_recv_vbo);
     ui_layout_init();
     ui_panels_init(s_p3[P3_TOON].p, s_p3[P3_TOON].cfg, s_p3[P3_TOON].br);
     race_minimap_init(s_p3[P3_TOON].p, s_p3[P3_TOON].cfg, s_p3[P3_TOON].br);

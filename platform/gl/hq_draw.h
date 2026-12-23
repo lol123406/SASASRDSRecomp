@@ -12,9 +12,10 @@ typedef GLuint (*HqdLinkFn)(const char *vs, const char *fs, const char *const *a
 
 /* Scene lighting of a pass, the variants of the 3D batches (gl_renderer.c, "Scene lighting"): per
  * pixel, into the light buffer, or (blended parts in LOW) per vertex. */
-enum { HQD_LIT_NONE, HQD_LIT_PIXEL, HQD_LIT_BUFFER, HQD_LIT_SAMPLE, HQD_LIT_COUNT };
+enum { HQD_LIT_NONE, HQD_LIT_PIXEL, HQD_LIT_BUFFER, HQD_LIT_SAMPLE,
+       HQD_SHADOW /* not lighting: marks what lies in the shadow map (shiny_draw.h) */, HQD_LIT_COUNT };
 #define HQD_LIGHTS SASR_LIGHT_MAX
-typedef struct { int var; const SasrLightFrame *f; } HqdLight;
+typedef struct { int var; const SasrLightFrame *f; const float *rows; /* SHADOW: 3 x 4, clip x, y, w, 1 -> v_sh */ } HqdLight;
 
 /* Compiles the program (attributes 0/1/2/3 = position, colour, texcoord, normal, as the 3D batches).
  * lit_vs, lit_decl, lit_body: the lighting's shader text (kept, not copied). */
