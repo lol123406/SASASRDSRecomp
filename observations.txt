@@ -1,5 +1,4 @@
 # -- port observations and notes --
-- the boot splash screen letterbox bezel should match the colours of the splash screen
 
 # -- encountered bugs --
 - entering the multiplayer menus causes a crash (these buttons can be stubbed or replaced)
@@ -58,3 +57,4 @@ ui bug: held items do not take into account device camera cutouts, like the s10+
 - implement local multiplayer, i have 4 devices in close proximity so why not
 - maybe reimplement the unused rings from the test track in a similar way to mario kart, where collecting them provides a small bost, adding spawn locations for them will probably be complicated. as a toggle
 - long-term side project (for fun): a PSP port. The recompiled C + runtime would need a PSP platform layer (sceGu instead of GL, sceAudio, 480x272 is already 16:9). Main limits: 333 MHz MIPS and 32/64 MB RAM vs. the guest's 4 MB + VRAM mirrors, so it needs the generated code and HLE paths to stay free of desktop-only assumptions. Keeping platform/ separate from runtime/ keeps this possible.
+- add mario kart ds' items to the pool of items, with a gameplay menu toggle for sasr, mk or mk+sasr
