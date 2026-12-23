@@ -120,6 +120,15 @@ func move(dc, dr) {
     go(n);
 }
 
+// L / R: the page before / after, cursor in the same cell
+func turn(d) {
+    n = page + d;
+    if (n < 0 || n >= page_count()) { return; }
+    n = sel + d * PER_PAGE;
+    if (n >= item_count()) { n = item_count() - 1; }
+    go(n);
+}
+
 func outro() {
     if (shown != sel) { top_change(); }
     n0_8(TOP, 0xcf96ea4e, 0x06d2f3e6, 0);
@@ -178,6 +187,8 @@ func update() {
     if (n3_17()) { move(0, 1); return; }
     if (n3_18()) { move(-1, 0); return; }
     if (n3_19()) { move(1, 0); return; }
+    if (n3_2()) { turn(-1); return; }
+    if (n3_3()) { turn(1); return; }
     if (extra_input()) { return; }
     if (Input_Confirm()) { confirm(); return; }
     if (Input_Back()) { back(); return; }

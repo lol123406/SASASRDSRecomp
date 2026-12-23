@@ -35,7 +35,7 @@ static int cheat_track(u32 mgr, u32 *stage, u32 *level)
 {
     if (!g_sasr_cheats.track[0]) return 0;
     u32 n = rd32(mgr + 0x10u), tab = rd32(mgr + 0x18u), h = name_hash(g_sasr_cheats.track);
-    for (u32 i = 0; i < n && i < 64u; i++) {
+    for (u32 i = 0; i < n && i < 512u; i++) {
         if (rd32(tab + i * 12u) != h) continue;
         *stage = rd32(tab + i * 12u + 4u);
         *level = rd32(tab + i * 12u + 8u);

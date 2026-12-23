@@ -162,7 +162,8 @@ def check_menu(mods, tracks):
         assert base.with_suffix('.ntfp').stat().st_size, name
 
     cups = sorted((entry(p) for p in (mods / 'Expansions').glob('*.cup')), key=lambda c: int(c['order']))
-    assert [t for c in cups for t in c['tracks'].split()] == tracks
+    placed = [t for c in cups for t in c['tracks'].split()]
+    assert placed == tracks[:len(placed)] and len(tracks) - len(placed) in (0, 3)
     for c in cups:
         assert 0 < len(c['title']) < 48
         picture('GPCup_' + c['picture'], 64 * 64)
@@ -184,7 +185,7 @@ def main():
         with (root / (pack + '.csv')).open(newline='') as f:
             rows = list(csv.DictReader(f))
         assert [r['source'] for r in rows] == courses
-        if pack == 'mkds':
+        if pack in ('mkds', 'ctgp'):
             check_menu(root / pack, [r['expansion'] for r in rows])
         archive = sdat.Sdat((root / pack / 'Audio/ssr.sdat').read_bytes())
         SONGS[root / pack] = {archive.name(sdat.SEQ, i) for i in range(len(archive.info[sdat.SEQ]))}

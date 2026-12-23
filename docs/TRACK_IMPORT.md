@@ -78,11 +78,7 @@ built-in menus: regenerate.)
 | Directory | Race entries | Count |
 | --- | --- | ---: |
 | mkds | The 32 retail courses: 8 cups, names, pictures (`mkds_menu.py`) | 32 |
-| ctgp_37 | 37 through 46 | 16 |
-| ctgp_47 | 47 through 56 | 16 |
-| ctgp_57 | 57 through 66 | 16 |
-| ctgp_67 | 67 through 71 | 11 |
-| ctgp_78 | 78 through 87 | 16 |
+| ctgp | 75 CTGP races: 18 cups, names, pictures | 75 |
 | mkds_extra | Unused and test courses with race paths | 8 |
 
 - Static course NSBMD positions scale by 16 to KCL/NKM space, then by 1.6 to SASR units.
@@ -115,7 +111,7 @@ built-in menus: regenerate.)
   - *Falls*: surface 0x2FE resets a racer at once; without one the game waits 180 airborne frames. Out-of-bounds planes
     get it, `safety_net` lays it under open drops, `pits` marks floors with no way back to the route (Delfino canal),
     `clear_falls` lowers planes lying just under a dip.
-  - *Floors*: `split` (edges over 2500: the hit test overflows, GBA Luigi Circuit hung on a white screen), `uncross`
+  - *Floors*: `split` (edges over 1500, first 2500: the hit test overflows, GBA Luigi Circuit hung on a white screen), `uncross`
     (MKDS lets the slopes of a dip run on below each other; racers fell through Cheep Cheep Beach).
   - *Textures*: MKDS models use Maya texture matrices (texMtxMode 0): t moves by (1 - scale) * height. Seen on mirrored
     textures as swapped halves (seams in the road, garbled Waluigi sign).
@@ -268,9 +264,26 @@ built-in menus: regenerate.)
   - The header's material index of the object chunk is cut at 63 entries: the port needs the last one (MARK), nothing reads it for objects.
   - Checked: drops into the water on 13 tracks (one splash each, right height and sound), AI races old against new packs on 10, slab at
     both ends of the bridge's motion, 115 packs validated. Speed on devices not measured.
-- **Broken CTGP courses (seen 2026-12-22, older than the skies):** ct_41, 4a, 52, 65, 7b, 7e, 84 show missing or turned
-  roads. Likely cause: course models of several nodes, whose transforms `render()` ignores; `mkds_sky.parts()` already walks them.
-  Also, with all five CTGP packs in one mod folder (75 tracks) several `-dbgtrack` names load a native track; one pack at a time works.
+- **CTGP pack (2026-12-23, host-verified; on the Odin 3, user test pending):** one pack `ctgp` (75 races) instead of five.
+  - *Roads:* 17 course models are turned, scaled or moved by their nodes; `render()` now draws every mesh where its node puts it
+    (`mkds_sky.parts`). Collision floor covered by the model on those 17: 0% before, 97-100% now.
+  - *Names, pictures, cups* (`mkds_menu.write_ctgp`): order from CTGP's cup tables (arm9 0x02175B8E, 0x02175BD2), pictures `CupPicture/NNN.NPCS`
+    (NNN = course number, decimal), emblems `morecups_01..03`. Cup names are ours (CTGP has only pictures). 6F, 70, 71 have no name or cup.
+  - *Menus:* L / R turn a page in the course and cup grids (`grid.smh`); mkds + ctgp together = 107 tracks, 5 pages, 26 cups, 6 pages.
+  - `-dbgtrack` found only the first 64 names of the registry (cheats.c); the game itself always had them all.
+  - *Songs* (`mkds_music.py`): CTGP's own 32 are sequences 76-107 of its sdat; course n (>= 0x37) -> sequence byte at arm9 image offset 0x1715D9 + n.
+    Levels measured like the retail songs. Every pack writes the same ssr.sdat (96 sequences, limit 128).
+  - *Ramps*: many CTGP courses run flat road on under a slope; `uncross(ramps=True)` cuts it there (racers drove through the ramp).
+  - *Fall planes over a road* (Animal Crossing 66 / 6F / 70 / 71): `clear_roofs` takes those parts away.
+  - *Large faces*: the game misses floors where a large sloped face lies below (Hyrule Circuit 6B: racers fell through the landing).
+    `BIGGEST` 2500 -> 1500 fixes it, all packs, 8 % more triangles.
+  - *Pyrenean Harbour (67)*: its route heights are wrong; `navigation` follows the road instead when most points are off it.
+  - *Beta Nokonoko (4C), 5E*: racers go under the steep boost ramp before the hole; jumps scripted (`RAMP_JUMPS`).
+  - Open: Environment Map Cave (52: textures follow the surface normal, drawn plain). AI racers often fall off courses without walls
+    (SNES Rainbow Road 56, Goomba Lake 58), as on the retail Rainbow Road.
+- **Map objects shook as the camera turned (user, 2026-12-23), fixed in the app:** the game scales the world by 1/8 before a chunk draws, so
+  objects were placed with 9 bits of the camera's direction (up to 8 units off in Sky Garden). `seen()` in track_objects.c loads the finished
+  matrix with all 12 bits. No new packs needed.
 - Limits include one CPU route, standard SASR laps, generic road friction (no offroad slowdown). Battle, mission, credits and duplicate D archives are outside these packs.
 - Verified all 115 packages structurally. Host software run with `-fixedrtc -nosave` and
   `build/turbine_input.txt` extended to `10400:A:9000` finished Figure-8 Circuit in 1:38.866
@@ -293,7 +306,7 @@ built-in menus: regenerate.)
   (`Port_PickCup`, `Port_PickTrack`; `Port_RaceTrack(mode, race)` answers), and `SetupInGameData` / `FE_Loading`
   (patches.py) use its registry name, title and pictures.
 - Host-verified: full cup of 4 races, results, retry, change course, back to a game cup after a pack race, time trial
-  and no-pack menus. No CTGP cups yet; their track names are the last ~95 strings of CTGP's `Main2D_us/common.bmg`.
+  and no-pack menus.
 
 ### M&M Kart Racing (YMZE, `extract/donor/mmkr`)
 - 11 tracks in `data/tracks/` (abstract, alien, alien_c, arctic, choco, city, collos, farm, forest,

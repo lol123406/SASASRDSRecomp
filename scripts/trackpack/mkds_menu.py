@@ -9,7 +9,9 @@ Pictures (pal256, Resource/SumoToolResources/PortTextures/, scripts/ui/ntft.py):
   Topboximg_grandprix_<key>  256x128, 214x99 used: the cup's four courses side by side
   TrackLogo_<key>            128x64, 107x56 used: loading screen logo
 """
+import struct
 import sys
+import unicodedata
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
@@ -24,11 +26,24 @@ PORT = 'Resource/SumoToolResources/PortTextures'
 CUPS = 'mushroom flower star special shell banana leaf lightning'.split()
 TOP, ICON, TRACK_ICON = (214, 99), 56, 32
 # MKDS draws the console of a retro course as two private-use glyphs
-CONSOLES = {'\ue037\ue038': 'SNES ', '\ue03b\ue03c': 'N64 ', '\ue039\ue03a': 'GBA ', '\ue03d\ue03e': 'GCN '}
+CONSOLES = {'\ue037\ue038': 'SNES ', '\ue03b\ue03c': 'N64 ', '\ue039\ue03a': 'GBA ', '\ue03d\ue03e': 'GCN ', '\ue029': 'WII ',
+            '\ue02a\ue02b': '3DS ', '\ue02c\ue02d': 'WII U ', '\ue02e\ue02f': 'TOUR ', '\ue030\ue031': 'SMS ', '\ue032\ue033': 'BETA '}
+
+# CTGP-DS: its courses cup by cup, from the two tables of its cup select (arm9 0x02175BD2 and 0x02175B8E). The names
+# (common.bmg) follow the course numbers instead, except that the last two retro ones are swapped. The cups have pictures but no
+# names; these say what the pictures show. 6F, 70 and 71 (Animal Crossing in the other seasons) have neither a name
+# nor a place in a cup.
+CTGP = HERE.parents[1] / 'extract/donor/ctgp/data'
+CTGP_ORIGINALS = ('39 61 37 38 3F 4A 51 41 48 47 49 40 4F 50 52 42 5A 59 58 57 60 5F 3A 62 67 68 69 6A 78 79 7A 7E '
+                  '81 82 80 83')
+CTGP_RETRO = ('3B 3C 3D 3E 43 46 44 45 4B 4C 4D 4E 53 54 55 56 5B 5C 5D 5E 63 64 65 66 6B 6C 6D 6E 7F 7B 7C 7D '
+              '84 85 87 86')
+CTGP_CUPS = ('SUPER MUSHROOM,EGG,MOON,POW,ACORN,ICE,SUN,BELL,BEE MUSHROOM',
+             'SPINY SHELL,BOO,CHAIN CHOMP,SUPER FAMICOM,TURNIP,COIN,BOB-OMB,N64,HAMMER')
 
 
-def texts():
-    d = (DATA / 'Main2D_us.carc.d/common.bmg').read_bytes()
+def texts(data=DATA):
+    d = (data / 'Main2D_us.carc.d/common.bmg').read_bytes()
     out = d[d.index(b'DAT1') + 8:].decode('utf-16le', 'ignore').split('\0')
     for glyphs, name in CONSOLES.items():
         out = [s.replace(glyphs, name) for s in out]
@@ -39,6 +54,15 @@ def names():
     """-> (8 cup names, 32 course names), in the game's order: nitro 1-16, retro 1-16."""
     t = texts()
     return (t[t.index('MUSHROOM CUP'):][:8], t[t.index('FIGURE-8 CIRCUIT'):][:32])
+
+
+def ctgp_names():
+    """-> {course: name}."""
+    t = [unicodedata.normalize('NFKC', s).upper() for s in texts(CTGP)]
+    retro = sorted(CTGP_RETRO.split())
+    retro[-2:] = retro[:-3:-1]
+    out = dict(zip(sorted(CTGP_ORIGINALS.split()) + retro, t[t.index('LLAMA CIRCUIT'):][:36] + t[t.index('48') + 1:][:36]))
+    return out | {c: f'{out["66"]}: {season}' for c, season in (('6F', 'SUMMER'), ('70', 'AUTUMN'), ('71', 'WINTER'))}
 
 
 def background(base, screen, chars, blank=0):
@@ -61,6 +85,40 @@ def course_picture(index):
     """Cup select picture of course 0..31 (70x80, without the bottom rows, where a corner is cut off)."""
     base = DATA / 'CupPicture' / ('select_cup_%s%02d_m_' % ('retro' if index > 15 else 'nitro', index % 16 + 1))
     return background(base, str(base) + 'picture', str(base) + 'b', blank=1).crop((180, 64, 250, 144))
+
+
+def ctgp_picture(course):
+    """Cup select picture of a CTGP course (66x80): palette, tiles (the screen counts from 1) and screen in one file."""
+    d = (CTGP / 'CupPicture' / f'{int(course, 16):03d}.NPCS').read_bytes()
+    part, at = {}, struct.unpack_from('<H', d, 12)[0]
+    for _ in range(struct.unpack_from('<H', d, 14)[0]):
+        tag, size = struct.unpack_from('<4sI', d, at)
+        part[tag] = d[at + 8:at + size]
+        at += size
+    pal = [tuple((c >> s & 31) * 255 // 31 for s in (0, 5, 10)) for c, in struct.iter_unpack('<H', part[b'TTLP'][16:])]
+    tiles, screen = part[b'RAHC'][24:], struct.unpack('<1024H', part[b'NRCS'][-2048:])
+    im = Image.new('RGBA', (256, 256))
+    for i, e in enumerate(screen):
+        for k in range(64):
+            at = ((e & 1023) - 1) * 32 + k // 2
+            if 0 <= at < len(tiles):
+                x, y = k % 8 ^ (7 if e & 1024 else 0), k // 8 ^ (7 if e & 2048 else 0)
+                im.putpixel((i % 32 * 8 + x, i // 32 * 8 + y), pal[(e >> 12) * 16 + (tiles[at] >> 4 * (k & 1) & 15)] + (255,))
+    return im.crop((180, 64, 246, 144))
+
+
+def ctgp_emblem(group, index):
+    """Emblem of cup 0..8 of the originals (group 0) or the retro courses (32x32): 8 to a file, half of each."""
+    base = str(CTGP / f'Scene/Menu.carc.d/common/morecups_{1 + index // 4:02d}')
+    tiles, pal = (Path(base + e).read_bytes() for e in ('.ncg.bin', '.ncl.bin'))
+    n = group * 4 + index % 4
+    im = Image.new('RGBA', (32, 32))
+    for i in range(1024):
+        v = tiles[n * 512 + i // 2] >> 4 * (i & 1) & 15
+        if v:
+            c = struct.unpack_from('<H', pal, 2 * (n * 16 + v))[0]
+            im.putpixel((i // 64 % 4 * 8 + i % 8, i // 256 * 8 + i // 8 % 8), tuple((c >> s & 31) * 255 // 31 for s in (0, 5, 10)) + (255,))
+    return im
 
 
 def emblem(index):
@@ -111,28 +169,48 @@ def logo():
     return out
 
 
+def entry(mods, track, title, pic):
+    save(mods, 'Track_' + track, course_top(pic), (256, 128))
+    save(mods, 'TrackIcon_' + track, fill(pic, (TRACK_ICON, TRACK_ICON)), (TRACK_ICON, TRACK_ICON))
+    with open(mods / 'Expansions' / (track + '.trk'), 'a', newline='\n') as f:
+        f.write(f'title {title}\npicture {track}\nlogo mkds\n')
+
+
+def cup(mods, key, title, about, order, tracks, pictures, mark):
+    icon = Image.new('RGBA', (ICON, ICON))
+    icon.paste(mark.resize((48, 48), Image.LANCZOS), (4, 4))
+    save(mods, 'GPCup_' + key, icon, (64, 64))
+    top = Image.new('RGBA', TOP, (255, 255, 255, 255))
+    for k, pic in enumerate(pictures):
+        top.paste(fill(pic, (52, TOP[1])), (k * 54, 0))
+    save(mods, 'Topboximg_grandprix_' + key, top, (256, 128))
+    (mods / 'Expansions' / (key + '.cup')).write_text(
+        f'title {title}\nabout {about}\npicture {key}\norder {order}\ntracks {" ".join(tracks)}\n', newline='\n')
+
+
 def write(mods, tracks):
     """Menu entries for the 32 retail tracks: tracks = registry names in the game's order."""
     mods = Path(mods)
     cups, titles = names()
     save(mods, 'TrackLogo_mkds', logo(), (128, 64))
-    pictures = []
+    pictures = [course_picture(i) for i in range(len(tracks))]
     for i, track in enumerate(tracks):
-        pic = course_picture(i)
-        pictures.append(pic)
-        save(mods, 'Track_' + track, course_top(pic), (256, 128))
-        save(mods, 'TrackIcon_' + track, fill(pic, (TRACK_ICON, TRACK_ICON)), (TRACK_ICON, TRACK_ICON))
-        with open(mods / 'Expansions' / (track + '.trk'), 'a', newline='\n') as f:
-            f.write(f'title {titles[i]}\npicture {track}\nlogo mkds\n')
-    for c, cup in enumerate(CUPS):
-        key = 'mk_' + cup
-        icon = Image.new('RGBA', (ICON, ICON))
-        icon.paste(emblem(c).resize((48, 48), Image.LANCZOS), (4, 4))
-        save(mods, 'GPCup_' + key, icon, (64, 64))
-        top = Image.new('RGBA', TOP, (255, 255, 255, 255))
-        for k in range(4):
-            top.paste(fill(pictures[c * 4 + k], (52, TOP[1])), (k * 54, 0))
-        save(mods, 'Topboximg_grandprix_' + key, top, (256, 128))
-        (mods / 'Expansions' / (key + '.cup')).write_text(
-            f'title {cups[c]}\nabout MARIO KART DS\npicture {key}\norder {100 + c}\ntracks {" ".join(tracks[c * 4:c * 4 + 4])}\n',
-            newline='\n')
+        entry(mods, track, titles[i], pictures[i])
+    for c, name in enumerate(CUPS):
+        four = slice(c * 4, c * 4 + 4)
+        cup(mods, 'mk_' + name, cups[c], 'MARIO KART DS', 100 + c, tracks[four], pictures[four], emblem(c))
+
+
+def write_ctgp(mods, tracks):
+    """Menu entries for the CTGP tracks: tracks = registry names in the order of CTGP_ORIGINALS, CTGP_RETRO, the rest."""
+    mods = Path(mods)
+    titles = ctgp_names()
+    courses = [t.removeprefix('ct_').upper() for t in tracks]
+    save(mods, 'TrackLogo_mkds', logo(), (128, 64))
+    pictures = [ctgp_picture(c) for c in courses]
+    for track, course, pic in zip(tracks, courses, pictures):
+        entry(mods, track, titles[course], pic)
+    for g, about in enumerate(('CTGP: NEW TRACKS', 'CTGP: RETRO TRACKS')):
+        for c, name in enumerate(CTGP_CUPS[g].split(',')):
+            four = slice(g * 36 + c * 4, g * 36 + c * 4 + 4)
+            cup(mods, f'ct_{g}{c}', name + ' CUP', about, 200 + g * 20 + c, tracks[four], pictures[four], ctgp_emblem(g, c))

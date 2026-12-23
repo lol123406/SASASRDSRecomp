@@ -12,6 +12,7 @@
 # lib 2: debug
 2:0   DebugPrint            # (string)
 # lib 3: input (each reads one field of the pad/touch state)
+# 3:0-3:7 = newly pressed START, SELECT, L, R, A, B, X, Y; 3:16-3:19 = up, down, left, right (repeats while held)
 3:21  Input_Confirm         # A (or touch OK); scripts play "Select"
 3:22  Input_Back            # B; scripts play "Back"
 # lib 4: sound

@@ -15,7 +15,7 @@
  *           1: for the others' racers; SHOT: step of the sun's round, 0 or 1: every other round)};
  *   motion {steps, steps between keys, keys, 0; key {x, y, z (fx32, added to the position), yaw (cards: shift to the
  *           side, 1/64 units), pitch, roll (65536 a turn), width (0: hidden), height (fx12), texture | depth << 8 (1/32; 0: as wide)}}.
- * Each frame the room gets, per object: MTX_PUSH, MTX_MULT_4x3 (axes, position), a copy of the piece, MTX_POP; the header's
+ * Each frame the room gets, per object: MTX_PUSH, MTX_LOAD_4x3 (axes and position, in the camera's space), a copy of the piece, MTX_POP; the header's
  * list size is set to what was written. Movement is a function of the track's animation clock (60 Hz steps, stops
  * while paused), taken from Mario Kart DS's own code (github.com/SMarioMan/mkds). */
 #include <math.h>
@@ -614,6 +614,17 @@ static int haunt(u32 o, Pose *p, s32 *m)
     return 1;
 }
 
+/* An object's matrix in the camera's space. The game scales the world by 1/8 before a chunk draws, which leaves its matrix 9 bits of
+ * the camera's direction: multiplied onto that, an object far from the origin shook by several units as the camera turned. The
+ * track's own pieces keep all 12 bits (their size is multiplied in first), and so does this. */
+static void seen(const s32 *m, const s32 *cam, s32 *out)
+{
+    for (u32 r = 0; r < 4; r++) for (u32 c = 0; c < 3; c++) {
+        s64 v = (s64)m[3 * r] * cam[c] + (s64)m[3 * r + 1] * cam[3 + c] + (s64)m[3 * r + 2] * cam[6 + c];
+        out[3 * r + c] = (s32)(v >> 15) + (r == 3 ? cam[9 + c] : 0);
+    }
+}
+
 void sasr_track_objects(u32 file, u32 tick)
 {
     if (rd32(file + TOBJ_MARK) != TOBJ_MAGIC) return;
@@ -624,6 +635,8 @@ void sasr_track_objects(u32 file, u32 tick)
     s_table = t; s_first = t + 16u + 8u * rd32(t + 8u); s_objects = rd32(t + 12u);
     u32 room = rd32(t + 4u), npiece = rd32(t + 8u), nobj = rd32(t + 12u), pieces = t + 16u, first = pieces + 8u * npiece, at = 0;
     float rx, rz, card[9] = { 0 }, face[9];
+    s32 cam[12], view[12];
+    for (u32 i = 0; i < 12; i++) cam[i] = (s32)rd32(VIEW_MATRIX + 4u * i);
     card_axes(&rx, &rz);
     card[0] = rx; card[2] = rz; card[4] = 1; card[6] = -rz; card[8] = rx;
     for (u32 i = 0; i < 9; i++) face[i] = (float)(s32)rd32(VIEW_MATRIX + 12u * (i % 3u) + 4u * (i / 3u)) / 4096.0f;
@@ -689,9 +702,10 @@ void sasr_track_objects(u32 file, u32 tick)
         u32 from = rd32(pieces + 8u * piece), size = rd32(pieces + 8u * piece + 4u) - from;
         u8 *dst = sasr_ram_ptr(list + at), *src = sasr_ram_ptr(list + from);
         if (!dst || !src || at + size + 60u > room) break;
-        const u32 open = 0x1911u, close[2] = { 0x12u, 1u };
+        const u32 open = 0x1711u, close[2] = { 0x12u, 1u };
         memcpy(dst, &open, 4);
-        memcpy(dst + 4, m, 48);
+        seen(m, cam, view);
+        memcpy(dst + 4, view, 48);
         memcpy(dst + 52, src, size);
         memcpy(dst + 52 + size, close, 8);
         at += size + 60u;
