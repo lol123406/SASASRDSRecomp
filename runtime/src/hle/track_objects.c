@@ -1,12 +1,14 @@
-/* Map objects of pack tracks (scenery, water, moving hazards): one extra track chunk whose display list the port builds before each draw.
+/* Map objects of pack tracks (scenery, water, moving hazards and platforms): one extra track chunk whose display list the port builds before each draw.
  *
  * The converter (scripts/trackpack/mkds_objects.py) writes the chunk like any tNd, so the game loads it, places its
  * textures and draws it as a scene instance. Its list starts with empty room; behind that lies every model once, then
- *   'TOB2', bytes of room, pieces, objects;
+ *   'TOB3', bytes of room, pieces, objects;
  *   piece  {offset of its first and last + 1 command word in the list};
  *   object {behaviour, piece, position (3 x fx32, world), axes (3 rows of fx32: model -> world), 6 parameters,
  *           offset of its motion in the table (0: none), phase, hit (shape | effect << 4 | fate << 8), size (3 x fx32),
- *           height of the hit shape's centre above the position, index of the object whose hits it shares};
+ *           height of the hit shape's centre above the position, index of the object whose hits it shares, the centre's way
+ *           along the object's x and z, carries (DISC ...) and its 3 sizes, first triangle and triangles of its floor in the
+ *           track's collision (tc), offset of their corners in the table (3 x 3 fx20 each, the piece's space)};
  *   motion {steps, steps between keys, keys, 0; key {x, y, z (fx32, added to the position), yaw (cards: shift to the
  *           side, 1/64 units), pitch, roll (65536 a turn), width (0: hidden), height (fx12), texture}}.
  * Each frame the room gets, per object: MTX_PUSH, MTX_MULT_4x3 (axes, position), a copy of the piece, MTX_POP; the header's
@@ -17,22 +19,26 @@
 #include "sasr/runtime.h"
 #include "sasr/track_registry.h"
 
-#define TOBJ_MAGIC  0x32424F54u         /* 'TOB2'; packs with the first layout ('TOBJ') show no objects */
+#define TOBJ_MAGIC  0x33424F54u         /* 'TOB3'; packs with an older layout show no objects */
 #define TOBJ_MARK   0x41Cu              /* tNd header: magic, offset of the table in the list */
 #define LIST_SIZE   0x4B8u
 #define LIST_START  0x4BCu
 #define VIEW_MATRIX 0x027E00F0u         /* NNS G3D camera matrix, 4 rows of 3 */
-#define OBJ_WORDS   28u
+#define OBJ_WORDS   37u
 #define MOST        160u
 
 enum { STILL, CARD, WATER, SWAY, FACE };
 enum { SPHERE = 1, POST, BOX };
 enum { SPIN = 1, SOLID, BUMP, CRUSH };
+enum { DISC = 1, LOG, PLATE };
 enum { KNOCKED = 1, FLAT, BROKEN, HEAD, GONE };
 
 #define UNIT 1.6f                       /* world units per MKDS unit */
 #define TURN (6.2831853f / 65536.0f)
 #define RACER 9.0f                      /* a racer: a ball standing on its position */
+
+#define REACH 40.0f                     /* how far off a platform's surface a racer still counts as on it */
+#define TRACK 0x02114718u               /* -> STTrack */
 
 #define HIT_AT 76u                      /* the step an object was hit (0: not), and the way the racer went, kept in its */
 #define HIT_X  68u                      /* last parameters: loading the track clears them */
@@ -163,13 +169,113 @@ typedef struct { u32 o; float x, y, z, size[3], ax[2], az[2]; u32 shape, does; i
 static Hot s_hot[MOST];
 static u32 s_nhot, s_hot_tick, s_file, s_seen;
 
+/* Platforms that take racers along: the unit axes and the place a step ago and now, world units. */
+typedef struct { float ax[9], at[3]; } Frame;
+typedef struct { Frame was, is; float size[3]; u32 kind; } Ride;
+static Ride s_ride[32];
+static u32 s_nride;
+
+/* rows of the object's matrix (its axes, turned by its motion) and its place at a step; 0 while it is hidden */
+static int placed_at(u32 t, u32 o, u32 tick, s32 *m)
+{
+    Pose p;
+    if (!pose_at(t, o, tick, &p)) return 0;
+    for (u32 i = 0; i < 9; i++) m[i] = (s32)rd32(o + 20u + 4u * i);
+    turned(&p, m);
+    m[9] = (s32)rd32(o + 8u) + (s32)(p.x * 4096.0f);
+    m[10] = (s32)rd32(o + 12u) + (s32)(p.y * 4096.0f);
+    m[11] = (s32)rd32(o + 16u) + (s32)(p.z * 4096.0f);
+    return 1;
+}
+
+static int frame_at(u32 t, u32 o, u32 tick, Frame *f)
+{
+    s32 m[12];
+    if (!placed_at(t, o, tick, m)) return 0;
+    for (u32 r = 0; r < 3; r++) {
+        float x = (float)m[3 * r], y = (float)m[3 * r + 1], z = (float)m[3 * r + 2], n = sqrtf(x * x + y * y + z * z);
+        if (n < 1.0f) return 0;
+        f->ax[3 * r] = x / n; f->ax[3 * r + 1] = y / n; f->ax[3 * r + 2] = z / n;
+        f->at[r] = (float)m[9 + r] / 4096.0f;
+    }
+    return 1;
+}
+
+/* Floors of moving platforms are triangles of the track's own collision (STTrack +0x238; 3 indices into the vectors at
+ * +0x234: a corner and two edges, fx32 >> 3; normal): put them where the platform is, and every test of the game sees them. */
+static void move_floor(u32 t, u32 o, u32 tick)
+{
+    u32 n = rd32(o + 140u), from = rd32(o + 144u), track = rd32(TRACK);
+    s32 m[12];
+    if (!n || !sasr_is_ram(track) || !placed_at(t, o, tick, m)) return;
+    u32 tris = rd32(track + 0x238u) + 16u * rd32(o + 136u), pool = rd32(track + 0x234u);
+    if (!sasr_is_ram(tris) || !sasr_is_ram(pool)) return;
+    for (u32 c = t + from; n--; tris += 16u, c += 36u) {
+        float p[3][3];
+        for (u32 i = 0; i < 3; i++) {
+            float v[3];
+            for (u32 k = 0; k < 3; k++) v[k] = (float)(s32)rd32(c + 12u * i + 4u * k) / 1048576.0f;
+            for (u32 k = 0; k < 3; k++) p[i][k] = v[0] * (float)m[k] + v[1] * (float)m[3 + k] + v[2] * (float)m[6 + k];
+        }
+        float e[2][3];
+        for (u32 k = 0; k < 3; k++) { e[0][k] = p[1][k] - p[0][k]; e[1][k] = p[2][k] - p[0][k]; }
+        for (u32 k = 0; k < 3; k++) {
+            wr32(pool + 12u * rd16(tris) + 4u * k, (u32)(((s32)p[0][k] + m[9 + k]) >> 3));
+            wr32(pool + 12u * rd16(tris + 2u) + 4u * k, (u32)(s32)(e[0][k] / 8.0f));
+            wr32(pool + 12u * rd16(tris + 4u) + 4u * k, (u32)(s32)(e[1][k] / 8.0f));
+        }
+        float x = e[0][1] * e[1][2] - e[0][2] * e[1][1], y = e[0][2] * e[1][0] - e[0][0] * e[1][2], z = e[0][0] * e[1][1] - e[0][1] * e[1][0];
+        float one = 4096.0f / sqrtf(x * x + y * y + z * z);
+        if (y < 0) one = -one;
+        wr16(tris + 6u, (u16)(s16)(x * one)); wr16(tris + 8u, (u16)(s16)(y * one)); wr16(tris + 10u, (u16)(s16)(z * one));
+    }
+}
+
+static void heat(u32 tick);
+
+static int ready(u32 tick)
+{
+    if (!s_file || tick - s_seen > 8u || rd32(s_file + TOBJ_MARK) != TOBJ_MAGIC) return 0;
+    if (s_hot_tick != tick) heat(tick);
+    return 1;
+}
+
+/* The way a platform takes a racer on it this step (func_020e0680); 0: on none. */
+int sasr_track_objects_carry(u32 r, u32 tick, float *way)
+{
+    if (!ready(tick)) return 0;
+    float p[3], v[3];
+    for (u32 k = 0; k < 3; k++) p[k] = (float)(s32)rd32(r + 4u + 4u * k) / 4096.0f;
+    for (const Ride *q = s_ride; q < s_ride + s_nride; q++) {
+        for (u32 i = 0; i < 3; i++) {
+            v[i] = 0;
+            for (u32 k = 0; k < 3; k++) v[i] += (p[k] - q->was.at[k]) * q->was.ax[3 * i + k];
+        }
+        float d = hypotf(v[0], v[2]);
+        if (q->kind == DISC ? fabsf(v[1]) > REACH || d > q->size[0]
+            : q->kind == LOG ? d > q->size[0] + REACH || v[1] < q->size[1] || v[1] > q->size[2]
+                             : fabsf(v[1]) > REACH || fabsf(v[0]) > q->size[0] || v[2] < q->size[1] || v[2] > q->size[2]) continue;
+        for (u32 k = 0; k < 3; k++) way[k] = q->is.at[k] + v[0] * q->is.ax[k] + v[1] * q->is.ax[3 + k] + v[2] * q->is.ax[6 + k] - p[k];
+        if (q->kind != PLATE) way[1] = 0;       /* these keep their shape under the racer */
+        return 1;
+    }
+    return 0;
+}
+
 static void heat(u32 tick)
 {
-    s_nhot = 0;
+    s_nhot = s_nride = 0;
     s_hot_tick = tick;
     u32 t = s_file + LIST_START + rd32(s_file + TOBJ_MARK + 4u), n = rd32(t + 12u), o = t + 16u + 8u * rd32(t + 8u);
     for (; n-- && s_nhot < MOST; o += 4u * OBJ_WORDS) {
         u32 hit = rd32(o + 88u), at = rd32(o + HIT_AT), back = rd32(o + 56u);
+        move_floor(t, o, tick);
+        if (rd32(o + 120u) && s_nride < 32u) {
+            Ride *q = &s_ride[s_nride];
+            q->kind = rd32(o + 120u);
+            for (u32 i = 0; i < 3; i++) q->size[i] = (float)(s32)rd32(o + 124u + 4u * i) / 4096.0f;
+            s_nride += (u32)(frame_at(t, o, tick - 1u, &q->was) && frame_at(t, o, tick, &q->is));
+        }
         if (!(hit & 15u) || (at && hit >> 8 && (!back || tick - at < back + 64u))) continue;
         Pose p, q;
         if (!pose_at(t, o, tick, &p)) continue;
@@ -182,7 +288,8 @@ static void heat(u32 tick)
         h->z = (float)(s32)rd32(o + 16u) / 4096.0f + p.z;
         float w = fabsf(p.wide);
         for (u32 i = 0; i < 3; i++) h->size[i] = (float)(s32)rd32(o + 92u + 4u * i) / 4096.0f * (i == 1 ? p.high : w);
-        h->down = pose_at(t, o, tick - 1u, &q) && p.y < q.y - 1.0f;
+        if (!pose_at(t, o, tick - 1u, &q)) q = p;
+        h->down = p.y < q.y - 1.0f;
         if (h->shape == BOX) {
             s32 m[9];
             for (u32 i = 0; i < 9; i++) m[i] = (s32)rd32(o + 20u + 4u * i);
@@ -191,6 +298,10 @@ static void heat(u32 tick)
             float a = hypotf((float)m[0], (float)m[2]), b = hypotf((float)m[6], (float)m[8]);
             h->ax[0] = a > 0 ? (float)m[0] / a : 1; h->ax[1] = a > 0 ? (float)m[2] / a : 0;
             h->az[0] = b > 0 ? (float)m[6] / b : 0; h->az[1] = b > 0 ? (float)m[8] / b : 1;
+            float aside = (float)(s32)rd32(o + 112u) / 4096.0f, ahead = (float)(s32)rd32(o + 116u) / 4096.0f;
+            h->x += aside * h->ax[0] + ahead * h->az[0];
+            h->z += aside * h->ax[1] + ahead * h->az[1];
+            if (h->does == BUMP && q.yaw == p.yaw) h->does = SOLID;      /* a flipper at rest */
         }
     }
 }
@@ -214,8 +325,7 @@ static float depth(const Hot *h, float dx, float dy, float dz, float r, float *n
 
 int sasr_track_objects_touch(u32 r, u32 tick, int proof, float *nx, float *nz)
 {
-    if (!s_file || tick - s_seen > 8u || rd32(s_file + TOBJ_MARK) != TOBJ_MAGIC) return SASR_TOUCH_NONE;
-    if (s_hot_tick != tick) heat(tick);
+    if (!ready(tick)) return SASR_TOUCH_NONE;
     float x = (float)(s32)rd32(r + 4u) / 4096.0f, y = (float)(s32)rd32(r + 8u) / 4096.0f + RACER, z = (float)(s32)rd32(r + 12u) / 4096.0f;
     float vx = (float)(s32)rd32(r + 0xA60u), vz = (float)(s32)rd32(r + 0xA68u), v = hypotf(vx, vz);
     for (u32 i = 0; i < s_nhot; i++) {

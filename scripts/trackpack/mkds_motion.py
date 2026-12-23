@@ -600,3 +600,98 @@ def piranha(home, facing, lanes, seed):
             whole[(start + k) % n] = p
         balls.append(whole)
     return [pose(yaw=y - facing) for y in yaw], balls
+
+
+def turner(speed, run, ramp, rest, back):
+    """Gears, rolling log, rotating room, clock hands (func_020e4474 ...): speeds up, runs, slows down, rests, then the other way
+    round. run 0: turns for ever. -> yaw per step."""
+    w = int(speed * 0x80 / 100) * (-1 if back else 1)
+    if not run:
+        rounds = min(range(1, 9), key=lambda k: abs(k * 65536 / w - round(k * 65536 / w)))
+        n = abs(round(rounds * 65536 / w))
+        return [math.copysign(360 * rounds * k / n, w) for k in range(n)]
+    out, a, gain = [], 0, 0x1000 // ramp if ramp else 0
+    for way in (w, -w):
+        for k in range(ramp + 1):
+            a += gain * (k + 1) * way / FX
+            out.append(a)
+        for k in range(run + 1):
+            a += way
+            out.append(a)
+        for k in range(ramp + 1):
+            a += (FX - gain * (k + 1)) * way / FX
+            out.append(a)
+        out += [a] * (rest + 1)
+    # The two ways differ by a step's worth: spread it, so that the loop closes.
+    return [(v - out[-1] * (k + 1) / len(out)) * 360 / 65536 for k, v in enumerate(out)]
+
+
+def block(path, percent):
+    """UpdateKoopaBlock: along its path and back, a rest at each point."""
+    f, out = Follower(path, percent / 100), []
+    for _ in range(path.count * (1 if path.wraps else 2)):
+        while not f.advance():
+            out.append(pose(*f.line))
+        out += [pose(*f.line)] * (f.origin.wait + 1)
+    return out
+
+
+def drawbridge(top, steps, rest_up, rest_down):
+    """UpdateBridge -> angle per step, degrees up."""
+    half, w = top / 2, 0x10000 // steps // 2
+    out, a = [], 0
+    while a < 0x10000:
+        out.append(half + half * math.sin(a * math.tau / 65536))
+        a += w
+        if 0x4000 <= a < 0x4000 + w:
+            out += [2 * half] * rest_up
+        elif 0xC000 <= a < 0xC000 + w:
+            out += [0.0] * rest_down
+    return out
+
+
+def pendulum(speed, swing):
+    """UpdatePendulum -> roll per step."""
+    n = round(65536 / (0x640000 // speed // 0xF0))
+    return [swing * 0x1111 / 100 * 360 / 65536 * math.sin(math.tau * k / n) for k in range(n)]
+
+
+def flipper(seed, rounds=12):
+    """UpdateFlipper without karts: waits, 29 steps up, 29 down -> [(share of the swing, swinging)]."""
+    r, out = random.Random(seed), [(0, False)] * 30
+    for _ in range(rounds):
+        out += [(k, True) for k in range(1, 30)] + [(k, k >= 15) for k in range(28, 0, -1)]
+        out += [(0, False)] * (20 * r.randrange(12) + 1)
+    return out
+
+
+def drums(fast, run, ramp, rest, slow, seed, rounds=6):
+    """UpdateDram*: three drums start together at speeds that change places, slow down, creep to a face (a tenth) -> pitch of each."""
+    r, out = random.Random(seed), ([], [], [])
+    speeds = [fast * 0x80 // 100, (fast * 0x80 // 100 + slow * 0x80 // 100) // 2, slow * 0x80 // 100]
+    angle = [0, 0, 0]
+    for turn_ in range(rounds):
+        order = r.choice(((0, 1, 2), (2, 0, 1), (1, 2, 0), (0, 2, 1), (1, 0, 2), (2, 1, 0)))
+        spins = []
+        for i in range(3):
+            v, a, spin = speeds[order[i]], angle[i], [angle[i]] * (rest + 1)
+            for k in range(ramp + 1):
+                a += v * (k + 1) / ramp
+                spin.append(a)
+            for _ in range(run + 1):
+                a += v
+                spin.append(a)
+            for k in range(ramp + 1):
+                a += max(v * (1 - (k + 1) / ramp), 0x96)
+                spin.append(a)
+            face = 0x10000 if turn_ == rounds - 1 else 0x1999
+            stop = math.ceil(a / face) * face
+            while a < stop:
+                a = min(a + 0x96, stop)
+                spin.append(a)
+            angle[i] = stop
+            spins.append(spin)
+        longest = max(map(len, spins))
+        for i in range(3):
+            out[i].extend(spins[i] + [spins[i][-1]] * (longest - len(spins[i])))
+    return [[a * 360 / 65536 for a in one] for one in out]

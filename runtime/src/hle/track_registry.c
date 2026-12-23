@@ -594,8 +594,12 @@ void hle_racer_handling(Cpu *c)
         if (xp != s_panel_xp) load_panels(xp);
         u32 out = c->r[1];
         const Ride *fly = ride_panels(c, r);
-        float nx = 0, nz = 0;
+        float nx = 0, nz = 0, way[3];
         int wall = touch_objects(c, r, &nx, &nz);
+        if (rd8(r + 0x120u) && sasr_track_objects_carry(r, anim_clock(), way)) {
+            for (u32 k = 0; k < 3; k++) wr32(r + R_POS + 4u * k, rd32(r + R_POS + 4u * k) + (u32)(s32)(way[k] * 4096.0f));
+            if (rd32(r + 0x834u) == 0 && getenv("SASR_LOG_HITS")) SLOG_I("objects: carried %.2f %.2f %.2f", way[0], way[1], way[2]);
+        }
         /* Pack tracks carry the donor's gravity, else every crest of theirs becomes a flight into the next bend. */
         u32 own = rd32(r + R_GRAVITY);
         if (!rd8(r + 0x120u) && !rd8(r + R_STICKY)) wr32(r + R_GRAVITY, (u32)(s32)((float)(s32)own * s_xp[xp].gravity));

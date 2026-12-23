@@ -1,5 +1,6 @@
 """Audit generated Mario Kart race packs without launching the game."""
 import argparse
+import collections
 import csv
 import struct
 import sys
@@ -52,19 +53,26 @@ def check_objects(data, name):
         assert room <= a < e <= length and a % 4 == e % 4 == 0, name
         cmds = [cmd for _, cmd, _, _ in mk.m.gxdl.decode(dl[a:e])]
         assert cmds[0] == 0x2A and cmds.count(0x40) == cmds.count(0x41) > 0, name
-    used, ends = 0, {tracks}
+    used, ends, starts, floors = 0, {tracks}, set(), []
     for i in range(nobj):
         at = 16 + 8 * npiece + mo.OBJECT * i
         behaviour, piece = struct.unpack_from('<2I', table, at)
         track, phase, hit, *_, owner = struct.unpack_from('<3I4iI', table, at + 80)
-        assert behaviour <= mo.FACE and piece < npiece and owner <= i, name
+        assert behaviour <= mo.FACE and (piece < npiece or piece == 0xFFFF) and owner <= i, name
         assert hit & 15 <= mo.BOX and (hit >> 4 & 15) <= mo.CRUSH and hit >> 8 <= mo.GONE, name
-        used += pieces[piece][1] - pieces[piece][0] + 60
+        used += pieces[piece][1] - pieces[piece][0] + 60 if piece < npiece else 0
+        ride, *_, first, n, corners = struct.unpack_from('<I3i3I', table, at + 120)
+        assert ride <= mo.PLATE and (not n or tracks <= corners <= len(table) - 36 * n), name
+        if n:
+            ends.add(corners + 36 * n)
+            floors += [range(first, first + n)]
         if track:
             steps, step, count, _ = struct.unpack_from('<4I', table, track)
-            assert track in ends and phase < steps and count == -(-steps // step), name
+            starts.add(track)
+            assert phase < steps and count == -(-steps // step), name
             ends.add(track + 16 + 24 * count)
-    assert used <= room and max(ends) == len(table), name
+    assert used <= room and max(ends) == len(table) and starts <= ends, name
+    return floors
 
 
 def check(mods, row):
@@ -107,7 +115,9 @@ def check(mods, row):
         length = struct.unpack_from('<I', data, 0x4b8)[0]
         if struct.unpack_from('<I', data, mk.mkds_objects.MARK)[0] == mk.mkds_objects.MAGIC:
             assert i == len(masks), name
-            check_objects(data, name)
+            uses = collections.Counter(v for t in tc['tris'] for v in t[:3])
+            for k in (k for floor in check_objects(data, name) for k in floor):     # the port rewrites their vectors
+                assert k < len(tc['tris']) and all(uses[v] == 1 for v in tc['tris'][k][:3]), name
         else:
             check_anim(data[0x4bc:0x4bc+length], data[0x4bc+length:], name)
         for texture, cmd, param in struct.iter_unpack('<16sII', (folder / f't{i}m').read_bytes()):

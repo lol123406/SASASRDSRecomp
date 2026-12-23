@@ -42,13 +42,13 @@ def normal_of(p0, p1, p2):
 
 
 def tri_overlaps_rect(q, x0, x1, z0, z1):
-    """Exact 2D triangle (list of (x, z)) vs axis-aligned rectangle, separating axes."""
+    """Exact 2D triangle or other convex shape (list of (x, z)) vs axis-aligned rectangle, separating axes."""
     if max(p[0] for p in q) < x0 or min(p[0] for p in q) > x1 or \
             max(p[1] for p in q) < z0 or min(p[1] for p in q) > z1:
         return False
     rect = ((x0, z0), (x1, z0), (x1, z1), (x0, z1))
-    for i in range(3):
-        ax = (q[(i + 1) % 3][1] - q[i][1], q[i][0] - q[(i + 1) % 3][0])
+    for i in range(len(q)):
+        ax = (q[(i + 1) % len(q)][1] - q[i][1], q[i][0] - q[(i + 1) % len(q)][0])
         tp = [ax[0] * p[0] + ax[1] * p[1] for p in q]
         rp = [ax[0] * p[0] + ax[1] * p[1] for p in rect]
         if max(tp) < min(rp) or min(tp) > max(rp):
@@ -80,8 +80,9 @@ def corner_flags(nav, back=200, ahead=300, limit=0.3):
     return out
 
 
-def build(tris, nav, routes, links, margin=4.0, bounds=None):
-    pool, pool_idx = [], {}
+def build(tris, nav, routes, links, margin=4.0, bounds=None, moving=None):
+    """moving: {number of a triangle that the port moves: (x0, x1, z0, z1) it may cover, fx32}; it gets vectors of its own."""
+    pool, pool_idx, moving = [], {}, moving or {}
 
     def vec(v):
         k = tuple(v)
@@ -98,9 +99,18 @@ def build(tris, nav, routes, links, margin=4.0, bounds=None):
         e1 = [q8(p1[k] - p0[k]) for k in range(3)]
         e2 = [q8(p2[k] - p0[k]) for k in range(3)]
         n = t[5] if len(t) > 5 and t[5] is not None else normal_of(p0, p1, p2)
-        out_tris.append((vec(b), vec(e1), vec(e2), n[0], n[1], n[2], surf, colour))
+        if len(out_tris) in moving:
+            pool += [tuple(b), tuple(e1), tuple(e2)]
+            ids = len(pool) - 3, len(pool) - 2, len(pool) - 1
+        else:
+            ids = vec(b), vec(e1), vec(e2)
+        out_tris.append((*ids, n[0], n[1], n[2], surf, colour))
         # cell assignment uses the quantized geometry the game will see
         w0 = [c * 8 for c in b]
+        if len(out_tris) - 1 in moving:
+            x0, x1, z0, z1 = moving[len(out_tris) - 1]
+            world.append([(x0, z0), (x1, z0), (x1, z1), (x0, z1)])
+            continue
         world.append([(w0[0], w0[2]), (w0[0] + e1[0] * 8, w0[2] + e1[2] * 8), (w0[0] + e2[0] * 8, w0[2] + e2[2] * 8)])
     if bounds is None:
         xs = [p[0] for q in world for p in q]

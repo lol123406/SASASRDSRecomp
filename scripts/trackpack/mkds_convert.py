@@ -52,7 +52,6 @@ NO_SOUNDS = '''<?xml version="1.0" encoding="utf-8" ?>
 </is_audioscene>
 '''
 # Platforms that MKDS moves and the route needs: object id -> MapObj models. Placed at rest for now.
-PLATFORMS = {0xCA: ['koopa_block'], 0xCB: ['gear_white'], 0xCC: ['bridge'], 0xD0: ['rotary_room'], 0xD1: ['rotary_bridge']}
 
 
 def packs():
@@ -220,60 +219,6 @@ def nearest_on(t, p):
         if best is None or math.dist(x, p) < math.dist(best, p):
             best = x
     return best
-
-
-def path_middle(s, index):
-    """Middle of moving-object path `index` (PATH -> POIT)."""
-    at = 0
-    for i, _, count in struct.iter_unpack('<BBH', s[b'PATH']):
-        if i == index:
-            pts = [xyz(s[b'POIT'], 20 * k) for k in range(at, at + count)]
-            return mul((sum(p[0] for p in pts), sum(p[1] for p in pts), sum(p[2] for p in pts)), 1 / count)
-        at += count
-
-
-def placement(data, offset, pos=None):
-    """OBJI entry -> function from object model space to NKM space (scale, then rotate x, y, z, then move)."""
-    home, rot, size = (xyz(data, offset + k) for k in (0, 12, 24))
-    pos = pos or home
-    (cx, sx), (cy, sy), (cz, sz) = ((math.cos(math.radians(a)), math.sin(math.radians(a))) for a in rot)
-    def put(v):
-        x, y, z = (v[k] * size[k] for k in range(3))
-        y, z = y*cx - z*sx, y*sx + z*cx
-        x, z = x*cy + z*sy, z*cy - x*sy
-        x, y = x*cz - y*sz, x*sz + y*cz
-        return add((x, y, z), pos)
-    return put
-
-
-def platforms(folder, s):
-    """The map objects the route drives over: [(model, textures, palettes, placement, file)]."""
-    out = []
-    for i in range(0, len(s[b'OBJI']), 60):
-        kind, path = struct.unpack_from('<Hh', s[b'OBJI'], i+36)
-        middle = path_middle(s, path) if kind == 0xCA else None      # sliding blocks: always over their middle
-        for file in PLATFORMS.get(kind, ()):
-            model = folder / 'MapObj' / (file + '.nsbmd')
-            if model.exists():
-                models, textures, palettes = m.nsbmd.load(model)
-                out.append((models[0], textures, palettes, placement(s[b'OBJI'], i, middle), file))
-    return out
-
-
-def platform_floors(objects):
-    """Up-facing triangles of the platforms, in NKM units, as collision faces."""
-    for model, _, _, put, _ in objects:
-        for _, me in m.sbc_material_order(model.render):
-            for typ, vs in m.mesh_prims(model.meshes[me].dl, model.up_scale * 16, (1, 1), (0, 0, 0), (0, 0, 0)):
-                p = [put(v[0]) for v in vs]
-                if typ == 0: tris = [p[i:i+3] for i in range(0, len(p)-2, 3)]
-                elif typ == 1: tris = [t for i in range(0, len(p)-3, 4) for t in (p[i:i+3], [p[i], p[i+2], p[i+3]])]
-                else: tris = [p[i:i+3][::-1 if i & 1 else 1] for i in range(len(p)-2)]
-                for t in tris:
-                    c = cross(sub(t[1], t[0]), sub(t[2], t[0]))
-                    n = norm(c)
-                    if dot(c, c) > 1 and n[1] > 0.5:
-                        yield tuple(t), n, 0
 
 
 def cannons(s, data, line, floors):
@@ -486,7 +431,7 @@ def pad_jumps(faces, line, floors):
     return out
 
 
-def render(folder, scale, out, name, pkg, objects, props):
+def render(folder, scale, out, name, pkg, props, first_floor):
     models, textures, palettes = m.nsbmd.load(folder / 'course_model.nsbmd')
     model = models[0]
     tex = folder.with_name(folder.name.replace('.carc.d', 'Tex.carc.d'))
@@ -503,20 +448,6 @@ def render(folder, scale, out, name, pkg, objects, props):
         raise ValueError('missing texture')
     mkds_anim.attach(anims, mats)
     batches = []
-    done = {}
-    for obj, otex, opal, put, file in objects:
-        if file not in done:                    # textures once per model, under names of their own
-            letter = chr(65 + len(done))
-            done[file], oimages, opals = m.materials(obj, otex, opal, 16, solid=True)
-            for mat in done[file]:
-                mat['tex'], mat['pal'] = letter + mat['tex'][1:], letter + mat['pal'][1:]
-            images += [(letter + n[1:], *rest) for n, *rest in oimages]
-            pals += [(letter + n[1:], d) for n, d in opals]
-        omats = done[file]
-        for mi, me in m.sbc_material_order(obj.render):
-            mat = omats[mi]
-            prims = m.mesh_prims(obj.meshes[me].dl, obj.up_scale * 16, mat['tscale'], mat['dif'], mat['amb'])
-            batches.append((mat, [(typ, [(mul(put(p), scale), st, c) for p, st, c in vs]) for typ, vs in prims]))
     for mi, me in m.sbc_material_order(model.render):
         mat = mats[mi]
         prims = m.mesh_prims(model.meshes[me].dl, model.up_scale * 16 * scale,
@@ -531,8 +462,8 @@ def render(folder, scale, out, name, pkg, objects, props):
         pkg.extend([f'Track{i}\tTracks/{name}/t{i}d', f'Track{i}_remap\tTracks/{name}/t{i}m'])
     k = len(chunks)
     if props:
-        letters = iter('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'[len(done):])
-        dl, remap = mkds_objects.write(props, folder, scale, images, pals, letters)
+        letters = iter('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz')
+        dl, remap = mkds_objects.write(props, folder, scale, images, pals, letters, first_floor)
         k += 1
         (out / f't{k}d').write_bytes(m.tc_build.lz11_compress(dl))
         (out / f't{k}m').write_bytes(remap)
@@ -584,23 +515,28 @@ def convert(job):
     folder = DONORS / rom / 'data/Course' / (source + '.carc.d')
     s = sections((folder / 'course_map.nkm').read_bytes())
     kcl = (folder / 'course_collision.kcl').read_bytes()
-    objects = platforms(folder, s)
-    faces, trimmed = uncross(list(collision(kcl)) + list(platform_floors(objects)))
+    props = mkds_objects.collect(folder, s, DONORS)
+    faces, trimmed = uncross(list(collision(kcl)) + list(mkds_objects.platform_faces(props)))
     floors = [(t,n) for t,n,k in faces if k not in NOT_FLOOR and n[1] > 0.3]
     faces = clear_falls(faces, floors) + list(safety_net(floors))
     nav, points = navigation(s, floors, scale, [(t, n) for t, n, k in faces if k == LOOP])
     line = [mul(p, 1/scale) for p in points]
     faces = pits(faces, line)
-    props = mkds_objects.collect(folder, s, DONORS)
     faces += mkds_objects.walls(props, DONORS)
     leaps = pad_jumps(faces, line, floors)
     tris = []
     for t, n, k in faces:
+        if k == mkds_objects.MOVING:
+            continue
         surf = 0x2FE if k in FALL else 0x1FE if k in WALL or (k == EDGE and n[1] < 0.5) else 0
         for part in split(t, BIGGEST):
             tri = [tuple(round(v*scale*FX) for v in p) for p in part]
             tris.append((*tri, surf, 0x4210, tuple(round(v*FX) for v in n)))
-    raw = m.tc_build.build(tris, nav, [(0,len(nav))], [])
+    first_floor, moving = len(tris), {}         # floors of moving objects, which the port keeps in place (track_objects.c)
+    for _, t, reach in mkds_objects.moving(props):
+        moving[len(tris)] = tuple(v * scale * FX for v in reach)
+        tris.append((*(tuple(round(v*scale*FX) for v in p) for p in t), 0, 0x4210))
+    raw = m.tc_build.build(tris, nav, [(0,len(nav))], [], moving=moving)
     tc = m.tc_build.lz11_compress(raw)
     if lz_decompress(tc) != raw:
         raise ValueError('collision compression')
@@ -609,7 +545,7 @@ def convert(job):
     (out / 'tc').write_bytes(tc)
     pkg = [f'{key}\tTracks/{name}/{file}' for key,file in
            [('Track_texture','tt'), ('TrackCol','tc'), ('Entities','en'), ('Sections','se')]]
-    colours, seen = render(folder, scale, out, name, pkg, objects, props)
+    colours, seen = render(folder, scale, out, name, pkg, props, first_floor)
     cameras = mkds_cams.place(points, seen)
     colour = mkds_sky.background(s)
     sky = mkds_sky.write(folder, scale, out, name, colour)

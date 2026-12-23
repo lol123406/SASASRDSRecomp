@@ -99,8 +99,7 @@ built-in menus: regenerate.)
     It flies each racer by (target - launcher) from where that racer leaves the ground, so the converter subtracts the
     ramp's length. Flights over 2500 units are held on a straight line and ended at the target by `hle_racer_handling`
     (the game's own loft of 1/4 of the distance goes through the tube's roof, and steering drags the target along).
-  - *Moving platforms* (`PLATFORMS`: 0xCA lava blocks, 0xCB gears, 0xCC drawbridge, 0xD0 turntable, 0xD1 rolling
-    log) are baked in at rest as model + floor (sliding blocks at the middle of their PATH). They do not move yet.
+  - *Platforms* (lava blocks, gears, drawbridge, turntable, rolling log): see "Map objects, third part".
   - *Loops* (KCL 13, rainbow): nav position and up vector follow the nearest loop face, and a pair of `TriggerLocator`
     `Effect=StickyTrack` zones encloses each stretch with up.y < 0.5 (3 nav points before, 4 after), named as
     SASR's own (`STICKY`). Without the zones karts climb the loop and fall off at the top.
@@ -189,10 +188,10 @@ built-in menus: regenerate.)
   - Trunks and pipes that MKDS gives a cylinder (`MapObj/grpconf.tbl`: kind, view radius, draw distance, shape, size) are walls in `tc`.
   - Reference for the rest: SMarioMan/mkds. Kind table 0x0216B268 (kind, descriptor, argument; descriptor +0x04 size, init, kind data,
     3 draw lists, update list), `src/Main/Unknown/code_020d2dec.c` (CreateMapObject), names `Init/Draw/Update<Thing>`.
-- **Map objects, second part: moving hazards (2026-12-22, host-verified, not yet on a device; app and packs must be updated together):**
+- **Map objects, second part: moving hazards (2026-12-22, abcf585, on the Odin 3; app and packs must be updated together):**
   - `scripts/trackpack/mkds_motion.py` replays each MKDS hazard step by step (both games run 60 a second) and stores its loop as keys;
     `mkds_objects.py` says which model, motion, shape and effect each kind gets; `track_objects.c` plays the keys and tests racers.
-    What is random in MKDS uses a fixed seed and a long loop. Table magic is now `'TOB2'`: an app and a pack of different age show no objects.
+    What is random in MKDS uses a fixed seed and a long loop. The table's magic (`'TOB3'` now) changes with the format: an app and a pack of different age show no objects.
   - Done: cars, buses, trucks (with tyres), Thwomps, Goombas, rocks and snowballs, moles, Cheep Cheeps, snowmen, bubbles, burners, piranha
     plants with fireballs, crabs, Chain Chomps, Bullet Bills, pinballs, bumpers, fire bars, pokeys, walking trees, airships, manholes, crates.
   - Contact (`touch_objects`, track_registry.c): SPIN calls the game's own spin-out (0x02028634, speed 0x8000 as its traps do), then
@@ -202,14 +201,25 @@ built-in menus: regenerate.)
   - Checked on host: AI races on all 32 tracks, progress close to the old pack's where compared; the pause stops the objects.
     Seen in races: spin-outs, Thwomps as walls, bumpers. Not seen: a Thwomp landing on a racer, crates breaking, walking trees as walls.
   - `SASR_LOG_HITS=1` logs contacts. The `-dbgdrive` player can get stuck on koopa (it cuts corners), with the older pack too.
-  - Left: moving platforms (gears cb/ce, blocks ca, bridge cc, d0/d1/d2), second hand/pendulum cd/cf, flippers 1a9, ghosts 13d/13b,
-    bats 1a0/19f, coffin 19e, seagulls 139, Bakubaku 13c, the sun's fireballs and movement, Chain Chomp lunges, .nsbca swings (chandelier,
+  - Left: ghosts 13d/13b, bats 1a0/19f, coffin 19e, seagulls 139, Bakubaku 13c, the sun's fireballs and movement, Chain Chomp lunges, .nsbca swings (chandelier,
     pictures), object shadows, sliding flame textures, spinning tyres, object sounds.
+- **Map objects, third part: moving platforms (2026-12-23, on the Odin 3; app and packs together):**
+  - Done: gears cb and wall gears ce, clock hands cd and pendulum cf (spin racers out), rotating room d0, rolling log d1, lava blocks ca,
+    Delfino's drawbridges cc, flippers 1a9, slot machine drums d2 (`platform()` in mkds_objects.py, motions in mkds_motion.py).
+  - *Turning things* keep their shape, so their collision stands still in `tc` (disc, upper side of the log); *carrying*
+    (`sasr_track_objects_carry`) moves racers on them by what the surface did this step, as func_020e0680. The kart's heading is
+    not turned with it (MKDS does that).
+  - *Blocks and drawbridges* have real moving floors: their triangles are the last ones in `tc`, with vectors of their own and listed
+    in every grid cell they can reach; `move_floor` rewrites them in the game's memory (STTrack `*0x02114718`: +0x238 triangles, +0x234
+    vectors, +0x230 file, +0x254 cell pointers) before racers are handled, so every test of the game sees them.
+  - The game's hit test wants corners and normal to agree (counter-clockwise from the normal's side) and misses long thin triangles.
+  - Checked on host: AI races on Bowser's Castle, Tick-Tock Clock, Delfino Square, Pinball: progress slightly under the old pack's on some,
+    at most one fall per racer; pause; `tc` of the other 28 tracks unchanged. Not seen: a kart hit by a flipper.
+  - Left: sides of the blocks and bridges are not walls, the bridge's flap (bridge.nsbca) stays straight.
 - **Broken CTGP courses (seen 2026-12-22, older than the skies):** ct_41, 4a, 52, 65, 7b, 7e, 84 show missing or turned
   roads. Likely cause: course models of several nodes, whose transforms `render()` ignores; `mkds_sky.parts()` already walks them.
   Also, with all five CTGP packs in one mod folder (75 tracks) several `-dbgtrack` names load a native track; one pack at a time works.
-- Limits include one CPU route, standard SASR laps, generic road friction (no offroad slowdown), no
-  moving platforms. Battle, mission, credits and duplicate D archives are outside these packs.
+- Limits include one CPU route, standard SASR laps, generic road friction (no offroad slowdown). Battle, mission, credits and duplicate D archives are outside these packs.
 - Verified all 115 packages structurally. Host software run with `-fixedrtc -nosave` and
   `build/turbine_input.txt` extended to `10400:A:9000` finished Figure-8 Circuit in 1:38.866
   and reached lap 3 on CTGP 37 by frame 14500. Contact sheets are in `build/mkds_nitro.png`
