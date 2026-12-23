@@ -406,19 +406,27 @@ def rgb_parts(c):
 # ----------------------------------------------------------------------------- SASR writers
 
 
-def write_tnd(batches, scale_shift=None):
-    """batches: [(material dict, [(type, [(world pos, (s,t), colour)])])] -> (tNd bytes, tNm bytes, bbox, sphere)."""
+def write_tnd(batches, scale_shift=None, room=0, starts=None, bounds=None):
+    """batches: [(material dict, [(type, [(world pos, (s,t), colour)])])] -> (tNd bytes, tNm bytes, bbox, sphere).
+    For lists that the port puts together itself (mkds_objects.py): room = empty words in front, starts = list that gets
+    the byte offset of each batch (and of the end), which then begin on a word; bounds = box instead of the vertices'."""
     allp = [v[0] for _, prims in batches for _, vs in prims for v in vs]
     mn = [min(p[k] for p in allp) for k in range(3)]
     mx = [max(p[k] for p in allp) for k in range(3)]
+    if bounds:
+        mn, mx = bounds
+        allp = [mn, mx]
     amax = max(max(abs(c) for c in mn), max(abs(c) for c in mx))
     shift = scale_shift if scale_shift is not None else max(0, math.ceil(math.log2(max(1.0, amax * FX / 32000))))
     q = lambda c: max(-32768, min(32767, round(c * FX / (1 << shift))))
-    cmds, marks = [], []                        # marks: (material, index of TEXIMAGE cmd, index of DIF_AMB cmd)
+    cmds, marks, firsts = [(0, [])] * (4 * room), [], []        # marks: (material, index of TEXIMAGE cmd, index of DIF_AMB cmd)
     slides, swaps = [], []                      # animated textures (mkds_anim.py)
     # a swapped texture's parameters come from an empty batch of its own, so the game fills them in like any other's
     spare = {(alt['tex'], alt['pal']): alt for mat, _ in batches for _, alt in mat.get('swap', (0, ()))[1]}
     for mat, prims in batches + [(alt, []) for alt in spare.values()]:
+        if starts is not None:
+            cmds += [(0, [])] * (-len(cmds) % 4)
+            firsts.append(len(cmds))
         i_tex = len(cmds)
         cmds += [(0x2A, [mat['dl_teximage'] | (1 << 30 if 'slide' in mat and prims else 0)]), (0x2B, [0]), (0x29, [mat['poly_attr']]), (0x30, [0x0000FFFF]),
                  (0x31, [0])]
@@ -452,6 +460,8 @@ def write_tnd(batches, scale_shift=None):
         if 'slide' in mat and prims:
             cmds += [(0x10, [3]), (0x12, [1]), (0x10, [2])]
     dl, offs = gxdl.encode(cmds)
+    if starts is not None:
+        starts += [offs[i][0] for i in firsts] + [len(dl)]
     table = b''
     if slides or swaps:
         params = lambda i: (offs[i][1], offs[i + 1][1])

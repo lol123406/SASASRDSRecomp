@@ -399,6 +399,7 @@ void sasr_track_anim(u32 inst)
     if (selected_expansion() < 0) return;
     u32 model = rd32(rd32(inst + 0x14u) + 8u * rd32(inst + 0x18u)), file = model ? rd32(model + 0x20u) : 0;
     if (!file) return;
+    sasr_track_objects(file, anim_clock());
     u32 list = file + LIST_START, p = list + rd32(file + LIST_SIZE);
     if (!sasr_is_ram(p) || rd32(p) != TANM_MAGIC) return;
     u32 slides = rd32(p + 4u), swaps = rd32(p + 8u), tick = anim_clock();

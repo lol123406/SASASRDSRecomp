@@ -176,14 +176,28 @@ built-in menus: regenerate.)
     fills in their VRAM parameters.
   - Checked: tracks without animations are pixel-identical to the old pack; cloud drift equals the real game's (Luigi Circuit).
     Not seen on camera: Frappe Snowland's water, Sky Garden's jump pads. CTGP: 11 turning/resizing textures stay still.
-  - `tw_sea` (Delfino Square) and `hyu_ike1` (Banshee Boardwalk) are in the files but not in the course models. **The missing seas are
-    map objects**: `MapObj/{town,hyudoro,beach}_water{A,C}.nsbmd` (`InitWaterModels` 0x020D9900, `CreateHyudoroWater` 0x020D99F8).
+  - `tw_sea` (Delfino Square) and `hyu_ike1` (Banshee Boardwalk) are in the files but not in the course models. The seas there are map objects.
   - DeSmuME runs need a ROM file name not used before: a save under the old name changes the menus.
+- **Map objects, first part: scenery and water (2026-12-22, host-verified; app and packs must be updated together):**
+  `scripts/trackpack/mkds_objects.py`, `runtime/src/hle/track_objects.c`.
+  - One more track chunk per course: its display list starts with empty room, then every model once, then a table `'TOBJ'` of
+    placements (format in track_objects.c; tNd header +0x41C points at it). Before each draw the port fills the room: per
+    object push, matrix, copy of the model, pop. Works in every renderer, costs nothing without the table.
+  - Done: trees, mushrooms, houses, pipes, cannons, cows, chandelier, pictures, puddles, Delfino's bouncing figures, the seas of Cheep
+    Cheep Beach (rises and falls), Delfino Square, Yoshi Circuit, Banshee Boardwalk. Cards turn about their vertical to
+    the camera (0x020E6CBC). MKDS fades objects out past 1100-2500 of its units; here they are always drawn.
+  - Trunks and pipes that MKDS gives a cylinder (`MapObj/grpconf.tbl`: kind, view radius, draw distance, shape, size) are walls in `tc`.
+  - Reference for the rest: SMarioMan/mkds. Kind table 0x0216B268 (kind, descriptor, argument; descriptor +0x04 size, init, kind data,
+    3 draw lists, update list), `src/Main/Unknown/code_020d2dec.c` (CreateMapObject), names `Init/Draw/Update<Thing>`.
+  - Left: everything that moves or hurts (cars and buses 195/19a/19c, Thwomps 193, Goombas 191, moles 199, Cheep Cheeps
+    19b, crabs 1ac, snowmen 19d, rocks 192/1b1, Chain Chomps 196/1a5, piranha plants 1a6/1aa, bubbles 198, burners 1a4, crates 67,
+    pinballs 1b0/1b3, bumpers 1a8, flippers 1a9, Monty holes 1a7, bats 1a0, pokeys 1b2, sun 1ad, walking trees 1a3, second hand/pendulum
+    cd/cf, airships 158, RainStar 154), swinging of chandelier and pictures (.nsbca), moving platforms, sounds.
 - **Broken CTGP courses (seen 2026-12-22, older than the skies):** ct_41, 4a, 52, 65, 7b, 7e, 84 show missing or turned
   roads. Likely cause: course models of several nodes, whose transforms `render()` ignores; `mkds_sky.parts()` already walks them.
   Also, with all five CTGP packs in one mod folder (75 tracks) several `-dbgtrack` names load a native track; one pack at a time works.
 - Limits include one CPU route, standard SASR laps, generic road friction (no offroad slowdown), no
-  separate MapObj scenery or hazards. Battle, mission, credits and duplicate D archives are outside these packs.
+  moving map objects or hazards. Battle, mission, credits and duplicate D archives are outside these packs.
 - Verified all 115 packages structurally. Host software run with `-fixedrtc -nosave` and
   `build/turbine_input.txt` extended to `10400:A:9000` finished Figure-8 Circuit in 1:38.866
   and reached lap 3 on CTGP 37 by frame 14500. Contact sheets are in `build/mkds_nitro.png`

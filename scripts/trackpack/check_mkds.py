@@ -38,6 +38,26 @@ def check_anim(dl, table, name):
     assert pos == len(table), name
 
 
+def check_objects(data, name):
+    """The chunk of map objects (mkds_objects.write): empty room, pieces that are whole lists, placements."""
+    length = struct.unpack_from('<I', data, 0x4B8)[0]
+    dl, table = data[0x4BC:0x4BC + length], data[0x4BC + length:]
+    magic, room, npiece, nobj = struct.unpack_from('<4I', table)
+    assert magic == mk.mkds_objects.MAGIC and struct.unpack_from('<I', data, mk.mkds_objects.MARK + 4)[0] == length, name
+    assert not any(dl[:room]) and len(table) == 16 + 8 * npiece + 80 * nobj and nobj, name
+    pieces = list(struct.iter_unpack('<2I', table[16:16 + 8 * npiece]))
+    for a, e in pieces:
+        assert room <= a < e <= length and a % 4 == e % 4 == 0, name
+        cmds = [cmd for _, cmd, _, _ in mk.m.gxdl.decode(dl[a:e])]
+        assert cmds[0] == 0x2A and cmds.count(0x40) == cmds.count(0x41) > 0, name
+    used = 0
+    for i in range(nobj):
+        behaviour, piece = struct.unpack_from('<2I', table, 16 + 8 * npiece + 80 * i)
+        assert behaviour <= mk.mkds_objects.SWAY and piece < npiece, name
+        used += pieces[piece][1] - pieces[piece][0] + 60
+    assert used <= room, name
+
+
 def check(mods, row):
     name = row['expansion']
     folder = mods / 'Tracks' / name
@@ -76,7 +96,11 @@ def check(mods, row):
     for i in range(1, len(masks)+1):
         data = lz_decompress((folder / f't{i}d').read_bytes())
         length = struct.unpack_from('<I', data, 0x4b8)[0]
-        check_anim(data[0x4bc:0x4bc+length], data[0x4bc+length:], name)
+        if struct.unpack_from('<I', data, mk.mkds_objects.MARK)[0] == mk.mkds_objects.MAGIC:
+            assert i == len(masks), name
+            check_objects(data, name)
+        else:
+            check_anim(data[0x4bc:0x4bc+length], data[0x4bc+length:], name)
         for texture, cmd, param in struct.iter_unpack('<16sII', (folder / f't{i}m').read_bytes()):
             assert texture in names and cmd < length and param < length, name
 

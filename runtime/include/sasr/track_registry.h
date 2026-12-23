@@ -48,5 +48,7 @@ int sasr_track_expansion_selected(void);
 
 /* Animated textures of pack tracks: brings the display list of a scene instance up to date before it is drawn. */
 void sasr_track_anim(uint32_t inst);
+/* Map objects (track_objects.c): builds the display list of a pack track's object chunk (file = its tNd). */
+void sasr_track_objects(uint32_t file, uint32_t tick);
 
 #endif

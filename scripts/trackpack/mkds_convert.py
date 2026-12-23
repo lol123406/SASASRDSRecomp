@@ -13,6 +13,7 @@ import mkds_cams
 import mkds_map
 import mkds_menu
 import mkds_music
+import mkds_objects
 import mkds_sky
 import mmkr_convert as m
 from mmkr_convert import FX, add, sub, mul, dot, cross, norm
@@ -485,7 +486,7 @@ def pad_jumps(faces, line, floors):
     return out
 
 
-def render(folder, scale, out, name, pkg, objects):
+def render(folder, scale, out, name, pkg, objects, props):
     models, textures, palettes = m.nsbmd.load(folder / 'course_model.nsbmd')
     model = models[0]
     tex = folder.with_name(folder.name.replace('.carc.d', 'Tex.carc.d'))
@@ -529,6 +530,13 @@ def render(folder, scale, out, name, pkg, objects):
         (out / f't{i}m').write_bytes(remap)
         pkg.extend([f'Track{i}\tTracks/{name}/t{i}d', f'Track{i}_remap\tTracks/{name}/t{i}m'])
     k = len(chunks)
+    if props:
+        letters = iter('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'[len(done):])
+        dl, remap = mkds_objects.write(props, folder, scale, images, pals, letters)
+        k += 1
+        (out / f't{k}d').write_bytes(m.tc_build.lz11_compress(dl))
+        (out / f't{k}m').write_bytes(remap)
+        pkg.extend([f'Track{k}\tTracks/{name}/t{k}d', f'Track{k}_remap\tTracks/{name}/t{k}m'])
     (out / 'se').write_bytes(struct.pack(f'<{k+2}I', k, *([2**k-1]*k), 0))
     (out / 'tt').write_bytes(m.tc_build.lz11_compress(m.write_tt(images, pals)))
     return colours, [t for _, prims in batches for t in mkds_cams.triangles(prims)]
@@ -583,6 +591,8 @@ def convert(job):
     nav, points = navigation(s, floors, scale, [(t, n) for t, n, k in faces if k == LOOP])
     line = [mul(p, 1/scale) for p in points]
     faces = pits(faces, line)
+    props = mkds_objects.collect(folder, s)
+    faces += mkds_objects.walls(props, DONORS)
     leaps = pad_jumps(faces, line, floors)
     tris = []
     for t, n, k in faces:
@@ -599,7 +609,7 @@ def convert(job):
     (out / 'tc').write_bytes(tc)
     pkg = [f'{key}\tTracks/{name}/{file}' for key,file in
            [('Track_texture','tt'), ('TrackCol','tc'), ('Entities','en'), ('Sections','se')]]
-    colours, seen = render(folder, scale, out, name, pkg, objects)
+    colours, seen = render(folder, scale, out, name, pkg, objects, props)
     cameras = mkds_cams.place(points, seen)
     colour = mkds_sky.background(s)
     sky = mkds_sky.write(folder, scale, out, name, colour)
