@@ -99,6 +99,9 @@ built-in menus: regenerate.)
     It flies each racer by (target - launcher) from where that racer leaves the ground, so the converter subtracts the
     ramp's length. Flights over 2500 units are held on a straight line and ended at the target by `hle_racer_handling`
     (the game's own loft of 1/4 of the distance goes through the tube's roof, and steering drags the target along).
+    Since 2026-12-23 `cannon_fly` gives them MKDS's speed (0x020708A4: 30 units a step, from 1000 units before the end on
+    20 + 1/100 of the way left; pinball's tube takes 3 s, was 12), tilts the kart along the path (racer +0xFC = right, up, forward) and
+    `hle_mtx_lookat` swings the camera by the same angle (`sasr_track_view_pitch`), so it looks at the exit.
   - *Platforms* (lava blocks, gears, drawbridge, turntable, rolling log): see "Map objects, third part".
   - *Loops* (KCL 13, rainbow): nav position and up vector follow the nearest loop face, and a pair of `TriggerLocator`
     `Effect=StickyTrack` zones encloses each stretch with up.y < 0.5 (3 nav points before, 4 after), named as
@@ -191,7 +194,7 @@ built-in menus: regenerate.)
 - **Map objects, second part: moving hazards (2026-12-22, abcf585, on the Odin 3; app and packs must be updated together):**
   - `scripts/trackpack/mkds_motion.py` replays each MKDS hazard step by step (both games run 60 a second) and stores its loop as keys;
     `mkds_objects.py` says which model, motion, shape and effect each kind gets; `track_objects.c` plays the keys and tests racers.
-    What is random in MKDS uses a fixed seed and a long loop. The table's magic (`'TOB3'` now) changes with the format: an app and a pack of different age show no objects.
+    What is random in MKDS uses a fixed seed and a long loop. The table's magic (`'TOB4'` now) changes with the format: an app and a pack of different age show no objects.
   - Done: cars, buses, trucks (with tyres), Thwomps, Goombas, rocks and snowballs, moles, Cheep Cheeps, snowmen, bubbles, burners, piranha
     plants with fireballs, crabs, Chain Chomps, Bullet Bills, pinballs, bumpers, fire bars, pokeys, walking trees, airships, manholes, crates.
   - Contact (`touch_objects`, track_registry.c): SPIN calls the game's own spin-out (0x02028634, speed 0x8000 as its traps do), then
@@ -201,8 +204,7 @@ built-in menus: regenerate.)
   - Checked on host: AI races on all 32 tracks, progress close to the old pack's where compared; the pause stops the objects.
     Seen in races: spin-outs, Thwomps as walls, bumpers. Not seen: a Thwomp landing on a racer, crates breaking, walking trees as walls.
   - `SASR_LOG_HITS=1` logs contacts. The `-dbgdrive` player can get stuck on koopa (it cuts corners), with the older pack too.
-  - Left: ghosts 13d/13b, bats 1a0/19f, coffin 19e, seagulls 139, Bakubaku 13c, the sun's fireballs and movement, Chain Chomp lunges, .nsbca swings (chandelier,
-    pictures), object shadows, sliding flame textures, spinning tyres, object sounds.
+  - What was left over here: see the fourth part.
 - **Map objects, third part: moving platforms (2026-12-23, on the Odin 3; app and packs together):**
   - Done: gears cb and wall gears ce, clock hands cd and pendulum cf (spin racers out), rotating room d0, rolling log d1, lava blocks ca,
     Delfino's drawbridges cc, flippers 1a9, slot machine drums d2 (`platform()` in mkds_objects.py, motions in mkds_motion.py).
@@ -215,7 +217,18 @@ built-in menus: regenerate.)
   - The game's hit test wants corners and normal to agree (counter-clockwise from the normal's side) and misses long thin triangles.
   - Checked on host: AI races on Bowser's Castle, Tick-Tock Clock, Delfino Square, Pinball: progress slightly under the old pack's on some,
     at most one fall per racer; pause; `tc` of the other 28 tracks unchanged. Not seen: a kart hit by a flipper.
-  - Left: sides of the blocks and bridges are not walls, the bridge's flap (bridge.nsbca) stays straight.
+  - Left: sides of the blocks and bridges are not walls; gears do not turn a kart's heading.
+- **Map objects, fourth part: the missing objects (2026-12-23, host-verified; app and packs together):**
+  - Added: ghosts (follow the player, fade), mansion coffin with bats, the bats of the pyramid, Cheep Cheep leaping over the boardwalk,
+    swinging chandelier and pictures, the walking trees' feet, the drawbridge's frame and chains, the desert's sun with flames
+    and fireballs, unseen posts, the Chain Chomp's lunge with its chain, dark spots on the ground under what jumps or walks (`SHADOWS`).
+  - Skeleton animations (.nsbca): `mkds_anim.joints` samples them, `rig()` makes one PART object per rigid part (file names `model#mesh_mesh`).
+  - The object record is 44 words (`'TOB4'`): the last 7 say what the player sets off (NEAR, HAUNT, CHOMP, LINK) and the flip-book (`track_objects.c` header).
+  - Flames and lava bubbles were invisible since the second part: their .nsbta also shifts the texture sideways and widens it.
+    `mkds_anim.flames` reads all of it, one picture every 2 steps.
+  - Seagulls (0x139) are not in MKDS's kind table: they never appear in the original either.
+  - Left: object sounds, Piranha Plant mouths, spinning tyres, fish splash, the sun's fireballs are a borrowed picture (MKDS draws particles) and it keeps
+    time-attack timing, sliding textures of flippers and stars.
 - **Broken CTGP courses (seen 2026-12-22, older than the skies):** ct_41, 4a, 52, 65, 7b, 7e, 84 show missing or turned
   roads. Likely cause: course models of several nodes, whose transforms `render()` ignores; `mkds_sky.parts()` already walks them.
   Also, with all five CTGP packs in one mod folder (75 tracks) several `-dbgtrack` names load a native track; one pack at a time works.

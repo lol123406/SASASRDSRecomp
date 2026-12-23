@@ -2,15 +2,17 @@
  *
  * The converter (scripts/trackpack/mkds_objects.py) writes the chunk like any tNd, so the game loads it, places its
  * textures and draws it as a scene instance. Its list starts with empty room; behind that lies every model once, then
- *   'TOB3', bytes of room, pieces, objects;
+ *   'TOB4', bytes of room, pieces, objects;
  *   piece  {offset of its first and last + 1 command word in the list};
  *   object {behaviour, piece, position (3 x fx32, world), axes (3 rows of fx32: model -> world), 6 parameters,
  *           offset of its motion in the table (0: none), phase, hit (shape | effect << 4 | fate << 8), size (3 x fx32),
  *           height of the hit shape's centre above the position, index of the object whose hits it shares, the centre's way
  *           along the object's x and z, carries (DISC ...) and its 3 sizes, first triangle and triangles of its floor in the
- *           track's collision (tc), offset of their corners in the table (3 x 3 fx20 each, the piece's space)};
+ *           track's collision (tc), offset of their corners in the table (3 x 3 fx20 each, the piece's space),
+ *           what sets it off (NEAR ...), centre x and z and radius of that (fx32, world), facing (65536 a turn), cosine of the
+ *           angle about it (fx12; LINK: share of the ball's way), flip-book (pictures | steps per picture << 8; CHOMP: reach)};
  *   motion {steps, steps between keys, keys, 0; key {x, y, z (fx32, added to the position), yaw (cards: shift to the
- *           side, 1/64 units), pitch, roll (65536 a turn), width (0: hidden), height (fx12), texture}}.
+ *           side, 1/64 units), pitch, roll (65536 a turn), width (0: hidden), height (fx12), texture | depth << 8 (1/32; 0: as wide)}}.
  * Each frame the room gets, per object: MTX_PUSH, MTX_MULT_4x3 (axes, position), a copy of the piece, MTX_POP; the header's
  * list size is set to what was written. Movement is a function of the track's animation clock (60 Hz steps, stops
  * while paused), taken from Mario Kart DS's own code (github.com/SMarioMan/mkds). */
@@ -19,18 +21,19 @@
 #include "sasr/runtime.h"
 #include "sasr/track_registry.h"
 
-#define TOBJ_MAGIC  0x33424F54u         /* 'TOB3'; packs with an older layout show no objects */
+#define TOBJ_MAGIC  0x34424F54u         /* 'TOB4'; packs with an older layout show no objects */
 #define TOBJ_MARK   0x41Cu              /* tNd header: magic, offset of the table in the list */
 #define LIST_SIZE   0x4B8u
 #define LIST_START  0x4BCu
 #define VIEW_MATRIX 0x027E00F0u         /* NNS G3D camera matrix, 4 rows of 3 */
-#define OBJ_WORDS   37u
+#define OBJ_WORDS   44u
 #define MOST        160u
 
-enum { STILL, CARD, WATER, SWAY, FACE };
+enum { STILL, CARD, WATER, SWAY, FACE, PART };   /* PART hangs on the object whose hits it shares */
 enum { SPHERE = 1, POST, BOX };
 enum { SPIN = 1, SOLID, BUMP, CRUSH };
 enum { DISC = 1, LOG, PLATE };
+enum { NEAR = 1, HAUNT, CHOMP, LINK };   /* motion starts as the player comes near; follows the player; chases it; its chain */
 enum { KNOCKED = 1, FLAT, BROKEN, HEAD, GONE };
 
 #define UNIT 1.6f                       /* world units per MKDS unit */
@@ -43,6 +46,8 @@ enum { KNOCKED = 1, FLAT, BROKEN, HEAD, GONE };
 #define HIT_AT 76u                      /* the step an object was hit (0: not), and the way the racer went, kept in its */
 #define HIT_X  68u                      /* last parameters: loading the track clears them */
 #define HIT_Z  72u
+#define BEGAN  64u                      /* NEAR: the step the motion started (0: waits); HAUNT: how far it has faded in */
+#define SEEN   60u                      /* HAUNT: the camera's direction when it appeared */
 
 /* The camera's right hand on the ground plane: cards turn about their vertical only (MKDS 0x020E6CBC). */
 static void card_axes(float *rx, float *rz)
@@ -68,7 +73,12 @@ static void water(const s32 *p, u32 tick, s32 *m)
 }
 
 
-typedef struct { float x, y, z, yaw, pitch, roll, wide, high; u32 texture; } Pose;
+typedef struct { float x, y, z, yaw, pitch, roll, wide, high, deep; u32 texture; } Pose;
+
+static u32 s_player;                    /* the player's racer */
+
+/* The Chain Chomp on its stake (UpdateWanwanState0-3), MKDS units: how far it is off its usual round. */
+static struct { u32 state, frames, tick; float x, z, vx, vz, tx, tz, dx, dz, yaw; } s_chomp;
 
 static float s16_at(u32 a) { return (float)(s16)rd16(a); }
 
@@ -82,12 +92,17 @@ static float turn_to(u32 a, u32 b, float f)
 static int pose_at(u32 table, u32 o, u32 tick, Pose *p)
 {
     memset(p, 0, sizeof *p);
-    p->wide = p->high = 1.0f;
-    u32 track = rd32(o + 80u);
+    p->wide = p->high = p->deep = 1.0f;
+    u32 track = rd32(o + 80u), sets = rd32(o + 148u);
     if (!track) return 1;
     track += table;
     u32 steps = rd32(track), every = rd32(track + 4u), n = rd32(track + 8u);
-    u32 t = (tick + rd32(o + 84u)) % steps, k = t / every, next = k + 1u < n ? k + 1u : 0;
+    u32 t = (tick + rd32(o + 84u)) % steps;
+    if (sets == NEAR) {
+        s32 since = (s32)(tick - rd32(o + BEGAN));
+        t = rd32(o + BEGAN) && since > 0 && (u32)since < steps ? (u32)since : 0;
+    }
+    u32 k = t / every, next = k + 1u < n ? k + 1u : 0;
     float f = (float)(t - k * every) / (float)(next ? every : steps - k * every);
     u32 a = track + 16u + 24u * k, b = track + 16u + 24u * next;
     if (!rd16(a + 18u) || !rd16(b + 18u)) return 0;
@@ -103,7 +118,15 @@ static int pose_at(u32 table, u32 o, u32 tick, Pose *p)
     float w = s16_at(a + 18u), to = s16_at(b + 18u);
     p->wide = ((w < 0) == (to < 0) ? w + (to - w) * f : w) / 4096.0f;      /* mirrored from one key to the next */
     p->high = (s16_at(a + 20u) + (s16_at(b + 20u) - s16_at(a + 20u)) * f) / 4096.0f;
-    p->texture = rd16(a + 22u);
+    p->texture = rd16(a + 22u) & 255u;
+    float d = (float)(rd16(a + 22u) >> 8), e = (float)(rd16(b + 22u) >> 8);
+    p->deep = d > 0 && e > 0 ? (d + (e - d) * f) / 32.0f : p->wide;
+    if (sets >= CHOMP && s_chomp.state) {
+        float share = sets == CHOMP ? 1.0f : (float)(s32)rd32(o + 168u) / 4096.0f;
+        p->x += s_chomp.dx * share * UNIT;
+        p->z += s_chomp.dz * share * UNIT;
+        if (sets == CHOMP) p->yaw = s_chomp.yaw;
+    }
     return 1;
 }
 
@@ -120,6 +143,7 @@ static int after_hit(u32 o, u32 who, u32 tick, Pose *p)
     }
     if (whole < 1.0f) {                 /* grows back */
         p->wide *= whole;
+        p->deep *= whole;
         p->high *= whole;
         return whole > 0.02f;
     }
@@ -141,11 +165,11 @@ static int after_hit(u32 o, u32 who, u32 tick, Pose *p)
 static void turned(const Pose *p, s32 *m)
 {
     float cx = cosf(p->pitch), sx = sinf(p->pitch), cy = cosf(p->yaw), sy = sinf(p->yaw), cz = cosf(p->roll), sz = sinf(p->roll);
-    float w = p->wide, h = p->high, in[9];
+    float w = p->wide, h = p->high, d = p->deep, in[9];
     float l[9] = {                      /* roll about z, pitch about x, yaw about y */
         w * (cz * cy + sz * sx * sy), w * sz * cx, w * (-cz * sy + sz * sx * cy),
         h * (-sz * cy + cz * sx * sy), h * cz * cx, h * (sz * sy + cz * sx * cy),
-        w * cx * sy, -w * sx, w * cx * cy };
+        d * cx * sy, -d * sx, d * cx * cy };
     for (int i = 0; i < 9; i++) in[i] = (float)m[i];
     for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++)
         m[3 * r + c] = (s32)(l[3 * r] * in[c] + l[3 * r + 1] * in[3 + c] + l[3 * r + 2] * in[6 + c]);
@@ -268,6 +292,7 @@ static void heat(u32 tick)
     s_hot_tick = tick;
     u32 t = s_file + LIST_START + rd32(s_file + TOBJ_MARK + 4u), n = rd32(t + 12u), o = t + 16u + 8u * rd32(t + 8u);
     for (; n-- && s_nhot < MOST; o += 4u * OBJ_WORDS) {
+        if (rd32(o) == PART) continue;
         u32 hit = rd32(o + 88u), at = rd32(o + HIT_AT), back = rd32(o + 56u);
         move_floor(t, o, tick);
         if (rd32(o + 120u) && s_nride < 32u) {
@@ -325,6 +350,7 @@ static float depth(const Hot *h, float dx, float dy, float dz, float r, float *n
 
 int sasr_track_objects_touch(u32 r, u32 tick, int proof, float *nx, float *nz)
 {
+    if (rd32(r + 0x834u) == 0) s_player = r;
     if (!ready(tick)) return SASR_TOUCH_NONE;
     float x = (float)(s32)rd32(r + 4u) / 4096.0f, y = (float)(s32)rd32(r + 8u) / 4096.0f + RACER, z = (float)(s32)rd32(r + 12u) / 4096.0f;
     float vx = (float)(s32)rd32(r + 0xA60u), vz = (float)(s32)rd32(r + 0xA68u), v = hypotf(vx, vz);
@@ -346,12 +372,110 @@ int sasr_track_objects_touch(u32 r, u32 tick, int proof, float *nx, float *nz)
     return SASR_TOUCH_NONE;
 }
 
+static float player(u32 k) { return (float)(s32)rd32(s_player + 4u + 4u * k) / 4096.0f; }
+
+/* Has the player come where this object minds it? */
+static int minds(u32 o)
+{
+    if (!s_player) return 0;
+    float x = player(0) - (float)(s32)rd32(o + 152u) / 4096.0f, z = player(2) - (float)(s32)rd32(o + 156u) / 4096.0f;
+    float far = hypotf(x, z), a = (float)rd32(o + 164u) * TURN;
+    return far < (float)(s32)rd32(o + 160u) / 4096.0f && x * sinf(a) + z * cosf(a) >= far * (float)(s32)rd32(o + 168u) / 4096.0f;
+}
+
+/* One step of the lunge. reach: of the chain, size: the ball's radius; the centre is the stake. */
+static void chase(u32 t, u32 o, u32 tick)
+{
+    float reach = (float)(s32)rd32(o + 172u) / 4096.0f, size = (float)(s32)rd32(o + 92u) / 4096.0f / UNIT;
+    float cx = (float)(s32)rd32(o + 8u) / 4096.0f, cz = (float)(s32)rd32(o + 16u) / 4096.0f;
+    u32 was = s_chomp.state;
+    Pose p, q;
+    s_chomp.state = 0;                  /* its place on the usual round */
+    int there = pose_at(t, o, tick, &p) && pose_at(t, o, tick - 1u, &q);
+    s_chomp.state = was;
+    if (!there) return;
+    s_chomp.frames++;
+    if (!was) {
+        if (!minds(o)) return;
+        s_chomp.state = 1; s_chomp.frames = 0;
+        s_chomp.x = p.x / UNIT; s_chomp.z = p.z / UNIT;
+        s_chomp.vx = (p.x - q.x) / UNIT; s_chomp.vz = (p.z - q.z) / UNIT;
+        s_chomp.tx = (player(0) - cx) / UNIT; s_chomp.tz = (player(2) - cz) / UNIT;
+        float far = hypotf(s_chomp.tx, s_chomp.tz), to = far > size ? far - size / 2 : far;
+        if (to > reach) to = reach;
+        if (far > 0) { s_chomp.tx *= to / far; s_chomp.tz *= to / far; }
+        s_chomp.yaw = p.yaw;
+    } else if (was == 1) {              /* at the player, as far as the chain goes */
+        float ax = s_chomp.tx - s_chomp.x, az = s_chomp.tz - s_chomp.z, a = hypotf(ax, az);
+        s_chomp.vx += ax / 128.0f; s_chomp.vz += az / 128.0f;
+        if (hypotf(s_chomp.vx, s_chomp.vz) >= 8.0f) { s_chomp.vx *= 0.7f; s_chomp.vz *= 0.7f; }
+        if (a < size / 2) { s_chomp.vx /= 2; s_chomp.vz /= 2; }
+        else s_chomp.yaw = atan2f(ax, az);
+        float side = s_chomp.vx * az - s_chomp.vz * ax;
+        if (10 * a * a < side * side) { s_chomp.vx /= 2; s_chomp.vz /= 2; }
+        s_chomp.x += s_chomp.vx; s_chomp.z += s_chomp.vz;
+        float far = hypotf(s_chomp.x, s_chomp.z);
+        if (far > reach) { s_chomp.x *= reach / far; s_chomp.z *= reach / far; }
+        if (s_chomp.frames >= 180u) { s_chomp.state = 2; s_chomp.frames = 0; }
+    } else if (was == 2) {              /* back towards the stake */
+        if (hypotf(s_chomp.x, s_chomp.z) >= reach * 0.75f - 2 * size) {
+            s_chomp.vx -= s_chomp.x / 1024.0f; s_chomp.vz -= s_chomp.z / 1024.0f;
+            if (hypotf(s_chomp.vx, s_chomp.vz) >= 1.0f) { s_chomp.vx *= 0.9f; s_chomp.vz *= 0.9f; }
+            s_chomp.x += s_chomp.vx; s_chomp.z += s_chomp.vz;
+        }
+        if (s_chomp.frames >= 180u) { s_chomp.state = 3; s_chomp.frames = 0; s_chomp.tx = s_chomp.x - p.x / UNIT; s_chomp.tz = s_chomp.z - p.z / UNIT; }
+    } else {                            /* and onto its round again, which starts anew there in MKDS */
+        float left = 1.0f - (float)s_chomp.frames / 90.0f;
+        if (left <= 0) { s_chomp.state = 0; return; }
+        s_chomp.x = p.x / UNIT + s_chomp.tx * left; s_chomp.z = p.z / UNIT + s_chomp.tz * left;
+        s_chomp.yaw = p.yaw;
+    }
+    s_chomp.dx = s_chomp.x - p.x / UNIT;
+    s_chomp.dz = s_chomp.z - p.z / UNIT;
+}
+
+/* Starts what waits for the player. */
+static void set_off(u32 t, u32 o, u32 tick)
+{
+    u32 sets = rd32(o + 148u);
+    if (sets == NEAR) {
+        u32 at = rd32(o + BEGAN), track = rd32(o + 80u);
+        if (at && (tick < at || tick - at >= rd32(t + track))) wr32(o + BEGAN, at = 0);
+        if (!at && track && minds(o)) wr32(o + BEGAN, tick ? tick : 1u);
+    } else if (sets == CHOMP) {
+        if (tick - s_chomp.tick > 8u) memset(&s_chomp, 0, sizeof s_chomp);
+        else for (u32 k = s_chomp.tick + 1u; k != tick + 1u; k++) chase(t, o, k);
+        s_chomp.tick = tick;
+    }
+}
+
+/* Ghosts about the player (UpdateTeresa): their place is relative to where the camera looked when they appeared. */
+static int haunt(u32 o, Pose *p, s32 *m)
+{
+    u32 in = rd32(o + BEGAN), levels = rd32(o + 56u);
+    if (minds(o)) in += in < 32u; else in -= in > 0;
+    wr32(o + BEGAN, in);
+    u32 level = p->texture % levels, most = in * levels / 32u;
+    if (!in || !most || !s_player) return 0;
+    if (!level || in < 3u) {                       /* just appearing: from now on it keeps to this side */
+        float rx, rz;
+        card_axes(&rx, &rz);
+        wr32(o + SEEN, (u32)(s32)(atan2f(rz, -rx) / TURN));
+    }
+    if (level >= most) p->texture -= level - most + 1u;
+    float a = (float)(s32)rd32(o + SEEN) * TURN, c = cosf(a), s = sinf(a);
+    m[9] = (s32)((player(0) + p->x * c + p->z * s) * 4096.0f);
+    m[11] = (s32)((player(2) - p->x * s + p->z * c) * 4096.0f);
+    p->x = p->z = 0;
+    return 1;
+}
+
 void sasr_track_objects(u32 file, u32 tick)
 {
     if (rd32(file + TOBJ_MARK) != TOBJ_MAGIC) return;
     u32 list = file + LIST_START, t = list + rd32(file + TOBJ_MARK + 4u);
     if (!sasr_is_ram(t) || rd32(t) != TOBJ_MAGIC) return;
-    if (s_file != file) { s_file = file; s_hot_tick = tick - 1u; }
+    if (s_file != file) { s_file = file; s_hot_tick = tick - 1u; memset(&s_chomp, 0, sizeof s_chomp); }
     s_seen = tick;
     u32 room = rd32(t + 4u), npiece = rd32(t + 8u), nobj = rd32(t + 12u), pieces = t + 16u, first = pieces + 8u * npiece, at = 0;
     float rx, rz, card[9] = { 0 }, face[9];
@@ -364,6 +488,7 @@ void sasr_track_objects(u32 file, u32 tick)
         for (u32 i = 0; i < 9; i++) m[i] = (s32)rd32(o + 20u + 4u * i);
         for (u32 i = 0; i < 3; i++) m[9 + i] = (s32)rd32(o + 8u + 4u * i);
         for (u32 i = 0; i < 6; i++) p[i] = (s32)rd32(o + 56u + 4u * i);
+        if (rd32(o + 148u)) set_off(t, o, tick);
         if (kind == WATER) water(p, tick, m);
         else if (kind == SWAY) {
             float sx = (float)m[0], sy = (float)m[4], sz = (float)m[8];
@@ -373,14 +498,36 @@ void sasr_track_objects(u32 file, u32 tick)
             m[0] = (s32)(sx * rx);        m[1] = 0;                       m[2] = (s32)(sx * rz);
             m[3] = (s32)(sy * lean * rx); m[4] = (s32)(sy * (1.0f + up)); m[5] = (s32)(sy * lean * rz);
             m[6] = (s32)(-sz * rz);       m[7] = 0;                       m[8] = (s32)(sz * rx);
+        } else if (kind == PART) {      /* its own pose in the space of the object it hangs on */
+            Pose b, q;
+            u32 on = first + 4u * OBJ_WORDS * rd32(o + 108u);
+            s32 w[12];
+            if (!pose_at(t, on, tick, &b) || !after_hit(on, on, tick, &b) || !pose_at(t, o, tick, &q)) continue;
+            for (u32 i = 0; i < 9; i++) w[i] = (s32)rd32(on + 20u + 4u * i);
+            for (u32 i = 0; i < 3; i++) w[9 + i] = (s32)rd32(on + 8u + 4u * i);
+            w[9] += (s32)(b.x * 4096.0f); w[10] += (s32)(b.y * 4096.0f); w[11] += (s32)(b.z * 4096.0f);
+            if (rd32(on) == STILL) turned(&b, w);
+            else facing(&b, rd32(on) == CARD ? card : face, w);
+            float unit, size;           /* of the other's axes per world unit, and this piece's */
+            u32 bits[2] = { (u32)p[0], (u32)p[1] };
+            memcpy(&size, &bits[0], 4);
+            memcpy(&unit, &bits[1], 4);
+            for (u32 i = 0; i < 3; i++) {
+                m[9 + i] = w[9 + i] + (s32)(unit * (q.x * (float)w[i] + q.y * (float)w[3 + i] + q.z * (float)w[6 + i]));
+                for (u32 k = 0; k < 3; k++) m[3 * k + i] = (s32)(size * (float)w[3 * k + i]);
+            }
+            turned(&q, m);
+            piece += q.texture;
         } else {
             Pose q;
-            if (!pose_at(t, o, tick, &q) || !after_hit(o, first + 4u * OBJ_WORDS * rd32(o + 108u), tick, &q)) continue;
+            if (!pose_at(t, o, tick, &q) || (rd32(o + 148u) == HAUNT && !haunt(o, &q, m)) || !after_hit(o, first + 4u * OBJ_WORDS * rd32(o + 108u), tick, &q)) continue;
             m[9] += (s32)(q.x * 4096.0f); m[10] += (s32)(q.y * 4096.0f); m[11] += (s32)(q.z * 4096.0f);
             piece += q.texture;
             if (kind == STILL) { if (rd32(o + 80u) | rd32(o + 88u)) turned(&q, m); }
             else facing(&q, kind == CARD ? card : face, m);
         }
+        u32 flip = rd32(o + 172u);
+        if (flip && rd32(o + 148u) != CHOMP) piece += tick / (flip >> 8) % (flip & 255u);
         if (piece >= npiece) continue;
         u32 from = rd32(pieces + 8u * piece), size = rd32(pieces + 8u * piece + 4u) - from;
         u8 *dst = sasr_ram_ptr(list + at), *src = sasr_ram_ptr(list + from);

@@ -515,7 +515,7 @@ def convert(job):
     folder = DONORS / rom / 'data/Course' / (source + '.carc.d')
     s = sections((folder / 'course_map.nkm').read_bytes())
     kcl = (folder / 'course_collision.kcl').read_bytes()
-    props = mkds_objects.collect(folder, s, DONORS)
+    props = mkds_objects.collect(folder, s, DONORS, [f for f in collision(kcl) if f[2] not in NOT_FLOOR])
     faces, trimmed = uncross(list(collision(kcl)) + list(mkds_objects.platform_faces(props)))
     floors = [(t,n) for t,n,k in faces if k not in NOT_FLOOR and n[1] > 0.3]
     faces = clear_falls(faces, floors) + list(safety_net(floors))

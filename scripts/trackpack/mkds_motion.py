@@ -695,3 +695,145 @@ def drums(fast, run, ramp, rest, slow, seed, rounds=6):
         for i in range(3):
             out[i].extend(spins[i] + [spins[i][-1]] * (longest - len(spins[i])))
     return [[a * 360 / 65536 for a in one] for one in out]
+
+
+FLAPS = 0, 3, 5, 7, 9, 11       # basabasa.nsbtp, 13 frames
+
+
+def bats(shots, seed, whole, lanes, ahead, spread, slow, up, lean, delay, coast, dive):
+    """StartBasabasa / UpdateBasabasa: a swarm from a point; the camera sees each as a picture that rocks and flaps.
+    shots: steps at which one leaves; ahead, spread: heading and its scatter (65536 a turn); slow: least speed of 0..1 more; up: least
+    rise of 0..0.25 more; lean: how far from the point (x, y, z); delay, coast: steps of the dive and of the level flight; dive:
+    height at which it is gone. -> [poses of each lane], the first pose of all hidden."""
+    r, out, busy = random.Random(seed), [[None] * whole for _ in range(lanes)], [1] * lanes
+    for t in shots:
+        a = (ahead + r.uniform(-spread, spread)) * math.tau / 65536
+        v = slow + r.random()
+        x, y, z = (r.uniform(-k, k) for k in lean)
+        vx, vy, vz = v * math.sin(a), up + r.uniform(0, 0.25), v * math.cos(a)
+        fx, fz = math.sin(ahead * math.tau / 65536) * 0.1, math.cos(ahead * math.tau / 65536) * 0.1
+        t += r.randrange(30)
+        lane = next((i for i in range(lanes) if busy[i] <= t), None)
+        if lane is None:                # MKDS has only so many as well
+            continue
+        state, left, rock, gain, left_side = 0, delay + r.randrange(max(delay // 16, 1)), r.uniform(0, 0x1FE0), 0, r.random() < 0.5
+        k = 0
+        while t + k < whole and y < dive:
+            rock, gain = rock + gain, gain + 0x3C
+            if rock >= 0x1FE0:
+                rock, gain, left_side = 0x1FE0, 0x3C - gain, not left_side
+            if rock <= 0:
+                rock, gain = 0, 0x3C
+            if state == 0:
+                vx, vy, vz, left = vx + fx, vy - 0.1, vz + fz, left - 1
+                if left < 0:
+                    state = 1
+            elif state == 1:
+                vx, vy, vz = vx + fx, vy + 0.1, vz + fz
+                if vy > 0:
+                    vy, state, left = 0.0, 2, coast + r.randrange(max(coast // 16, 1))
+            elif state == 2:
+                left -= 1
+                if left < 0:
+                    state = 3
+            else:
+                vx, vy, vz = vx - fx / 2, vy + 1, vz - fz / 2
+            x, y, z = x + vx, y + vy, z + vz
+            tilt = (0x1FE0 - rock) * 360 / 65536
+            out[lane][t + k] = pose(x, y, z, roll=-tilt if left_side else tilt, texture=texture(FLAPS, k % 13))
+            k += 1
+        busy[lane] = t + k + 8
+    return [p for p in out if any(p)]
+
+
+def leap(rest=0x708):
+    """UpdateBakubaku: the fish jumps out of the water along its z axis -> (y, z, pitch) poses, hidden below the water."""
+    y, z, up, out = -50.0, 0.0, 12.0, [None]
+    while y > -50 or up > 0:
+        up -= 0.25
+        y, z = y + up, z + 12
+        out.append(pose(y=y, z=z, pitch=math.degrees(math.atan2(-up, 12))) if y > 0 else None)
+    return out + [None] * rest
+
+
+def haunts(seed, levels, lives=5):
+    """StartTeresa / UpdateTeresa in the player's view: fades in, floats about, fades out -> poses relative to the player (z: where
+    the camera looked when it appeared; y: over the object); texture = share of its opacity, of levels."""
+    r, out = random.Random(seed), []
+    for _ in range(lives):
+        out += [None] * (5 + r.randrange(0x4B))
+        middle, swing, speed = r.uniform(-60, 60), 22.5 * r.uniform(1, 2), 0x60 + r.randrange(0x30)
+        away, high, bob, beat = r.uniform(60, 120), r.uniform(25, 50), r.uniform(10, 20), 0x100 + r.randrange(0x80)
+        d, a = r.uniform(0, 10), r.uniform(0, math.tau)
+        ox, oz, angle = d * math.sin(a), d * math.cos(a), r.randrange(65536)
+        top, step, alpha, life, k = r.uniform(14, 26), r.uniform(0.25, 0.375), 0.0, 300 + r.randrange(0x96), 0
+        while life > 0 or alpha > 0:
+            if life > 0:
+                alpha += step
+                if alpha >= top or alpha <= 2 and step < 0:
+                    alpha, step = max(min(alpha, top), 2), -step
+                k += 1
+            else:
+                alpha -= 1
+            life -= 1
+            side = math.radians(middle + swing * math.sin((angle + speed * k) * math.tau / 65536))
+            y = high + bob / 2 * (1 - math.cos(beat * k * math.tau / 65536))
+            out.append(pose(ox + away * math.sin(side), y, oz + away * math.cos(side), texture=min(int(max(alpha, 0) / 26 * levels), levels - 1)))
+    return out
+
+
+def sun(path, seed, floor):
+    """UpdateSun and UpdateSunFireball with the times of a time attack: from place to place; at some it swings round and drops two
+    fireballs that hop about for a while. floor(x, y, z) -> height of the ground below. -> (poses, [poses of each fireball])"""
+    f, r, out, shots, fast, spins = Follower(path, 60.0), random.Random(seed), [], [], [], 1.0
+
+    def stay(n, circle=None, hot=False):
+        nonlocal spins
+        for k in range(n):
+            spins = min(spins + 0.1, 8) if hot else max(spins - 0.1, 1)
+            fast.append(int(spins))
+            out.append(pose(*f.line) if circle is None else circle(k))
+    while True:
+        while not f.advance():
+            stay(1)
+        stay(1)
+        if f.origin.wait:
+            stay(f.origin.wait)
+            at, grow, turn_ = f.line, 0, 0
+
+            def circle(k):
+                nonlocal grow, turn_
+                turn_, grow = turn_ + 0xE39, min(grow + 0x222, 0x10000)
+                t = 20 - 20 * math.cos(grow * math.tau / 65536)
+                return pose(at[0], at[1] + t * math.sin(turn_ * math.tau / 65536), at[2], yaw=t * math.cos(turn_ * math.tau / 65536))
+            aim = r.uniform(0, math.tau)
+            shots += [(len(out) + 6, at, aim), (len(out) + 37, at, aim + math.pi)]
+            stay(37, circle, True)
+            stay(60 + 30, lambda k: circle(k + 37))
+        if not f.segment and len(out) > 1:
+            break
+    n, balls = len(out), []
+    for t, at, aim in shots:
+        x, y, z = at[0], at[1] - 30, at[2]
+        start, vx, vy, vz, rest, left, flight = (x, z), 2 * math.sin(aim), 0.0, 2 * math.cos(aim), 0, 450, []
+        while left > 0:
+            if rest > 0:
+                rest -= 1
+            else:
+                left -= 1
+                vy = max(vy - 0.1, -8.0)
+                x, y, z = x + vx, y + vy, z + vz
+                ground = floor(x, y + 40, z) if left > 120 and vy < 0 else None
+                if ground is not None and y < ground + 10:
+                    y, vy, rest = ground + 10, 2.75, 60
+                    if math.dist((x, z), start) < 100:
+                        a = r.uniform(0, math.tau)
+                        vx, vz = 1.5 * math.sin(a), 1.5 * math.cos(a)
+                    else:
+                        vx, vz = -vx, -vz
+            flight.append(pose(x, y, z))
+        whole = [None] * n
+        for k, p in enumerate(flight):
+            whole[(t + k) % n] = p
+        balls.append(whole)
+    return out, balls, fast

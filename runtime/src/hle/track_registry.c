@@ -311,6 +311,7 @@ void O_01FFB00C(Cpu *c);
 #define R_JUMP_DIST 0xAE0u              /* horizontal distance at the launch, set entering state 2 */
 #define CANNON_DIST (2500 << 12)
 #define R_VEL 0xA60u                    /* xyz per update */
+#define R_AXES 0xFCu                    /* the kart's right, up and forward */
 #define R_GRAVITY 0x718u                /* added to the vertical speed every update (-0.18) */
 #define R_STICKY 0xB61u                 /* in a StickyTrack zone: gravity follows the track */
 #define R_GROUND 0x120u
@@ -584,10 +585,41 @@ static int touch_objects(Cpu *c, u32 r, float *nx, float *nz)
     return what;
 }
 
+/* Flight through a cannon, as MKDS has it (AdvanceKartToKeyedPlacement, 0x020708A4): 30 units a step, four times
+ * the top speed, and from 1000 units before the landing point on 20 + a hundredth of the way left; the kart points
+ * where it flies. World units here are 1.6 of theirs. */
+#define CANNON_SPEED 48.0f
+#define CANNON_LAND 32.0f
+#define CANNON_TILT 0.03f               /* radians a step */
+static float s_view_pitch;              /* of the player's flight; the camera follows it (hle/analog.c) */
+
+float sasr_track_view_pitch(void) { return s_view_pitch; }
+
+static float toward(float v, float to, float step) { return v < to ? fminf(v + step, to) : fmaxf(v - step, to); }
+
+static void cannon_fly(u32 r, u32 vel, const s32 *aim, float *pitch)
+{
+    float d[3], far;
+    for (u32 k = 0; k < 3; k++) d[k] = (float)(aim[k] - (s32)rd32(r + R_POS + 4u * k)) / 4096.0f;
+    float flat = sqrtf(d[0] * d[0] + d[2] * d[2]);
+    far = sqrtf(flat * flat + d[1] * d[1]);
+    if (flat < 1.0f) return;
+    float v = fminf(CANNON_SPEED, CANNON_LAND + 0.01f * far) / far * 4096.0f;
+    for (u32 k = 0; k < 3; k++) {
+        wr32(r + R_VEL + 4u * k, (u32)(s32)(d[k] * v));
+        wr32(vel + 4u * k, (u32)(s32)(d[k] * v));
+    }
+    *pitch = toward(*pitch, atan2f(d[1], flat), CANNON_TILT);
+    float cs = cosf(*pitch), sn = sinf(*pitch), x = d[0] / flat, z = d[2] / flat;
+    float m[9] = { z, 0, -x, -x * sn, cs, -z * sn, x * cs, sn, z * cs };
+    for (u32 k = 0; k < 9; k++) wr32(r + R_AXES + 4u * k, (u32)(s32)(m[k] * 4096.0f));
+}
+
 void hle_racer_handling(Cpu *c)
 {
     u32 r = c->r[0], state = rd32(r + R_JUMP_STATE);
     log_racer(r, state);
+    if (rd32(r + 0x834u) == 0 && state != 2) s_view_pitch = toward(s_view_pitch, 0, CANNON_TILT);
     int xp = selected_expansion();
     if (xp < 0) { O_01FFB00C(c); return; }
     if (state != 1 && state != 2) {
@@ -635,7 +667,7 @@ void hle_racer_handling(Cpu *c)
     /* The game ends a launch only within 50 units of the target on every axis, and steering drags the target along:
      * a racer passing a little above climbs on. End the flight, level, once it reaches or passes the place the
      * launcher named (kept here from state 1). */
-    static struct { u32 racer; s32 x, y, z; } aim[16];
+    static struct { u32 racer; s32 x, y, z; float pitch; } aim[16];
     int a = 0;
     while (a < 15 && aim[a].racer && aim[a].racer != r) a++;
     if (state == 1 || aim[a].racer != r) {
@@ -643,6 +675,7 @@ void hle_racer_handling(Cpu *c)
         aim[a].x = (s32)rd32(r + R_JUMP_TARGET);
         aim[a].y = (s32)rd32(r + R_JUMP_TARGET + 4u);
         aim[a].z = (s32)rd32(r + R_JUMP_TARGET + 8u);
+        aim[a].pitch = 0;
     }
     double ax = (double)(aim[a].x - (s32)rd32(r + R_POS)), az = (double)(aim[a].z - (s32)rd32(r + R_POS + 8u));
     if (state == 2 && (sqrt(ax * ax + az * az) < (double)(60 << 12) ||
@@ -657,8 +690,13 @@ void hle_racer_handling(Cpu *c)
     wr32(r + R_JUMP_TARGET, (u32)aim[a].x);
     wr32(r + R_JUMP_TARGET + 4u, (u32)(aim[a].y - (s32)(left / 4.0)));
     wr32(r + R_JUMP_TARGET + 8u, (u32)aim[a].z);
+    u32 vel = c->r[1];
     O_01FFB00C(c);
     wr32(r + R_JUMP_TARGET + 4u, (u32)aim[a].y);
+    if (state != 2) return;
+    const s32 to[3] = { aim[a].x, aim[a].y, aim[a].z };
+    cannon_fly(r, vel, to, &aim[a].pitch);
+    if (rd32(r + 0x834u) == 0) s_view_pitch = aim[a].pitch;
 }
 
 int sasr_track_expansion_selected(void)

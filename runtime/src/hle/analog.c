@@ -96,19 +96,28 @@ static void camera_step(void)
     if (target == 0.0f && fabsf(s_cam_yaw) < 0.002f) s_cam_yaw = 0.0f;   /* back exactly: no drift */
 }
 
+float sasr_track_view_pitch(void);      /* hle/track_registry.c: steepness of a flight through a cannon */
+
 void hle_mtx_lookat(Cpu *c)
 {
     if (c->ret != RET_SCENE_LOOKAT) { O_020CD078(c); return; }
     camera_step();
-    if (s_cam_yaw == 0.0f) { O_020CD078(c); return; }
+    float pitch = sasr_track_view_pitch();
+    if (s_cam_yaw == 0.0f && pitch == 0.0f) { O_020CD078(c); return; }
     u32 eye = c->r[0], tgt = c->r[2];
     s32 tx = (s32)rd32(tgt), tz = (s32)rd32(tgt + 8);
     float dx = (float)((s32)rd32(eye) - tx), dz = (float)((s32)rd32(eye + 8) - tz);
+    float dy = (float)((s32)rd32(eye + 4) - (s32)rd32(tgt + 4)), flat = sqrtf(dx * dx + dz * dz);
+    if (pitch != 0.0f && flat > 0.0f) {     /* swing the camera down behind the car, so it looks along the climb */
+        float cp = cosf(pitch), sp_ = sinf(pitch), k = (flat * cp + dy * sp_) / flat;
+        dy = dy * cp - flat * sp_;
+        dx *= k; dz *= k;
+    }
     float cs = cosf(s_cam_yaw), sn = sinf(s_cam_yaw);
     /* the turned eye goes in 16 bytes taken off the stack, below which the call itself runs */
     u32 sp = c->r[13], tmp = sp - 16u;
     wr32(tmp, (u32)(tx + (s32)lrintf(dx * cs + dz * sn)));
-    wr32(tmp + 4, rd32(eye + 4));
+    wr32(tmp + 4, (u32)((s32)rd32(tgt + 4) + (s32)lrintf(dy)));
     wr32(tmp + 8, (u32)(tz + (s32)lrintf(dz * cs - dx * sn)));
     c->r[13] = tmp;
     c->r[0] = tmp;

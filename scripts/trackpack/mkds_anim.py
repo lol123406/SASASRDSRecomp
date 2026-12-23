@@ -81,6 +81,19 @@ def slides(path, model):
     return out
 
 
+def flames(path, width=64, height=64):
+    """nsbta of a flame, which slides up and widens at the same time -> [(S scale, S shift, T shift)] per frame of its loop,
+    shifts in 1/16 texels."""
+    d = path.read_bytes()
+    base, frames, entries = _sets(d)
+    ch = struct.unpack_from('<10I', d, entries[0][1])
+    v = lambda k, f: _value(d, base, ch[k], ch[k+1], f)
+    out = [(v(0, f), -v(0, f) * v(6, f) * width * 16, math.fmod(v(8, f), 1) * height * 16) for f in range(frames)]
+    same = lambda a, b: abs(a[0] - b[0]) < 0.01 and abs(a[1] - b[1]) < 8 and abs((a[2] - b[2] + height * 8) % (height * 16) - height * 8) < 8
+    loop = next(n for n in range(2, frames + 1, 2) if frames % n == 0 and all(same(out[f], out[f % n]) for f in range(frames)))
+    return out[:loop]
+
+
 def swaps(path, model):
     """nsbtp -> {material index: (frames, [(frame, index of a material with that texture)])}; adds those materials."""
     if not path.exists():
@@ -136,3 +149,93 @@ def write_table(slides, swaps):
         for f, (t, p) in keys:
             out += struct.pack('<3I', f, t, p)
     return bytes(out)
+
+
+def joints(path, model):
+    """nsbca -> [model.nodes] per frame, or None without a file. Reads what NNS_G3dAnmCalcNsBca does: per node constant or sampled
+    translation, rotation (indices of packed matrices) and scale; what a node lacks comes from the model."""
+    if not path.exists():
+        return None
+    d = path.read_bytes()
+    u16, u32 = (lambda o: struct.unpack_from('<H', d, o)[0]), (lambda o: struct.unpack_from('<I', d, o)[0])
+    b = u32(16)
+    o = b + u32(b + 8 + u16(b + 14) + 4)
+    frames, count, rot3, rot5 = u16(o + 4), u16(o + 6), o + u32(o + 12), o + u32(o + 16)
+    s16 = lambda a, n: struct.unpack_from(f'<{n}h', d, a)
+
+    def matrix(i):
+        if i & 0x8000:                  # a +-1 and the 2x2 left over
+            a = rot3 + 6 * (i & 0x7FFF)
+            flags, (p, q) = u16(a), (v / 4096 for v in s16(a + 2, 2))
+            one = flags & 15
+            r0, r1 = (k for k in range(3) if k != one // 3)
+            c0, c1 = (k for k in range(3) if k != one % 3)
+            m = [[0.0] * 3 for _ in range(3)]
+            m[one // 3][one % 3] = -1.0 if flags & 16 else 1.0
+            m[r0][c0], m[r0][c1] = p, q
+            m[r1][c0], m[r1][c1] = -q if flags & 32 else q, -p if flags & 64 else p
+            return m
+        v = s16(rot5 + 10 * i, 5)
+        last = 0
+        for k in (4, 0, 1, 2, 3):
+            last = last << 3 | v[k] & 7
+        last = (last & 0x1FFF ^ 0x1000) - 0x1000
+        a, c = [(v[k] >> 3) / 4096 for k in range(3)], [(v[3] >> 3) / 4096, (v[4] >> 3) / 4096, last / 4096]
+        return [a, c, [a[1]*c[2] - a[2]*c[1], a[2]*c[0] - a[0]*c[2], a[0]*c[1] - a[1]*c[0]]]
+
+    def track(info, get):
+        """Samples every 1, 2 or 4 frames; past `last` one per frame."""
+        shift, last = info >> 30, info >> 16 & 0x1FFF
+
+        def at(f):
+            if not shift:
+                return get(f)
+            if f >= last:
+                return get((last >> shift) + (f & (1 << shift) - 1))
+            i, r = f >> shift, (f & (1 << shift) - 1) / (1 << shift)
+            return get(i) if not r else [x + (y - x) * r for x, y in zip(get(i), get(i + 1))]
+        return at
+
+    nodes = [[] for _ in range(frames)]
+    for n in range(count):
+        p = o + u16(o + 20 + 2 * n)
+        tag, p = u32(p), p + 4
+        name, move, rows, size, flags = model.nodes[tag >> 24 if tag >> 24 < len(model.nodes) else n]
+        T = [lambda f, v=v: [v] for v in move]
+        R, Z = (lambda f, v=[x for r in rows for x in r]: v), [lambda f, v=v: [v] for v in size]
+        if tag & 1:
+            T, R, Z = [lambda f: [0.0]] * 3, lambda f: [1, 0, 0, 0, 1, 0, 0, 0, 1], [lambda f: [1.0]] * 3
+        else:
+            def values(first, pair):
+                nonlocal p
+                out = []
+                for k in range(3):
+                    if tag >> first + k & 1:
+                        out.append(lambda f, v=struct.unpack_from('<i', d, p)[0] / 4096: [v])
+                    else:
+                        info, a, wide = u32(p), o + u32(p + 4), 2 if u32(p) & 1 << 29 else 4
+                        out.append(track(info, lambda i, a=a, wide=wide: [int.from_bytes(d[a + i*wide*pair:a + i*wide*pair + wide], 'little', signed=True) / 4096]))
+                    p += 8 if pair == 2 or not tag >> first + k & 1 else 4
+                return out
+            if tag & 2:
+                T = [lambda f: [0.0]] * 3
+            elif not tag & 4:
+                T = values(3, 1)
+            if tag & 0x40:
+                R = lambda f: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+            elif not tag & 0x80:
+                flat = lambda i: [x for r in matrix(i) for x in r]
+                if tag & 0x100:
+                    R = lambda f, v=flat(u32(p) & 0xFFFF): v
+                    p += 4
+                else:
+                    R = track(u32(p), lambda i, a=o + u32(p + 4): flat(u16(a + 2 * i)))
+                    p += 8
+            if tag & 0x200:
+                Z = [lambda f: [1.0]] * 3
+            elif not tag & 0x400:
+                Z = values(11, 2)
+        for f in range(frames):
+            r = R(f)
+            nodes[f].append((name, tuple(t(f)[0] for t in T), [r[:3], r[3:6], r[6:]], tuple(z(f)[0] for z in Z), flags))
+    return nodes

@@ -58,7 +58,7 @@ def check_objects(data, name):
         at = 16 + 8 * npiece + mo.OBJECT * i
         behaviour, piece = struct.unpack_from('<2I', table, at)
         track, phase, hit, *_, owner = struct.unpack_from('<3I4iI', table, at + 80)
-        assert behaviour <= mo.FACE and (piece < npiece or piece == 0xFFFF) and owner <= i, name
+        assert behaviour <= mo.PART and (piece < npiece or piece == 0xFFFF) and owner <= i, name
         assert hit & 15 <= mo.BOX and (hit >> 4 & 15) <= mo.CRUSH and hit >> 8 <= mo.GONE, name
         used += pieces[piece][1] - pieces[piece][0] + 60 if piece < npiece else 0
         ride, *_, first, n, corners = struct.unpack_from('<I3i3I', table, at + 120)
