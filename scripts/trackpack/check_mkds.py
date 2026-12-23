@@ -39,23 +39,32 @@ def check_anim(dl, table, name):
 
 
 def check_objects(data, name):
-    """The chunk of map objects (mkds_objects.write): empty room, pieces that are whole lists, placements."""
+    """The chunk of map objects (mkds_objects.write): empty room, pieces that are whole lists, placements, motions."""
+    mo = mk.mkds_objects
     length = struct.unpack_from('<I', data, 0x4B8)[0]
     dl, table = data[0x4BC:0x4BC + length], data[0x4BC + length:]
     magic, room, npiece, nobj = struct.unpack_from('<4I', table)
-    assert magic == mk.mkds_objects.MAGIC and struct.unpack_from('<I', data, mk.mkds_objects.MARK + 4)[0] == length, name
-    assert not any(dl[:room]) and len(table) == 16 + 8 * npiece + 80 * nobj and nobj, name
+    assert magic == mo.MAGIC and struct.unpack_from('<I', data, mo.MARK + 4)[0] == length, name
+    tracks = 16 + 8 * npiece + mo.OBJECT * nobj
+    assert not any(dl[:room]) and len(table) >= tracks and 0 < nobj <= mo.MOST, name
     pieces = list(struct.iter_unpack('<2I', table[16:16 + 8 * npiece]))
     for a, e in pieces:
         assert room <= a < e <= length and a % 4 == e % 4 == 0, name
         cmds = [cmd for _, cmd, _, _ in mk.m.gxdl.decode(dl[a:e])]
         assert cmds[0] == 0x2A and cmds.count(0x40) == cmds.count(0x41) > 0, name
-    used = 0
+    used, ends = 0, {tracks}
     for i in range(nobj):
-        behaviour, piece = struct.unpack_from('<2I', table, 16 + 8 * npiece + 80 * i)
-        assert behaviour <= mk.mkds_objects.SWAY and piece < npiece, name
+        at = 16 + 8 * npiece + mo.OBJECT * i
+        behaviour, piece = struct.unpack_from('<2I', table, at)
+        track, phase, hit, *_, owner = struct.unpack_from('<3I4iI', table, at + 80)
+        assert behaviour <= mo.FACE and piece < npiece and owner <= i, name
+        assert hit & 15 <= mo.BOX and (hit >> 4 & 15) <= mo.CRUSH and hit >> 8 <= mo.GONE, name
         used += pieces[piece][1] - pieces[piece][0] + 60
-    assert used <= room, name
+        if track:
+            steps, step, count, _ = struct.unpack_from('<4I', table, track)
+            assert track in ends and phase < steps and count == -(-steps // step), name
+            ends.add(track + 16 + 24 * count)
+    assert used <= room and max(ends) == len(table), name
 
 
 def check(mods, row):

@@ -50,5 +50,9 @@ int sasr_track_expansion_selected(void);
 void sasr_track_anim(uint32_t inst);
 /* Map objects (track_objects.c): builds the display list of a pack track's object chunk (file = its tNd). */
 void sasr_track_objects(uint32_t file, uint32_t tick);
+/* What the map objects do to a racer at this step; (nx, nz) points from the object to it. proof: nothing spins it out.
+ * Objects that give way when hit do so here. */
+enum { SASR_TOUCH_NONE, SASR_TOUCH_SPIN, SASR_TOUCH_SOLID, SASR_TOUCH_BUMP };
+int sasr_track_objects_touch(uint32_t racer, uint32_t tick, int proof, float *nx, float *nz);
 
 #endif

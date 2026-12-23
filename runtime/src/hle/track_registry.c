@@ -58,6 +58,7 @@ void O_020341F8(Cpu *c);
 void O_0203421C(Cpu *c);
 void O_02032468(Cpu *c);
 void O_02031D88(Cpu *c);
+void F_02028634(Cpu *c);
 
 static SasrTrackExpansion s_xp[SASR_TRACK_EXPANSIONS_MAX];
 static int s_nxp, s_scanned;
@@ -313,6 +314,10 @@ void O_01FFB00C(Cpu *c);
 #define R_GRAVITY 0x718u                /* added to the vertical speed every update (-0.18) */
 #define R_STICKY 0xB61u                 /* in a StickyTrack zone: gravity follows the track */
 #define R_GROUND 0x120u
+#define R_STAR 0x814u                   /* 1, 2: racers that hurt others and mind no trap (FUN_02035530), as while */
+#define R_PROOF_A 0x94Cu                /* one of these counts down */
+#define R_PROOF_B 0x958u
+#define SPIN_SPEED 0x8000u              /* what the game's traps pass to SpinOut */
 #define R_BOOST_TIME 0x854u             /* what the game's boost pad sets, see BOOST_FRESH */
 #define BOOST_FRESH 0x800u              /* FUN_0200E708 (BoostPad update) passes this to FUN_02028B70 */
 void F_02028B70(Cpu *c);                /* pad boost (racer, &time): speed, animation, sound */
@@ -542,6 +547,43 @@ static Ride *ride_panels(Cpu *c, u32 r)
     return 0;
 }
 
+/* Map objects in a racer's way. Spins it out as the game's own traps do (FUN_02035530 -> STRacer::SpinOut, FUN_02028634);
+ * walls and bumpers are left to the caller: (nx, nz) = the way out. */
+static int touch_objects(Cpu *c, u32 r, float *nx, float *nz)
+{
+    static struct { u32 racer, rest; } seen[16];
+    int a = 0;
+    while (a < 15 && seen[a].racer && seen[a].racer != r) a++;
+    seen[a].racer = r;
+    if (seen[a].rest) seen[a].rest--;
+    u32 star = rd32(r + R_STAR);
+    int proof = star == 1 || star == 2 || (s32)rd32(r + R_PROOF_A) > 0 || (s32)rd32(r + R_PROOF_B) > 0;
+    int what = sasr_track_objects_touch(r, anim_clock(), proof || seen[a].rest, nx, nz);
+    if (what != SASR_TOUCH_SPIN) {
+        if (what != SASR_TOUCH_NONE && getenv("SASR_LOG_HITS"))
+            SLOG_I("objects: racer %08X against a %s, speed %.1f, out %.2f %.2f", r, what == SASR_TOUCH_BUMP ? "bumper" : "wall",
+                   (s32)rd32(r + 0x8C4u) / 4096.0, *nx, *nz);
+        return what;
+    }
+    seen[a].rest = 90;
+    float to = (float)(s32)rd32(r + R_VEL) * *nx + (float)(s32)rd32(r + R_VEL + 8u) * *nz;
+    Cpu saved = *c;
+    c->r[13] -= 24;
+    u32 v = c->r[13];                   /* SpinOut mirrors the racer's way at this; hit from behind it keeps its way */
+    wr32(v, to < 0 ? (u32)(s32)(*nx * 4096.0f) : 0);
+    wr32(v + 4u, 0);
+    wr32(v + 8u, to < 0 ? (u32)(s32)(*nz * 4096.0f) : 0);
+    wr32(v + 12u, SPIN_SPEED);
+    c->r[0] = r;
+    c->r[1] = v;
+    c->r[2] = v + 12u;
+    c->r[14] = c->ret = saved.ret;      /* returns to C here */
+    F_02028634(c);
+    *c = saved;
+    if (getenv("SASR_LOG_HITS")) SLOG_I("objects: racer %08X spun out", r);
+    return what;
+}
+
 void hle_racer_handling(Cpu *c)
 {
     u32 r = c->r[0], state = rd32(r + R_JUMP_STATE);
@@ -552,11 +594,23 @@ void hle_racer_handling(Cpu *c)
         if (xp != s_panel_xp) load_panels(xp);
         u32 out = c->r[1];
         const Ride *fly = ride_panels(c, r);
+        float nx = 0, nz = 0;
+        int wall = touch_objects(c, r, &nx, &nz);
         /* Pack tracks carry the donor's gravity, else every crest of theirs becomes a flight into the next bend. */
         u32 own = rd32(r + R_GRAVITY);
         if (!rd8(r + 0x120u) && !rd8(r + R_STICKY)) wr32(r + R_GRAVITY, (u32)(s32)((float)(s32)own * s_xp[xp].gravity));
         O_01FFB00C(c);
         wr32(r + R_GRAVITY, own);
+        if (wall == SASR_TOUCH_SOLID || wall == SASR_TOUCH_BUMP) {
+            float vx = (float)(s32)rd32(r + R_VEL), vz = (float)(s32)rd32(r + R_VEL + 8u), to = vx * nx + vz * nz;
+            float want = (wall == SASR_TOUCH_BUMP ? 8.0f : 1.0f) * 4096.0f;
+            if (wall == SASR_TOUCH_SOLID && -0.3f * to > want) want = -0.3f * to;
+            if (to < want) {
+                vx += (want - to) * nx; vz += (want - to) * nz;
+                wr32(r + R_VEL, (u32)(s32)vx); wr32(out, (u32)(s32)vx);
+                wr32(r + R_VEL + 8u, (u32)(s32)vz); wr32(out + 8u, (u32)(s32)vz);
+            }
+        }
         if (fly) {
             float vx = (float)(s32)rd32(r + R_VEL), vz = (float)(s32)rd32(r + R_VEL + 8u), v = sqrtf(vx * vx + vz * vz);
             /* MKDS: the limit falls by 5% a step down to the pad's. A slow kart gets there on its own; racers here take

@@ -353,8 +353,9 @@ def material_texscale(d_raw, mat):
 LIGHT = norm((0.35, -1.0, 0.45))
 
 
-def mesh_prims(dl, up_scale, tscale, dif, amb):
-    """A mesh's display list -> primitives [(type, [(pos, (s, t), rgb555)])] in model space."""
+def mesh_prims(dl, up_scale, tscale, dif, amb, lit=lambda nrm: -dot(LIGHT, nrm)):
+    """A mesh's display list -> primitives [(type, [(pos, (s, t), rgb555)])] in model space.
+    lit: share of the diffuse colour that a normal gets."""
     prims, cur = [], None
     tc, nrm, col = (0, 0), (0.0, 1.0, 0.0), None
     x = y = z = 0
@@ -386,7 +387,7 @@ def mesh_prims(dl, up_scale, tscale, dif, amb):
             else:
                 x += gxdl.s10(p[0] & 0x3FF); y += gxdl.s10((p[0] >> 10) & 0x3FF); z += gxdl.s10((p[0] >> 20) & 0x3FF)
             if col is None:                            # bake the hardware light into a vertex colour
-                k = max(0.0, -dot(LIGHT, nrm))
+                k = max(0.0, lit(nrm))
                 c = [min(31, round(a + d * k)) for a, d in zip(amb, dif)]
                 vcol = c[0] | c[1] << 5 | c[2] << 10
             else:

@@ -591,7 +591,7 @@ def convert(job):
     nav, points = navigation(s, floors, scale, [(t, n) for t, n, k in faces if k == LOOP])
     line = [mul(p, 1/scale) for p in points]
     faces = pits(faces, line)
-    props = mkds_objects.collect(folder, s)
+    props = mkds_objects.collect(folder, s, DONORS)
     faces += mkds_objects.walls(props, DONORS)
     leaps = pad_jumps(faces, line, floors)
     tris = []

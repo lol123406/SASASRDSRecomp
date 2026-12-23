@@ -189,15 +189,27 @@ built-in menus: regenerate.)
   - Trunks and pipes that MKDS gives a cylinder (`MapObj/grpconf.tbl`: kind, view radius, draw distance, shape, size) are walls in `tc`.
   - Reference for the rest: SMarioMan/mkds. Kind table 0x0216B268 (kind, descriptor, argument; descriptor +0x04 size, init, kind data,
     3 draw lists, update list), `src/Main/Unknown/code_020d2dec.c` (CreateMapObject), names `Init/Draw/Update<Thing>`.
-  - Left: everything that moves or hurts (cars and buses 195/19a/19c, Thwomps 193, Goombas 191, moles 199, Cheep Cheeps
-    19b, crabs 1ac, snowmen 19d, rocks 192/1b1, Chain Chomps 196/1a5, piranha plants 1a6/1aa, bubbles 198, burners 1a4, crates 67,
-    pinballs 1b0/1b3, bumpers 1a8, flippers 1a9, Monty holes 1a7, bats 1a0, pokeys 1b2, sun 1ad, walking trees 1a3, second hand/pendulum
-    cd/cf, airships 158, RainStar 154), swinging of chandelier and pictures (.nsbca), moving platforms, sounds.
+- **Map objects, second part: moving hazards (2026-12-22, host-verified, not yet on a device; app and packs must be updated together):**
+  - `scripts/trackpack/mkds_motion.py` replays each MKDS hazard step by step (both games run 60 a second) and stores its loop as keys;
+    `mkds_objects.py` says which model, motion, shape and effect each kind gets; `track_objects.c` plays the keys and tests racers.
+    What is random in MKDS uses a fixed seed and a long loop. Table magic is now `'TOB2'`: an app and a pack of different age show no objects.
+  - Done: cars, buses, trucks (with tyres), Thwomps, Goombas, rocks and snowballs, moles, Cheep Cheeps, snowmen, bubbles, burners, piranha
+    plants with fireballs, crabs, Chain Chomps, Bullet Bills, pinballs, bumpers, fire bars, pokeys, walking trees, airships, manholes, crates.
+  - Contact (`touch_objects`, track_registry.c): SPIN calls the game's own spin-out (0x02028634, speed 0x8000 as its traps do), then
+    90 updates of rest per racer; stars and shields protect. SOLID and BUMP change the velocity. CRUSH (Thwomp) spins those
+    below it while it falls, else it is a wall. Goombas, snowmen, crates and the like give way and come back.
+  - Light: `lamp` + `GLOW` = MKDS's camera light and its emission 0x294A (func_02084968) as fixed vertex colours.
+  - Checked on host: AI races on all 32 tracks, progress close to the old pack's where compared; the pause stops the objects.
+    Seen in races: spin-outs, Thwomps as walls, bumpers. Not seen: a Thwomp landing on a racer, crates breaking, walking trees as walls.
+  - `SASR_LOG_HITS=1` logs contacts. The `-dbgdrive` player can get stuck on koopa (it cuts corners), with the older pack too.
+  - Left: moving platforms (gears cb/ce, blocks ca, bridge cc, d0/d1/d2), second hand/pendulum cd/cf, flippers 1a9, ghosts 13d/13b,
+    bats 1a0/19f, coffin 19e, seagulls 139, Bakubaku 13c, the sun's fireballs and movement, Chain Chomp lunges, .nsbca swings (chandelier,
+    pictures), object shadows, sliding flame textures, spinning tyres, object sounds.
 - **Broken CTGP courses (seen 2026-12-22, older than the skies):** ct_41, 4a, 52, 65, 7b, 7e, 84 show missing or turned
   roads. Likely cause: course models of several nodes, whose transforms `render()` ignores; `mkds_sky.parts()` already walks them.
   Also, with all five CTGP packs in one mod folder (75 tracks) several `-dbgtrack` names load a native track; one pack at a time works.
 - Limits include one CPU route, standard SASR laps, generic road friction (no offroad slowdown), no
-  moving map objects or hazards. Battle, mission, credits and duplicate D archives are outside these packs.
+  moving platforms. Battle, mission, credits and duplicate D archives are outside these packs.
 - Verified all 115 packages structurally. Host software run with `-fixedrtc -nosave` and
   `build/turbine_input.txt` extended to `10400:A:9000` finished Figure-8 Circuit in 1:38.866
   and reached lap 3 on CTGP 37 by frame 14500. Contact sheets are in `build/mkds_nitro.png`

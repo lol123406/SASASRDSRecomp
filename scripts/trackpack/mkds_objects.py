@@ -7,15 +7,27 @@ a table. The chunk goes through the game's texture remap like any other. Behavio
 import functools
 import math
 import struct
+from collections import namedtuple
 
 import mkds_anim
+import mkds_motion as mo
 import mkds_sky
 import mmkr_convert as m
 from mmkr_convert import FX, mul
 
-MAGIC = 0x4A424F54          # 'TOBJ'
-MARK = 0x41C                # tNd header: 'TOBJ', offset of the table in the list (last material entry, never used)
-STILL, CARD, WATER, SWAY = range(4)     # track_objects.c
+MAGIC = 0x32424F54          # 'TOB2'
+MARK = 0x41C                # tNd header: magic, offset of the table in the list (last material entry, never used)
+STILL, CARD, WATER, SWAY, FACE = range(5)       # track_objects.c; FACE turns to the camera on every axis
+SPHERE, POST, BOX = 1, 2, 3             # hit shapes: radius; radius and half height; half sizes along the object's axes
+SPIN, SOLID, BUMP, CRUSH = 1, 2, 3, 4   # what they do to a racer; CRUSH spins those below it and stops the others
+KNOCKED, FLAT, BROKEN, HEAD, GONE = 1, 2, 3, 4, 5       # what becomes of the object, for Hit.back steps (0: for good)
+Hit = namedtuple('Hit', 'shape does fate back size lift')       # size and lift (centre above the position): MKDS units
+Prop = namedtuple('Prop', 'kind file behaviour pos axes variant params poses first step hit owner',
+                  defaults=((), None, 0, 4, None, 0))
+# poses: one loop of the motion (mkds_motion), first: steps before it starts, step: how far apart its samples may be;
+# owner: how many objects back the one is whose hits this one shares
+OBJECT = 112                # bytes of a placement in the table
+MOST = 160                  # placements per course (track_objects.c)
 LIMIT = 7.9                 # largest vertex coordinate in a list
 
 # kind -> (model, behaviour). Cards turn about their vertical to the camera (func_020e6cbc).
@@ -46,11 +58,12 @@ def sizes(donors):
 
 
 def rows(s):
-    """OBJI -> (kind, position, rotation in degrees, scale, first parameter)."""
+    """OBJI -> (kind, position, rotation in degrees, scale, path, parameters)."""
     d = s[b'OBJI']
     for i in range(0, len(d) - 59, 60):
         v = [x / FX for x in struct.unpack_from('<9i', d, i)]
-        yield struct.unpack_from('<H', d, i + 36)[0], tuple(v[:3]), tuple(v[3:6]), tuple(v[6:9]), struct.unpack_from('<i', d, i + 40)[0]
+        yield struct.unpack_from('<H', d, i + 36)[0], tuple(v[:3]), tuple(v[3:6]), tuple(v[6:9]), \
+            *(lambda p, *q: (p, q))(*struct.unpack_from('<h8h', d, i + 38))
 
 
 def turned(rot, size):
@@ -65,33 +78,165 @@ def turned(rot, size):
     return out
 
 
-def collect(folder, s):
-    """-> [(kind, file, behaviour, position, axes, texture variant, parameters)] in MKDS units, drawing order."""
+def collect(folder, s, donors):
+    """-> [Prop] in MKDS units, drawing order."""
     out = []
     has = lambda f: (folder / 'MapObj' / (f + '.nsbmd')).exists()
-    for n, (kind, pos, rot, size, param) in enumerate(rows(s)):
+    ways = mo.paths(s)
+    for n, (kind, pos, rot, size, path, param) in enumerate(rows(s)):
         flat = [(size[0], 0, 0), (0, size[1], 0), (0, 0, size[2])]
         if kind in SCENERY and has(SCENERY[kind]):
             up = LIFT.get(kind, 0) * size[1]
-            out.append((kind, SCENERY[kind], CARD, (pos[0], pos[1] + up, pos[2]), flat, param if kind == 0x134 else 0, ()))
+            out.append(Prop(kind, SCENERY[kind], CARD, (pos[0], pos[1] + up, pos[2]), flat, param[0] if kind == 0x134 else 0))
         elif kind in MODELS and has(MODELS[kind]):
-            out.append((kind, MODELS[kind], STILL, (pos[0], pos[1] + LIFT.get(kind, 0), pos[2]), turned(rot, size), 0, ()))
+            out.append(Prop(kind, MODELS[kind], STILL, (pos[0], pos[1] + LIFT.get(kind, 0), pos[2]), turned(rot, size), 0))
         elif kind == 0x157 and has('TownMonte'):        # figures by the road that bounce and lean to and fro
-            out.append((kind, 'TownMonte', SWAY, pos, flat, n * 7 % 3, (n * 11 % 54,)))
+            out.append(Prop(kind, 'TownMonte', SWAY, pos, flat, n * 7 % 3, (n * 11 % 54,)))
         elif kind in WATERS:
             name, high, low, a, c, behind, frames, up, down, _, _ = WATERS[kind]
             for part, radius, angle in (('A', a, 0), ('C', c, behind)):
                 if has(f'{name}_water{part}'):
-                    out.append((kind, f'{name}_water{part}', WATER, (pos[0], (high + low) / 2, pos[2]), flat, 0,
-                                (radius, (high - low) / 2, angle, frames, up, down)))
+                    out.append(Prop(kind, f'{name}_water{part}', WATER, (pos[0], (high + low) / 2, pos[2]), flat, 0,
+                                    (radius, (high - low) / 2, angle, frames, up, down)))
+        else:
+            out += [p for p in hazard(kind, pos, rot, size, ways[path] if 0 <= path < len(ways) else None, param, n,
+                                      sizes(donors).get(kind, (0, (0, 0, 0))), ways) if has(p.file)]
     return out
+
+
+# func_020e1f54's tables: half width, height, half length; tyres' width, height, distance from the middle, size
+VEHICLES = {0x195: ('bus_a', (21, 55, 55), (0x16333, 0x7800, 0x1F000, 0x2000)), 0x19A: ('car_a', (12, 20, 21), (0xC4CC, 0x4333, 0xB000, 0x1000)),
+            0x19C: ('truck_a', (13, 40, 33), (0xD999, 0x4B33, 0x14000, 0x1333))}
+STRIDE = 0, 5, 10, 15           # kuribo.nsbtp
+
+
+def hazard(kind, pos, rot, size, path, param, n, group, ways):
+    """Things that move or hurt -> [Prop]. A path's points are absolute, so what follows one has no position."""
+    zero = (0.0, 0.0, 0.0)
+    flat = [(size[0], 0, 0), (0, size[1], 0), (0, 0, size[2])]
+    one = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    shape, (a, b, c) = group
+    post = lambda does, fate=0, back=0, lift=0: Hit(POST, does, fate, back, (a * size[0], b * size[1], 0), lift)
+    orb = lambda does, fate=0, back=0: Hit(SPHERE, does, fate, back, (a * size[0], 0, 0), 0)
+    prop = lambda file, behaviour, at=zero, axes=flat, variant=0, **k: Prop(kind, file, behaviour, at, axes, variant, **k)
+    if kind in VEHICLES and path:
+        file, (x, y, z), _ = VEHICLES[kind]
+        poses, when = mo.drive(path, param[0])
+        hit = Hit(BOX, SPIN, 0, 0, (x * size[0], y * size[1] / 2, z * size[2]), y * size[1] / 2)
+        return [prop(file, STILL, variant=max(param[2], 0), poses=poses, first=-when.get(param[1], 0), step=6, hit=hit)]
+    if kind == 0x193 and path:
+        return [prop('dossun', STILL, axes=turned(rot, size), poses=mo.thwomp(path, param[1], param[0], size[1]), step=2, hit=post(CRUSH))]
+    if kind == 0x191 and path:
+        poses = mo.goomba(path, param[0], param[3], STRIDE)
+        return [prop('kuribo', CARD, poses=poses, step=5, hit=post(SPIN, FLAT, 300 if not param[1] else 0))]
+    if kind in (0x192, 0x1B1) and path:
+        poses, first = mo.rock(path, param, size[1])
+        return [prop('rock' if kind == 0x192 else 'rock2', STILL, axes=one, poses=poses, first=first, step=4,
+                     hit=Hit(SPHERE, SPIN, 0, 0, (a, 0, 0), 0))]
+    if kind == 0x19D:                   # snowman: hits go to the lower ball, the head falls and comes back
+        return [prop('sman_bottom', CARD, pos, hit=post(SPIN, BROKEN, 300)),
+                prop('sman_top', CARD, (pos[0], pos[1] + size[1] * 15.2, pos[2]), params=(0, size[1] * 13.2), owner=1,
+                     hit=Hit(0, 0, HEAD, 300, zero, 0))]
+    if kind == 0x199:
+        poses, first = mo.mole(param[1], param[0])
+        return [prop('choropu', FACE, pos, poses=poses, first=first, step=3, hit=orb(SPIN, KNOCKED, 300))]
+    if kind == 0x19B:
+        return [prop('pukupuku', FACE, pos, axes=[(size[0] * (-1 if n & 1 else 1), 0, 0), *flat[1:]], poses=mo.cheep(n, size[1]), step=4,
+                     hit=orb(SPIN, KNOCKED, 300))]
+    if kind == 0x198:
+        return [prop('mkd_ef_bubble', FACE, pos, poses=mo.bubble(param[0]), first=n * 37 % 120, step=3, hit=orb(SPIN))]
+    if kind == 0x1A4:
+        poses, first, at = mo.burner(param[0], param[1]), param[2], pos
+        if path:                        # steady ones that wander
+            f, poses, at, goal = mo.Follower(path, param[3] / 100), [], zero, path.count * (1 if path.wraps else 2)
+            while goal:
+                goal -= f.advance()
+                poses.append(mo.pose(*f.line))
+        return [prop('mkd_ef_burner', CARD, at, poses=poses, first=first, step=4, hit=post(SPIN, lift=-b * size[1]))]
+    if kind == 0x1A6:
+        return [prop('ob_pakkun_sf', CARD, (pos[0], pos[1] + size[1] * 10, pos[2]), hit=post(SPIN, KNOCKED),
+                     poses=[mo.pose(texture=k // 16) for k in range(32)], step=16, first=n % 32)]
+    if kind == 0x1AA:
+        lanes = [ways[i] for i in param[:7] if 0 <= i < len(ways)]
+        turns, balls = mo.piranha(pos, rot[1], lanes, n)
+        top = pos[0], pos[1] + 70, pos[2]
+        ball = Hit(SPHERE, SPIN, 0, 0, (15, 0, 0), 0)
+        return [prop('PakkunBody', CARD, pos), prop('PakkunZHead', FACE, top),
+                prop('PakkunMouth', STILL, top, turned(rot, size), poses=turns, step=15)] + \
+               [prop('FireBall', FACE, axes=one, poses=p, step=3, hit=ball) for p in balls]
+    if kind == 0x1AC and path:
+        poses = mo.crab(path, n)
+        return [prop('crab', CARD, poses=poses, step=8, hit=orb(SPIN, KNOCKED, 300)), prop('crab_hand', CARD, poses=poses, step=8, owner=1,
+                                                                                         hit=Hit(0, 0, KNOCKED, 300, zero, 0))]
+    if kind == 0x1A5 and path:
+        return [prop('wanwan', STILL, poses=mo.chomp(path, param[0], size[1]), step=3, hit=orb(SPIN))]
+    if kind == 0x196:
+        poses, links = mo.tethered(param[0], size[1]), 8
+        out = [prop('wanwan', STILL, pos, poses=poses, step=3, hit=orb(SPIN)), prop('wanwan_kui', CARD, pos, one)]
+        for i in range(1, links):
+            k = i / links
+            out.append(prop('wanwan_chain', FACE, pos, one, step=6,
+                            poses=[mo.pose(x * k, 5 + max(y - 5, 0) * k * k, z * k) for x, y, z, *_ in poses]))
+        return out
+    if kind == 0x154:
+        return [prop('RainStar', STILL, pos, poses=[mo.pose(yaw=1.5 * k) for k in range(240)], step=60)]
+    if kind == 0x158 and path:
+        return [prop('airship', STILL, poses=mo.airship(path, param[0]), step=15)]
+    if kind == 0x1A1 and path:
+        cannon, shots = mo.bullet(path)
+        ahead = turned(rot, (1, 1, 1))[2]
+        out = [prop('NsKiller1', STILL, axes=turned(rot, size), poses=cannon, step=8)]
+        for lane in range(4):           # a bullet flies 600 steps: each lane has every fourth
+            poses = [None] * len(cannon)
+            for t, at in shots[lane::4]:
+                for k in range(560):
+                    poses[(t + k) % len(poses)] = mo.pose(*mo.add(mo.add(at, (0, 42, 0)), mo.mul(ahead, 6 * k)))
+            if any(poses):
+                out.append(prop('NsKiller2', STILL, axes=turned(rot, (1, 1, 1)), poses=poses, step=10, hit=Hit(SPHERE, SPIN, 0, 0, (15, 0, 0), 0)))
+        return out
+    if kind in (0x1B0, 0x1B3) and (path or kind == 0x1B3):
+        big = 4                         # data_02167974
+        poses, first = mo.ball(path, param, [], n) if path else (None, 0)
+        return [prop('IronBall', FACE, zero if path else (pos[0], pos[1] + 40, pos[2]), mo_scale(big), poses=poses, first=first, step=3,
+                     hit=Hit(SPHERE, SPIN, 0, 0, (40, 0, 0), 0) if path else None)]
+    if kind == 0x1A8:
+        return [prop('bound', STILL, pos, turned(rot, size), poses=[mo.pose(texture=k // 15) for k in range(30)], step=15,
+                     hit=Hit(POST, BUMP, 0, 0, (10 * size[0], 10 * size[1], 0), 10 * size[1]))]
+    if kind == 0x1AF:
+        axes = turned(rot, (1, 1, 1))
+        return [prop('fireball2', FACE, pos, poses=p, first=f, step=max(2, len(p) // 40), hit=Hit(SPHERE, SPIN, 0, 0, (15, 0, 0), 0))
+                for p, f in mo.firebar(param[0], param[1], param[2], param[3], axes)]
+    if kind == 0x1B2 and path:
+        out = []
+        for i in range(4):
+            poses = [p[:3] + (side,) + p[4:] for p, side in mo.pokey(path, param[0], i)]
+            hit = Hit(POST, SPIN, KNOCKED, 300 if not param[1] else 0, (a * size[0], b * size[1] / 2, 0), b * size[1] / 2)
+            out.append(prop('sanbo_h' if i == 3 else 'sanbo_b', FACE, axes=one, poses=poses, step=5, owner=i,
+                            hit=hit if not i else hit._replace(shape=0)))
+        return out
+    if kind == 0x1AD and path:
+        return [prop('sun', FACE, path.points[0].pos)]
+    if kind == 0x1A3 and path:
+        return [prop('move_tree', CARD, poses=mo.walker(path, param[0]), step=15, hit=post(SOLID, lift=b * size[1] / 2))]
+    if kind == 0x1A7:
+        poo, lid = mo.manhole(param[0], n)
+        return [prop('hole', STILL, pos), prop('poo', CARD, pos, poses=poo, step=5, hit=Hit(BOX, SPIN, 0, 0, (12, 7, 12), 0)),
+                prop('cover', STILL, pos, poses=lid, step=5)]
+    if kind == 0x67:
+        return [prop('woodbox1', STILL, (pos[0], pos[1] + 10 * size[1], pos[2]), turned(rot, size),
+                     hit=Hit(BOX, SOLID, GONE, 300, tuple(10 * k for k in size), 0))]
+    return []
+
+
+def mo_scale(k):
+    return [(k, 0, 0), (0, k, 0), (0, 0, k)]
 
 
 def walls(objects, donors, sides=6):
     """The trunks as collision walls, MKDS units: only things that stand still and that MKDS gives a cylinder."""
-    for kind, _, behaviour, pos, axes, _, _ in objects:
+    for kind, _, behaviour, pos, axes, *_ in objects:
         shape, xyz = sizes(donors).get(kind, (0, ()))
-        if behaviour != CARD or shape != 2:
+        if behaviour != CARD or shape != 2 or kind not in SCENERY:
             continue
         r, h = xyz[0] * axes[0][0], xyz[1] * axes[1][1]
         base = pos[1] - LIFT.get(kind, 0) * axes[1][1]
@@ -118,45 +263,86 @@ def load(folder, file):
     return model, textures, palettes, swaps
 
 
+GLOW = 10       # func_02084968: emission 0x294A
+
+
+def lamp(n):
+    """DrawRaceWorld lights map objects along the view, slanting down. Colours are fixed here, so a wall gets what it has on average
+    while it faces the camera."""
+    return max(0.0, 0.7 * n[1]) + 0.5 * math.hypot(n[0], n[2])
+
+
+def meshes_of(folder, file, letters, images, pals):
+    """-> ([(material, primitives)], {place in that list: [materials of the variants]})."""
+    model, textures, palettes, swaps = load(folder, file)
+    mats, oimages, opals = m.materials(model, textures, palettes, 16, solid=True)
+    if None in mats:
+        raise ValueError(f'{file}: missing texture')
+    letter = next(letters)
+    for mat in mats:
+        mat['tex'], mat['pal'] = letter + mat['tex'][1:], letter + mat['pal'][1:]
+        if 'water' in file:         # polygon IDs 1 and 2 in MKDS: each sheet covers itself once, C shows over A
+            mat['poly_attr'] = mat['poly_attr'] & ~0x3F000000 | (0x31 if file.endswith('A') else 0x32) << 24
+    images += [(letter + n[1:], *rest) for n, *rest in oimages]
+    pals += [(letter + n[1:], d) for n, d in opals]
+    meshes, turns = [], {}
+    for mi, me, axes, at in mkds_sky.parts(model):
+        mat = mats[mi]
+        place = lambda p: tuple(sum(p[r] * axes[r][c] for r in range(3)) + at[c] * 16 for c in range(3))
+        prims = m.mesh_prims(model.meshes[me].dl, model.up_scale * 16, mat['tscale'], mat['dif'], [a + GLOW for a in mat['amb']], lamp)
+        if mi in swaps:
+            turns[len(meshes)] = [mats[k[1]] for k in swaps[mi][1]]
+        meshes.append((mat, [(typ, [(place(p), st, c) for p, st, c in vs]) for typ, vs in prims]))
+    return meshes, turns
+
+
+def tyres(folder, letters, images, pals, spec):
+    """func_020e2a74: one mesh is the pair of an axle."""
+    wide, high, far, size = (v / FX for v in spec)
+    base, _ = meshes_of(folder, 'car_tire', letters, images, pals)
+    return [(mat, [(typ, [((p[0] * wide, p[1] * size + high, p[2] * size + z), st, c) for p, st, c in vs]) for typ, vs in prims])
+            for z in (far, -far) for mat, prims in base]
+
+
+def samples(poses, step, scale, card):
+    """A motion as the port reads it: {steps, steps between samples, samples, 0}, then x, y, z (fx32, world), yaw (cards: shift
+    to the side, 1/64 units), pitch, roll (65536 a turn), width (0: hidden), height (fx12), texture."""
+    angle = lambda a: (round(a * 65536 / 360) + 0x8000 & 0xFFFF) - 0x8000
+    keys = poses[::step]
+    out = bytearray(struct.pack('<4I', len(poses), step, len(keys), 0))
+    for k in keys:
+        x, y, z, yaw, pitch, roll, wide, high, texture = k or mo.pose(wide=0)
+        out += struct.pack('<3i6h', *(round(v * scale * FX) for v in (x, y, z)), round(yaw * scale * 64) if card else angle(yaw),
+                           angle(pitch), angle(roll), round(wide * FX), round(high * FX), texture)
+    return bytes(out)
+
+
 def write(objects, folder, scale, images, pals, letters):
     """-> (tNd, tNm) of the objects' chunk; adds their textures to images and pals."""
     batches, models, spans = [], {}, []
-    for file in dict.fromkeys(o[1] for o in objects):
-        model, textures, palettes, swaps = load(folder, file)
-        mats, oimages, opals = m.materials(model, textures, palettes, 16, solid=True)
-        if None in mats:
-            raise ValueError(f'{file}: missing texture')
-        letter = next(letters)
-        for mat in mats:
-            mat['tex'], mat['pal'] = letter + mat['tex'][1:], letter + mat['pal'][1:]
-            if 'water' in file:         # polygon IDs 1 and 2 in MKDS: each sheet covers itself once, C shows over A
-                mat['poly_attr'] = mat['poly_attr'] & ~0x3F000000 | (0x31 if file.endswith('A') else 0x32) << 24
-        images += [(letter + n[1:], *rest) for n, *rest in oimages]
-        pals += [(letter + n[1:], d) for n, d in opals]
-        meshes = []
-        for mi, me, axes, at in mkds_sky.parts(model):
-            mat = mats[mi]
-            place = lambda p: tuple(sum(p[r] * axes[r][c] for r in range(3)) + at[c] * 16 for c in range(3))
-            prims = m.mesh_prims(model.meshes[me].dl, model.up_scale * 16, mat['tscale'], mat['dif'], mat['amb'])
-            meshes.append((mi, mat, [(typ, [(place(p), st, c) for p, st, c in vs]) for typ, vs in prims]))
-        reach = max(abs(c) for _, _, prims in meshes for _, vs in prims for v in vs for c in v[0])
+    wheels = {file: spec for file, _, spec in VEHICLES.values()}
+    for file in dict.fromkeys(o.file for o in objects):
+        meshes, turns = meshes_of(folder, file, letters, images, pals)
+        if file in wheels:
+            meshes += tyres(folder, letters, images, pals, wheels[file])
+        reach = max(abs(c) for _, prims in meshes for _, vs in prims for v in vs for c in v[0])
         size = 2.0 ** math.ceil(math.log2(max(reach, 1) / LIMIT))
-        count = max([len(keys) for _, keys in swaps.values()] or [1])
+        count = max([len(mats) for mats in turns.values()] or [1])
         variants = []
         for v in range(count):
             first = len(batches)
-            for mi, mat, prims in meshes:
-                if mi in swaps:
-                    keys = swaps[mi][1]
-                    mat = mats[keys[min(v, len(keys) - 1)][1]]
+            for i, (mat, prims) in enumerate(meshes):
+                if i in turns:
+                    mat = turns[i][min(v, len(turns[i]) - 1)]
                 batches.append((mat, [(typ, [(mul(p, 1 / size), st, c) for p, st, c in vs]) for typ, vs in prims]))
             variants.append((first, len(batches)))
         models[file] = len(spans), count, size, reach
         spans += variants
-    # room for the list the port builds: 14 words of matrix per object + its pieces
+    # room for the list the port builds: 15 words of matrix per object + its pieces
     words = lambda file: max(sum(batch_words(b) for b in batches[a:e]) for a, e in spans[models[file][0]:models[file][0] + models[file][1]])
-    room = sum(15 + words(o[1]) for o in objects) + 1
-    far = [max(abs(c) for c in o[3]) + models[o[1]][3] * max(math.hypot(*a) for a in o[4]) + (o[6][0] if o[2] == WATER else 0) for o in objects]
+    room = sum(15 + words(o.file) for o in objects) + 1
+    far = [max(abs(c) for c in o.pos) + models[o.file][3] * max(math.hypot(*a) for a in o.axes) + (o.params[0] if o.behaviour == WATER else 0)
+           + max((max(abs(c) for c in p[:3]) for p in o.poses or () if p), default=0) for o in objects]
     edge = max(far) * scale
     starts = []
     dl, remap, _, _ = m.write_tnd(batches, 0, room=room, starts=starts, bounds=((-edge,) * 3, (edge,) * 3))
@@ -170,16 +356,29 @@ def write(objects, folder, scale, images, pals, letters):
     table = bytearray(struct.pack('<4I', MAGIC, room * 4, len(spans), len(objects)))
     for a, e in spans:
         table += struct.pack('<2I', starts[a], starts[e])
-    for kind, file, behaviour, pos, axes, variant, params in objects:
-        first, count, size, _ = models[file]
-        table += struct.pack('<2I', behaviour, first + variant % count)
-        table += struct.pack('<12i', *(round(c * scale * FX) for c in pos), *(round(c * size * scale * FX) for a in axes for c in a))
-        if behaviour == WATER:
+    motions, at = {}, len(table) + OBJECT * len(objects)
+    for i, o in enumerate(objects):
+        first, count, size, _ = models[o.file]
+        table += struct.pack('<2I', o.behaviour, first + o.variant % count)
+        table += struct.pack('<12i', *(round(c * scale * FX) for c in o.pos), *(round(c * size * scale * FX) for a in o.axes for c in a))
+        params = o.params
+        if o.behaviour == WATER:
             params = [round(p * scale * FX) for p in params[:2]] + list(params[2:])
+        hit = o.hit or Hit(0, 0, 0, 0, (0, 0, 0), 0)
+        if o.hit:
+            params = hit.back, round((list(params) + [0, 0])[1] * scale * FX)
         table += struct.pack('<6i', *(list(params) + [0] * 6)[:6])
+        track = 0
+        if o.poses:
+            data = samples(o.poses, o.step, scale, o.behaviour in (CARD, FACE))
+            if data not in motions:
+                motions[data] = at + sum(map(len, motions))
+            track = motions[data]
+        table += struct.pack('<3I4iI', track, -o.first % len(o.poses) if track else 0, hit.shape | hit.does << 4 | hit.fate << 8,
+                             *(round(c * scale * FX) for c in hit.size), round(hit.lift * scale * FX), i - o.owner)
     dl = bytearray(dl)
     struct.pack_into('<2I', dl, MARK, MAGIC, length)
-    return bytes(dl) + bytes(table), remap
+    return bytes(dl) + bytes(table) + b''.join(motions), remap
 
 
 def batch_words(batch):
