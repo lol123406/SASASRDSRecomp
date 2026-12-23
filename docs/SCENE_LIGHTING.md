@@ -108,7 +108,24 @@ User's art direction: it must fit the low-fidelity DS picture and **not** look l
 - Measuring: `NV_timer_query` = GPU time per pass, without glFinish.
 - Use them as optional paths; Adreno/Mali equivalents exist for most (ES 3 core, `EXT_shader_framebuffer_fetch`).
 
+## Boost flames, night, bloom (2026-12-23, user request)
+- **Boost flames are lights** (`read_flames` in `hle/scene_light.c`, every track, whenever LIGHTING is on). The game's `0x0202D9C8` (racer) sets
+  the flame from the drift charge racer+0x85C against Boost Time 1..3 (+0x720/724/728) and the boost state +0x814: size +0x77C (fx32; 1 and 2
+  blue, 4 amber, 6 red), colour +0x796 (BGR555, eased). Racers: pointers from `0x027E0074`, count race+0x774, vtable 0x0210592C. Read only.
+  At most 2 of the 4 lights are flames; a lamp fades out before a flame takes its place (`share_flames`, 6 ticks each way).
+- **MOOD NIGHT** (`video.mood`, host `-night`, `debug.sasr.night=1`; needs LIGHTING): ambient at 0.24 in the track's tint, lamps x1.45 (warm ones
+  x1.1 and paler). Sunny courses and those without a light file: moonlight 0.42, and pale surfaces (sky, snow, road: `keep`) at half; lamps on
+  dark tracks keep their full brightness.
+- **BLOOM** (`video.bloom`, host `-bloom PERCENT`, `debug.sasr.bloom`; also works with LIGHTING OFF): `platform/gl/bloom_draw.c`. Bright pass to a
+  picture ~180 lines high (same glow width at every resolution), blurred, and once more at 1/4 of that; one full-screen pass adds both. Strength 80,
+  down to 45 % of that by daylight.
+  - Prototype problems, both solved at the cause: *shimmer around upright lamps* = the wide picture was reduced with a vertical blur only, reading one
+    column in four; now whole aligned blocks (frame-to-frame jitter within 3 % of a 2560x1440 reference, prototype 40 % above it).
+    *Popups, pause menu, item warnings glowed* = they are GXP_SCREEN polygons the game sends first; `build_3d` moves them behind the scene's
+    translucent ones when bloom is on, and the glow goes in between.
+- Checked on host: options off = pixel-identical (DS and APK models), state hashes the same in every mode, LOW vs HIGH mean 0.1-0.8 of 255, with
+  the shiny mode, menu rows. Flame stages seen with shortened Boost Times (test build). **Not on devices: speed on the Shield unknown.**
+
 ## Next
-1. User likes the lights-only look (ambient 0.1 test pictures, 2026-12-23): a "night" variant = ambient scaled to about 0.24,
-gain x1.45 looked good and stayed readable; not built in. 2. Measure the 12 new tracks and lit APK models on devices. 3. Lights from boosts / items; racer
-shadow map; glow. 4. Shield: indexed vertices for the second pass (a smaller light buffer was tried: no gain).
+1. Measure bloom, night and flames, the 12 new tracks and lit APK models on Shield and Thor. 2. Lights from items; racer
+shadow map. 3. Shield: indexed vertices for the second pass (a smaller light buffer was tried: no gain).

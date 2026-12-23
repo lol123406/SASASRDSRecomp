@@ -95,6 +95,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
 #define GL_CW 0x0900
 #define GL_CCW 0x0901
 #define GL_DST_COLOR 0x0306
+#define GL_ONE_MINUS_DST_COLOR 0x0307
 #define GL_LINEAR_MIPMAP_NEAREST 0x2701
 #define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
 
@@ -166,6 +167,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, glUniform4fv, (GLint, GLsizei, const GLfloat *)) \
     X(void, glUniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat *)) \
     X(void, glUseProgram, (GLuint)) \
+    X(void, glDeleteProgram, (GLuint)) \
     X(void, glVertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void *)) \
     X(void, glViewport, (GLint, GLint, GLsizei, GLsizei))
 

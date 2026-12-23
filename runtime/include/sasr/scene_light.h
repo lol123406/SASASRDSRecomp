@@ -2,7 +2,8 @@
  * (docs/SCENE_LIGHTING.md). Off by default; purely visual (no game state is written).
  *
  * Game side (hle/scene_light.c): the track folder being read picks <folder>/<track>.txt (lower case),
- * parsed on the game thread. While a race scene is drawn, one SasrGxNative (SASR_GXN_CAMERA) per
+ * parsed on the game thread. Racers' boost flames are lights too, in the flame's own colour and size
+ * (drift charge: blue, amber, red; boosts), also on tracks without a file. While a race scene is drawn, one SasrGxNative (SASR_GXN_CAMERA) per
  * list carries the camera. Renderer side: sasr_light_latch() with the game stopped turns the
  * track's lights into view space for that camera, nearest / strongest first.
  *
@@ -25,9 +26,12 @@ enum { SASR_LIGHT_OFF, SASR_LIGHT_LOW, SASR_LIGHT_HIGH, SASR_LIGHT_LEVELS };
 #define SASR_LIGHT_MAX 4        /* lights per frame (user test: 8 looked the same) */
 
 extern int g_sasr_light_level;      /* SASR_LIGHT_*; may change at any time */
+extern int g_sasr_light_night;      /* 1 = night: every track much darker, lamps and flames stand out */
+extern int g_sasr_scene_camera;     /* 1 = lists carry the camera marker without lighting too (bloom) */
 
 typedef struct {
     float ambient[3], steps;
+    float keep[3];                  /* the same for pale and bright surfaces (lamps, signs, sky): 1 but at night */
     float pos[SASR_LIGHT_MAX][4];   /* view space (world / 8), w = 1 / radius^2 (same units) */
     float col[SASR_LIGHT_MAX][3];   /* 0 for unused slots */
 } SasrLightFrame;

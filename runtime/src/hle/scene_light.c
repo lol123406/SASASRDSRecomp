@@ -14,7 +14,20 @@
 #define FADER_PTR   0x02114A04u      /* screen fader: +0x14 colour, +0x1C strength, +0x20 target (20.12) */
 #define MAX_LIGHTS  128
 
-int g_sasr_light_level;
+#define RACE_NRACERS 0x774u
+#define RACERS      0x027E0074u     /* pointers to the race's racers */
+#define RACER_VT    0x0210592Cu
+#define R_POS       0x04u           /* fx32 x, y, z; then the rotation's rows: right, up +0x1C, ahead +0x28 */
+#define R_UP        0x1Cu
+#define R_AHEAD     0x28u
+/* Boost flames, set by 0x0202D9C8 from the drift charge (+0x85C) against Boost Time 1..3 (+0x720..) and
+ * the boost state (+0x814): size 1, 2 blue, 4 amber, 6 red; size and colours approached step by step. */
+#define R_FLAME     0x77Cu          /* fx32 size */
+#define R_FLAMECOL  0x796u          /* BGR555, the outer colour */
+#define MAX_FLAMES  6
+#define FLAME_LIGHTS 2              /* of the frame's lights, the rest stay for the track */
+
+int g_sasr_light_level, g_sasr_light_night, g_sasr_scene_camera;
 
 enum { ANIM_STEADY, ANIM_PULSE, ANIM_BEAT, ANIM_FLICKER };
 typedef struct { float pos[3], radius, col[3], period, min, phase; int anim; } Light;
@@ -26,6 +39,9 @@ static Light s_light[MAX_LIGHTS];
 static float s_ambient[3], s_steps, s_gain;
 static float s_flash[3], s_flash_len;
 static u32 s_flash_at, s_last_fade;     /* tick of the last lightning (0 = none), fader strength */
+typedef struct { float pos[3], radius, col[3]; } Flame;
+static struct { int n; Flame f[MAX_FLAMES]; } s_flames[4];     /* per list, SasrGxNative.arg */
+static u32 s_flame_at;
 static u32 s_ticks, s_last_step;        /* animation clock: logic steps, stops while paused */
 
 static void on_read(const char *path)
@@ -120,6 +136,34 @@ static float flash_level(void)
     return k * fminf(1.0f, (1.0f - t) * 5.0f);
 }
 
+/* The racers' flames as the list being built shows them. */
+static void read_flames(void)
+{
+    s_flame_at = (s_flame_at + 1) & 3u;
+    s_flames[s_flame_at].n = 0;
+    u32 race = rd32(RACE_PTR);
+    if (!race) return;
+    u32 count = rd32(race + RACE_NRACERS);
+    for (u32 i = 0; i < count && i < MAX_FLAMES; i++) {
+        u32 r = rd32(RACERS + 4u * i);
+        if (!sasr_is_ram(r) || rd32(r) != RACER_VT) continue;
+        float size = (float)(s32)rd32(r + R_FLAME) / 4096.0f;
+        if (size < 0.1f) continue;
+        size = fminf(size, 6.0f);
+        Flame *L = &s_flames[s_flame_at].f[s_flames[s_flame_at].n++];
+        for (u32 c = 0; c < 3; c++)         /* behind the kart, a little above the road */
+            L->pos[c] = ((float)(s32)rd32(r + R_POS + 4u * c) - 48.0f * (float)(s32)rd32(r + R_AHEAD + 4u * c)
+                         + 12.0f * (float)(s32)rd32(r + R_UP + 4u * c)) / 4096.0f;
+        u32 bgr = rd16(r + R_FLAMECOL);
+        float v[3] = { (float)(bgr & 31u), (float)((bgr >> 5) & 31u), (float)((bgr >> 10) & 31u) };
+        float top = fmaxf(1.0f, fmaxf(v[0], fmaxf(v[1], v[2])));
+        u32 h = (s_ticks / 2u + 1u + 7u * i) * 2654435761u;
+        float k = (0.28f + 0.05f * size) * fminf(1.0f, size) * (0.92f + 0.08f * (float)((h ^ (h >> 15)) & 255u) / 255.0f);
+        for (int c = 0; c < 3; c++) L->col[c] = k * (0.03f + 0.97f * v[c] / top);
+        L->radius = 90.0f + 45.0f * size;
+    }
+}
+
 void sasr_light_scene_begin(void)
 {
     s_marked = 0;
@@ -134,11 +178,13 @@ void sasr_light_scene_begin(void)
 void sasr_light_inst_end(u32 inst)
 {
     /* After a track chunk's draw, which loaded the scene projection and viewport. */
-    if (!g_sasr_light_level || !s_loaded || s_marked || !sasr_hqtrack_is_chunk(inst)) return;
+    if (!(g_sasr_light_level || g_sasr_scene_camera) || s_marked || !sasr_hqtrack_is_chunk(inst)) return;
     SasrGxNative n;
     memset(&n, 0, sizeof n);
     n.kind = SASR_GXN_CAMERA;
     sasr_hqtrack_camera(n.world_to_view);
+    if (g_sasr_light_level) read_flames();
+    n.arg = s_flame_at;
     s_marked = sasr_gx_add_native(&n);
 }
 
@@ -156,40 +202,124 @@ static float level(const Light *L)
     return L->min + (1.0f - L->min) * k;
 }
 
+/* The frame's candidates, nearest first. */
+typedef struct { float d, v[3], w, col[3]; } Near;
+
+static void consider(Near *best, int *n, int want, const float M[16], const float pos[3], float radius, const float col[3], float k)
+{
+    float v[3], r = radius / 8.0f;
+    for (int c = 0; c < 3; c++) v[c] = pos[0] * M[c] + pos[1] * M[4 + c] + pos[2] * M[8 + c] + M[12 + c];
+    /* Distance in the light's own radii: how much of the picture it can reach. */
+    float d = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) / r;
+    /* Behind the camera (it looks along -z): ranks lower the less it can reach into the picture.
+     * Gradual, as the fade below depends on every rank. */
+    if (v[2] > 0.0f) d *= 1.0f + 2.0f * v[2] / r;
+    int at = *n < want + 1 ? *n : want + 1;
+    while (at > 0 && best[at - 1].d > d) { if (at <= want) best[at] = best[at - 1]; at--; }
+    if (at > want) return;
+    best[at].d = d; best[at].w = 1.0f / (r * r);
+    memcpy(best[at].v, v, sizeof v);
+    for (int c = 0; c < 3; c++) best[at].col[c] = col[c] * k;
+    if (*n <= want) ++*n;
+}
+
+/* The first light left out sets where the others fade out, so none pops when ranks change. slots may lie
+ * between two counts: then the last light is on its way out. */
+static float cut_at(const Near *best, int n, float slots)
+{
+    int i = (int)slots;
+    float f = slots - (float)i, a = i < n ? best[i].d : 1e9f, b = i + 1 < n ? best[i + 1].d : 1e9f;
+    if (f <= 0.0f) return a;
+    /* No light beyond: the last one leaves over the range its own distance gives. */
+    if (b > 1e8f) b = a < 1e8f ? a / 0.7f : b;
+    return a > 1e8f ? a : a + f * (b - a);
+}
+static int emit(SasrLightFrame *out, int at, const Near *best, int n, int want, float cut, const float *weight)
+{
+    for (int k = 0; k < n && k < want; k++, at++) {
+        float a = cut < 1e8f ? fmaxf(0.0f, fminf(1.0f, (cut - best[k].d) / (0.2f * cut))) : 1.0f;
+        if (weight) a *= weight[k];
+        memcpy(out->pos[at], best[k].v, sizeof best[k].v);
+        out->pos[at][3] = best[k].w;
+        for (int c = 0; c < 3; c++) out->col[at][c] = best[k].col[c] * a;
+    }
+    return at;
+}
+
+/* Night. The track's own tint at a fixed darkness; sunny ones get moonlight. Its lamps are
+ * stronger, warm ones less so and paler: on the dark picture they stained the karts. */
+#define NIGHT_AMBIENT 0.24f
+#define NIGHT_GAIN    1.45f
+static void night_ambient(float a[3], float keep[3])
+{
+    static const float moon[3] = { 0.62f, 0.72f, 1.0f };
+    /* What is pale is a lamp on a dark track, but sky, snow and road on a sunny one: that gets dark too. */
+    float top = fmaxf(a[0], fmaxf(a[1], a[2])), day = fmaxf(0.0f, fminf(1.0f, (top - 0.65f) / 0.35f));
+    for (int c = 0; c < 3; c++) {
+        float hue = top > 0.0f ? a[c] / top : 0.0f;
+        hue += day * (moon[c] - hue);
+        a[c] = fminf(top, NIGHT_AMBIENT + 0.18f * day) * hue;
+        keep[c] = 1.0f + day * (0.50f * hue - 1.0f);
+    }
+}
+static float night_light(float col[3])
+{
+    float top = fmaxf(col[0], fmaxf(col[1], col[2]));
+    float warm = top > 0.0f ? fmaxf(0.0f, (col[0] - col[2]) / top) : 0.0f;
+    for (int c = 0; c < 3; c++) col[c] += 0.15f * warm * (top - col[c]);
+    return NIGHT_GAIN - 0.35f * warm;
+}
+
+/* A flame takes one of the track's lights: that one fades out first, then the flame's fades in, and
+ * back. s_share = steps done, two per flame. Returns the lights taken (fractions while fading). */
+#define SHARE_TICKS 6.0f
+#define FLAME_REACH 4.0f            /* flames this many radii away light nothing worth a lamp */
+static float s_share;
+static u32 s_share_tick;
+static float share_flames(int near, float weight[FLAME_LIGHTS])
+{
+    u32 d = s_ticks - s_share_tick;
+    s_share_tick = s_ticks;
+    float want = 2.0f * (float)near, step = (float)(d > 12 ? 12 : d) / SHARE_TICKS, taken = 0.0f;
+    s_share = s_share < want ? fminf(want, s_share + step) : fmaxf(want, s_share - step);
+    for (int i = 0; i < FLAME_LIGHTS; i++) {
+        taken += fmaxf(0.0f, fminf(1.0f, s_share - 2.0f * (float)i));
+        weight[i] = fmaxf(0.0f, fminf(1.0f, s_share - 2.0f * (float)i - 1.0f));
+    }
+    return taken;
+}
+
 int sasr_light_latch(const SasrGxNative *cam, SasrLightFrame *out)
 {
-    if (g_sasr_light_level <= 0 || !s_loaded) return 0;
+    if (g_sasr_light_level <= 0) return 0;
+    int night = g_sasr_light_night, nflames = s_flames[cam->arg & 3u].n;
+    if (!s_loaded && !night && !nflames) return 0;
     const float *M = cam->world_to_view;
-    int want = SASR_LIGHT_MAX, n = 0;
-    struct { float d, v[3]; int i; } best[SASR_LIGHT_MAX + 1];
-    for (int i = 0; i < s_n; i++) {
-        const Light *L = &s_light[i];
-        float v[3], r = L->radius / 8.0f;
-        for (int c = 0; c < 3; c++) v[c] = L->pos[0] * M[c] + L->pos[1] * M[4 + c] + L->pos[2] * M[8 + c] + M[12 + c];
-        /* Distance in the light's own radii: how much of the picture it can reach. */
-        float d = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) / r;
-        /* Behind the camera (it looks along -z): ranks lower the less it can reach into the picture.
-         * Gradual, as the fade below depends on every rank. */
-        if (v[2] > 0.0f) d *= 1.0f + 2.0f * v[2] / r;
-        int k = n < want + 1 ? n : want + 1;
-        while (k > 0 && best[k - 1].d > d) { if (k <= want) best[k] = best[k - 1]; k--; }
-        if (k > want) continue;
-        best[k].d = d; best[k].i = i; memcpy(best[k].v, v, sizeof v);
-        if (n <= want) n++;
-    }
+    const Flame *F = s_flames[cam->arg & 3u].f;
+    Near best[SASR_LIGHT_MAX + 1];
     memset(out, 0, sizeof *out);
     out->steps = s_steps;
-    float fl = flash_level();
-    for (int c = 0; c < 3; c++) out->ambient[c] = fminf(1.9f, s_ambient[c] + s_flash[c] * fl);  /* < 2: lowp in the shaders */
-    /* The first light left out sets where the others fade out, so none pops when ranks change. */
-    float cut = n > want ? best[want].d : 0.0f;
-    for (int k = 0; k < n && k < want; k++) {
-        const Light *L = &s_light[best[k].i];
-        float r = L->radius / 8.0f, a = level(L) * s_gain;
-        if (cut > 0.0f) a *= fminf(1.0f, (cut - best[k].d) / (0.2f * cut));
-        memcpy(out->pos[k], best[k].v, sizeof best[k].v);
-        out->pos[k][3] = 1.0f / (r * r);
-        for (int c = 0; c < 3; c++) out->col[k][c] = L->col[c] * a;
+    float fl = flash_level(), amb[3] = { s_ambient[0], s_ambient[1], s_ambient[2] };
+    for (int c = 0; c < 3; c++) out->keep[c] = 1.0f;
+    if (night) night_ambient(amb, out->keep);
+    for (int c = 0; c < 3; c++) out->ambient[c] = fminf(1.9f, amb[c] + s_flash[c] * fl);    /* < 2: lowp in the shaders */
+    int n = 0, at = 0;
+    for (int i = 0; i < nflames; i++) consider(best, &n, FLAME_LIGHTS, M, F[i].pos, F[i].radius, F[i].col, 1.0f);
+    float weight[FLAME_LIGHTS];
+    int near = 0;
+    while (near < n && near < FLAME_LIGHTS && best[near].d < FLAME_REACH) near++;
+    float slots = (float)SASR_LIGHT_MAX - share_flames(near, weight);
+    for (int i = 0; i < near; i++) weight[i] *= fminf(1.0f, FLAME_REACH - best[i].d);
+    int lamps = SASR_LIGHT_MAX - near;      /* the slots left; a flame without its share yet has weight 0 */
+    if ((float)lamps < slots) { near = SASR_LIGHT_MAX - (int)ceilf(slots); lamps = SASR_LIGHT_MAX - near; }
+    at = emit(out, 0, best, near, near, cut_at(best, n, (float)FLAME_LIGHTS), weight);
+    n = 0;
+    for (int i = 0; i < s_n; i++) {
+        float col[3], k = level(&s_light[i]) * s_gain;
+        memcpy(col, s_light[i].col, sizeof col);
+        if (night) k *= night_light(col);
+        consider(best, &n, SASR_LIGHT_MAX, M, s_light[i].pos, s_light[i].radius, col, k);
     }
+    emit(out, at, best, n, lamps, cut_at(best, n, slots), NULL);
     return 1;
 }

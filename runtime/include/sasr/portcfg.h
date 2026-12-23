@@ -29,6 +29,8 @@ enum {
     SASR_VID_SHADOW_TRACK,  /* shadows of track landmarks */
     SASR_VID_REFLECTIONS,   /* highlights and reflections on vehicles */
     SASR_VID_REFL_FILTER,   /* these: 0 pixellated, 1 filtered */
+    SASR_VID_MOOD,          /* with the lighting on: 0 normal, 1 night (dark, lamps and flames stand out) */
+    SASR_VID_BLOOM,         /* what is bright in races glows (bloom_draw.h): 0 off, 1 on */
     SASR_VID_COUNT
 };
 

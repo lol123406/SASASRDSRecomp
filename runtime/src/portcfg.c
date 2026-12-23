@@ -21,6 +21,8 @@ static const struct { const char *key; int count, def; } k_vid[SASR_VID_COUNT] =
     [SASR_VID_SHADOW_TRACK]  = { "video.shadow_track",  2, 0 },
     [SASR_VID_REFLECTIONS]   = { "video.reflections",   2, 0 },
     [SASR_VID_REFL_FILTER]   = { "video.refl_filter",   2, 0 },
+    [SASR_VID_MOOD]       = { "video.mood",       2, 0 },
+    [SASR_VID_BLOOM]      = { "video.bloom",      2, 0 },
 };
 
 static const char *const k_pad_key[SASR_PAD_COUNT] = {
@@ -70,7 +72,7 @@ static const struct { const char *key; int count, def; } k_tc[SASR_TC_COUNT] = {
 static volatile int s_tc[SASR_TC_COUNT] = { 0, 1 };
 
 /* Defaults until sasr_portcfg_load (headless tools may never call it). */
-static int s_vid[SASR_VID_COUNT] = { 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0 };
+static int s_vid[SASR_VID_COUNT] = { 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0 };
 static u8 s_pad[SASR_PAD_COUNT];
 static volatile u32 s_pad_bits[SASR_PAD_COUNT] = {   /* read by the input thread */
     1u << 1, 1u << 0, 1u << 11, 1u << 10, 1u << 9, 1u << 8, 1u << 9, 1u << 8, 0, 0, 1u << 3, 1u << 2,
@@ -168,7 +170,7 @@ int sasr_portcfg_save(void)
     FILE *f = fopen(tmp, "wb");
     if (!f) { SLOG_E("portcfg: cannot write %s", tmp); return 0; }
     fprintf(f, "# SASR port settings (written by the game's settings screens; safe to edit)\n");
-    fprintf(f, "# video: fidelity 0-1, wide3d 0-1, hud_edges 0-1, map_native 0-1, map_follow 0-1, map_size 0-2, lighting 0-2, shadow_racers 0-1, shadow_track 0-1, reflections 0-1, refl_filter 0-1\n");
+    fprintf(f, "# video: fidelity 0-1, wide3d 0-1, hud_edges 0-1, map_native 0-1, map_follow 0-1, map_size 0-2, lighting 0-2, shadow_racers 0-1, shadow_track 0-1, reflections 0-1, refl_filter 0-1, mood 0-1, bloom 0-1\n");
     for (int i = 0; i < SASR_VID_COUNT; i++) fprintf(f, "%s = %d\n", k_vid[i].key, sasr_portcfg_get(i));
     fprintf(f, "# official Android APK assets next to the ROM: 0 DS, 1 APK (used only when the APK is found)\n");
     for (int i = 0; i < SASR_HQ_COUNT; i++) fprintf(f, "%s = %d\n", k_hq_key[i], s_hq[i]);

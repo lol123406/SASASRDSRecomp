@@ -87,6 +87,7 @@ extern SasrLayoutParams g_sasr_layout;      /* defaults set here; platforms and 
  * platforms register it as g_sasr_video_apply. */
 void sasr_glr_apply_settings(void);
 int sasr_glr_layout(void);                  /* layout of the last composited frame */
+extern int g_sasr_bloom;            /* bloom_draw.h: strength of the glow in races in percent, 0 = off */
 extern int g_sasr_glr_exp;                  /* debug experiments (see gl_renderer.c) */
 extern int g_sasr_glr_probe;                /* debug: log composite/3D pixel probes every 600 frames */
 

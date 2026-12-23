@@ -67,7 +67,7 @@ static const char *k_fs_tail =
     "}\n";
 
 /* Programs: plain, then the scene lighting variants, built on first use (HQD_LIT_*). */
-typedef struct { GLuint p; int state; GLint mvp, vp, wb, mat, cfg, uvs, uvt, wv, lpos, lcol, amb; } HqProg;
+typedef struct { GLuint p; int state; GLint mvp, vp, wb, mat, cfg, uvs, uvt, wv, lpos, lcol, amb, keep; } HqProg;
 static HqProg s_pr[HQD_LIT_COUNT];
 static HqdLinkFn s_link;
 static const char *s_lit_vs, *s_lit_decl, *s_lit_body;
@@ -104,7 +104,7 @@ static int prog_build(int var)
     if (!ok) { SLOG_W("hq draw: program %d failed", var); return 0; }
 #define U(f, name) P->f = p_glGetUniformLocation(P->p, name)
     U(mvp, "u_mvp"); U(vp, "u_vp"); U(wb, "u_wb"); U(mat, "u_mat"); U(cfg, "u_cfg"); U(uvs, "u_uvs"); U(uvt, "u_uvt");
-    U(wv, "u_wv"); U(lpos, "u_lpos"); U(lcol, "u_lcol"); U(amb, "u_amb");
+    U(wv, "u_wv"); U(lpos, "u_lpos"); U(lcol, "u_lcol"); U(amb, "u_amb"); U(keep, "u_keep");
 #undef U
     p_glUseProgram(P->p);
     p_glUniform1i(p_glGetUniformLocation(P->p, "u_tex"), 0);
@@ -320,6 +320,7 @@ static const HqProg *use_prog(int var, const SasrGxNative *n, float wmin, const 
     p_glUniform4f(P->vp, vw / 256.0f, (2.0f * n->vp[0] + vw) / 256.0f - 1.0f, vh / 192.0f, (2.0f * n->vp[1] + vh) / 192.0f - 1.0f);
     if (!var) return P;
     p_glUniform4f(P->amb, L->f->ambient[0], L->f->ambient[1], L->f->ambient[2], L->f->steps);
+    p_glUniform3f(P->keep, L->f->keep[0], L->f->keep[1], L->f->keep[2]);
     p_glUniform4fv(P->lpos, HQD_LIGHTS, &L->f->pos[0][0]);
     p_glUniform3fv(P->lcol, HQD_LIGHTS, &L->f->col[0][0]);
     return P;

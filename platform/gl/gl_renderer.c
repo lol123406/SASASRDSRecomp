@@ -57,6 +57,7 @@
 #include "sasr/hq_track.h"
 #include "sasr/scene_light.h"
 #include "shiny_draw.h"
+#include "bloom_draw.h"
 
 #define SASR_GL_DEF(ret, name, args) PFN_##name p_##name;
 SASR_GL_FUNCS(SASR_GL_DEF)
@@ -156,12 +157,13 @@ static const char *k_vs_3d =
     "varying lowp vec3 v_l;\n" \
     "#endif\n" \
     "#if defined(LIT) || defined(LSAMP)\n" \
-    "uniform mediump vec4 u_amb;\n" \
+    "uniform mediump vec4 u_amb; uniform lowp vec3 u_keep;\n" \
     "#endif\n" \
     "#ifdef LBUF\n" \
     "uniform mediump vec4 u_mask;\n" \
     "#endif\n"
-/* c.rgb lit by l = light / 4. Bright pixels (signs, glows, screens; k) keep their baked colour and
+/* c.rgb lit by l = light / 4. Bright pixels (signs, glows, screens; k) keep their baked colour (x u_keep,
+ * 1 but at night) and
  * take little light. alb = the surface as the light sees it: texture x baked shading, partly grey
  * so that coloured light still shows on the strongly coloured walls. Light adds into the room left
  * below white, so it never clips to flat areas. All in lowp range (-2..2, constants too): Tegra 4
@@ -170,7 +172,7 @@ static const char *k_vs_3d =
     "    lowp vec3 e = c.rgb;\n" \
     "    lowp float k = clamp(dot(e, vec3(0.75, 1.475, 0.275)) - 0.9, 0.0, 1.0);\n" \
     "    lowp vec3 alb = e * 0.5 + max(e.r, max(e.g, e.b)) * 0.5;\n" \
-    "    lowp vec3 b = min(e * mix(u_amb.rgb, vec3(1.0), k), 1.0);\n" \
+    "    lowp vec3 b = min(e * mix(u_amb.rgb, u_keep, k), 1.0);\n" \
     "    lowp vec3 g = l.rgb * alb; g = g + g; g = min(g + g, 1.9);\n" \
     "    c.rgb = b + g * (1.0 - b) * (1.0 - 0.85 * k);\n"
 #define FS_LIT \
@@ -211,7 +213,7 @@ static const char *k_fs_lb_solid =
 /* LOW: lights the finished opaque picture in place, one full-screen pass. The picture comes from
  * framebuffer fetch (FETCH; Tegra: NV_, Adreno / Mali: EXT_shader_framebuffer_fetch) or a copy. */
 static const char *k_fs_light =
-    "varying HP vec2 v_uv; uniform sampler2D u_lbuf; uniform lowp vec4 u_amb;\n"
+    "varying HP vec2 v_uv; uniform sampler2D u_lbuf; uniform lowp vec4 u_amb; uniform lowp vec3 u_keep;\n"
     "#ifndef FETCH\n"
     "uniform sampler2D u_pic; uniform HP vec4 u_pics;\n"
     "#define FETCH texture2D(u_pic, v_uv * u_pics.xy)\n"
@@ -415,7 +417,7 @@ static Fog3 s_f3[2];
 static int s_fog_live;
 /* Scene lighting variants [variant][fog][program], built on first use. */
 enum { LV_PIXEL, LV_BUFFER, LV_SAMPLE, LV_COUNT };
-typedef struct { GLint view, lpos, lcol, amb, mask; float mask_v; } Lit3;
+typedef struct { GLint view, lpos, lcol, amb, keep, mask; float mask_v; } Lit3;
 static Prog3 s_p3l[LV_COUNT][2][2];
 static Fog3 s_f3l[LV_COUNT][2];
 static Lit3 s_l3u[LV_COUNT][2][2];
@@ -717,7 +719,7 @@ static u32 s_lrange[SASR_GX_MAX_POLYS][2];   /* lit polygons: s_vtx first, end *
 static int s_nlrange;
 static void light_normals(void);
 
-static struct { GLuint fbo, tex, depth, copy, prog; int w, h, used_w, used_h, fetch; GLint amb, pics; } s_lb;   /* LOW */
+static struct { GLuint fbo, tex, depth, copy, prog; int w, h, used_w, used_h, fetch; GLint amb, keep, pics; } s_lb;   /* LOW */
 
 static int lit_build(int var)
 {
@@ -743,6 +745,7 @@ static int lit_build(int var)
             U->lpos = p_glGetUniformLocation(P->p, "u_lpos");
             U->lcol = p_glGetUniformLocation(P->p, "u_lcol");
             U->amb = p_glGetUniformLocation(P->p, "u_amb");
+            U->keep = p_glGetUniformLocation(P->p, "u_keep");
             U->mask = p_glGetUniformLocation(P->p, "u_mask");
             U->mask_v = -1.0f;
             p_glUseProgram(P->p);
@@ -805,6 +808,7 @@ static void lit_begin(int var, u32 nv, int vbo)
         const Lit3 *U = &s_l3u[var][s_fog_live][k];
         p_glUseProgram(s_p3l[var][s_fog_live][k].p);
         p_glUniform4f(U->amb, F->ambient[0], F->ambient[1], F->ambient[2], F->steps);
+        p_glUniform3f(U->keep, F->keep[0], F->keep[1], F->keep[2]);
         p_glUniform4f(U->view, s_light.view[0], s_light.view[1], s_light.view[2], s_light.view[3]);
         p_glUniform4fv(U->lpos, SASR_LIGHT_MAX, &F->pos[0][0]);
         p_glUniform3fv(U->lcol, SASR_LIGHT_MAX, &F->col[0][0]);
@@ -844,6 +848,7 @@ static int lb_ready(void)
         }
         prog_ok = ok ? 1 : -1;
         s_lb.amb = p_glGetUniformLocation(s_lb.prog, "u_amb");
+        s_lb.keep = p_glGetUniformLocation(s_lb.prog, "u_keep");
         s_lb.pics = p_glGetUniformLocation(s_lb.prog, "u_pics");
         p_glUseProgram(s_lb.prog);
         p_glUniform1i(p_glGetUniformLocation(s_lb.prog, "u_pic"), 0);
@@ -1199,7 +1204,7 @@ static int decal_receivers(Decal *D, int npr, const float bx[4])
  * game is stopped (vertices, batches, UI records into s_vtx / s_batch / s_rec); draw_3d issues the
  * GL work from that while the game runs on. */
 static struct {
-    int pending; u32 nv, npoly; int nb, npr, want_w; u32 disp3d, clear, fog_clear; float aref;
+    int pending; u32 nv, npoly; int nb, npr, want_w, bloom_at /* bloom goes before this batch, the first of the 2D over the scene; -1 = none */; u32 disp3d, clear, fog_clear; float aref;
     /* HQ track (sasr/hq_track.h): the list's SASR_GXN_TRACK native draw and its model (one
      * reference, taken here with the game stopped); its GXP_REPLACED polygons are left out. */
     SasrForestModel *hq_model; SasrGxNative hq; float hq_wmin;
@@ -1334,6 +1339,21 @@ static void build_3d(const SasrGxFrame *F)
         break;
     }
     light_setup(F);
+    /* Bloom: the game's screen-space 2D (popups, pause menu, item warnings) moves behind the scene's
+     * translucent polygons, in its own order, so the glow can go between the two. It lies in front of
+     * everything, so the picture without the glow stays the same. */
+    g_sasr_scene_camera = g_sasr_bloom > 0;
+    int bloom = g_sasr_bloom > 0 && s_light_cam != NULL, nscene = nord;
+    if (bloom) {
+        static u16 screen[SASR_GX_MAX_POLYS];
+        int n2 = 0;
+        nscene = 0;
+        for (int k = 0; k < nord; k++) {
+            if (F->poly[s_order[k]].flags & GXP_SCREEN) screen[n2++] = s_order[k];
+            else s_order[nscene++] = s_order[k];
+        }
+        memcpy(s_order + nscene, screen, (size_t)n2 * sizeof screen[0]);
+    }
     /* exp 0x800000 (debug): keep the DS props the APK model contains. */
     u8 skip_flags = s_l3.hq_model ? (u8)(GXP_REPLACED | ((g_sasr_glr_exp & 0x800000) ? 0 : GXP_REPLACED_PROP)) : 0;
     float wmin = 1e30f;
@@ -1380,10 +1400,11 @@ static void build_3d(const SasrGxFrame *F)
     }
     /* Vertices and batches (plus one record per drawn polygon, for UI snapshots). */
     u32 nv = 0;
-    int nb = 0, npr = 0;
+    int nb = 0, npr = 0, scene_end = -1;
     s_nlrange = 0;
     for (int k = 0; k < nord; k++) {
         const SasrGxPoly *P = &F->poly[s_order[k]];
+        if (bloom && scene_end < 0 && k >= nscene) scene_end = nb;
         u32 attr = P->attr, mode = (attr >> 4) & 3u, alpha = (attr >> 16) & 31u;
         if (mode == 3 || alpha == 0) continue;            /* shadow volumes, wireframe: not yet */
         if (P->flags & skip_flags) continue;
@@ -1477,12 +1498,13 @@ static void build_3d(const SasrGxFrame *F)
         Batch *last = nb ? &s_batch[nb - 1] : NULL;
         if (last && last->tex == cur.tex && last->wrap == cur.wrap && last->mode == cur.mode && last->trans == cur.trans &&
             last->zwrite == cur.zwrite && last->zequal == cur.zequal && last->pid == cur.pid && last->fog == cur.fog &&
-            last->lit == cur.lit &&
+            last->lit == cur.lit && nb != scene_end &&
             last->first + last->count == cur.first)
             last->count += cur.count;
         else
             s_batch[nb++] = cur;
     }
+    s_l3.bloom_at = !bloom ? -1 : scene_end < 0 ? nb : scene_end;
 
     if (g_sasr_glr_pick && s_light.on) light_pick(s_vtx, nv);
     s_l3.pending = 1;
@@ -1612,6 +1634,7 @@ static void light_apply(int used_w)
     const SasrLightFrame *F = &s_light.f;
     p_glUseProgram(s_lb.prog);
     p_glUniform4f(s_lb.amb, F->ambient[0], F->ambient[1], F->ambient[2], F->steps);
+    p_glUniform3f(s_lb.keep, F->keep[0], F->keep[1], F->keep[2]);
     float lu = (float)s_lb.used_w / (float)s_lb.w, lv = (float)s_lb.used_h / (float)s_lb.h;
     if (!s_lb.fetch) p_glUniform4f(s_lb.pics, (float)used_w / (float)s_w3d / lu, 1.0f / lv, 0.0f, 0.0f);
     if (!s_lb.fetch) {
@@ -1640,16 +1663,12 @@ static GLuint link_deriv(const char *vs, const char *fs, const char *const *attr
     return p;
 }
 
-/* The list's own GL state after a pass of the shiny mode (lit = the per-pixel lighting's normals are in use). */
-static void shiny_restore(int lit)
+/* The list's own GL state after a pass of the shiny mode or the bloom. */
+static void shiny_restore(void)
 {
     s_p3_cur = -1;
     list_attribs();
-    if (lit) {
-        p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_nrm[list_vbo()]);
-        p_glEnableVertexAttribArray(3);
-        p_glVertexAttribPointer(3, 3, GL_BYTE, GL_TRUE, 4, (const void *)0);
-    }
+    if (s_lit_live) lit_normals_attrib(list_vbo());
     p_glActiveTexture(GL_TEXTURE0);
     p_glEnable(GL_DEPTH_TEST);
     blend_3d();
@@ -1720,14 +1739,15 @@ static void draw_3d(void)
     int idrule = s_stencil && !(g_sasr_glr_exp & 65536);
     int shade = shiny, shine = shiny;
     for (int b = 0; b <= nb; b++) {
-        if (shade && (b == nb || s_batch[b].trans)) {
+        int opaque_done = b == nb || s_batch[b].trans || b == s_l3.bloom_at;
+        if (shade && opaque_done) {
             /* Shiny mode: the opaque scene is complete, its shadows; light and glass go over them. */
             shade = 0;
-            if (level == SASR_LIGHT_HIGH) p_glDisableVertexAttribArray(3);
+            if (s_lit_live) p_glDisableVertexAttribArray(3);
             shiny_shadows();
-            shiny_restore(level == SASR_LIGHT_HIGH);
+            shiny_restore();
         }
-        if (level == SASR_LIGHT_LOW && !relit && (b == nb || s_batch[b].trans)) {
+        if (level == SASR_LIGHT_LOW && !relit && opaque_done) {
             /* The opaque scene is complete: light it, then the translucent polygons on top. */
             relit = 1;
             if (s_bench_time) { p_glFinish(); t_lb = now_ms(); }
@@ -1735,7 +1755,7 @@ static void draw_3d(void)
             if (s_bench_time) { p_glFinish(); s_bench_part[1] += now_ms() - t_lb; }
             lit_begin(LV_SAMPLE, nv, list_vbo());
         }
-        if (!hq_trans_done && (b == nb || s_batch[b].trans)) {
+        if (!hq_trans_done && opaque_done) {
             hq_trans_done = 1;
             if (s_stencil_live) { p_glDisable(GL_STENCIL_TEST); s_stencil_live = 0; }
             int hq_drew = hq_pass(1, level == SASR_LIGHT_HIGH ? HQD_LIT_PIXEL : level == SASR_LIGHT_LOW ? HQD_LIT_SAMPLE : HQD_LIT_NONE);
@@ -1746,11 +1766,20 @@ static void draw_3d(void)
                 if (s_lit_live) lit_normals_attrib(list_vbo());     /* hqd_draw used attribute 3 */
             }
         }
-        if (shine && (b == nb || s_batch[b].trans)) {
+        if (shine && opaque_done) {
             shine = 0;
-            if (level == SASR_LIGHT_HIGH) p_glDisableVertexAttribArray(3);
+            if (s_lit_live) p_glDisableVertexAttribArray(3);
             shiny_shine();
-            shiny_restore(level == SASR_LIGHT_HIGH);
+            shiny_restore();
+        }
+        if (b == s_l3.bloom_at) {
+            if (s_stencil_live) { p_glDisable(GL_STENCIL_TEST); s_stencil_live = 0; }
+            if (s_lit_live) p_glDisableVertexAttribArray(3);
+            /* Half as strong by daylight, where most of the picture is bright, full on dark scenes. */
+            const float *amb = s_light.f.ambient;
+            float top = level ? fmaxf(amb[0], fmaxf(amb[1], amb[2])) : 1.0f;
+            bloom_draw(T->fbo, T->tex, T->used_w, s_w3d, s_h3d, 1.0f - 0.55f * fmaxf(0.0f, fminf(1.0f, (top - 0.65f) / 0.35f)));
+            shiny_restore();
         }
         if (b == nb) break;
         const Batch *B = &s_batch[b];
@@ -3010,6 +3039,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     s_progbg = link(k_vs_2d, k_fs_bg, a2, 2);
     s_progdecal = link(k_vs_decal, k_fs_decal, a3, 3);
     shiny_init(link, link_deriv);
+    bloom_init(link);
     if (!hqd_init(link, VS_VLIGHT, FS_LIT_DECL, FS_LIT)) SLOG_W("GL: HQ track program failed: DS tracks only");
     if (s_progdecal) {
         ud_fs = p_glGetUniformLocation(s_progdecal, "u_fs"); ud_ft = p_glGetUniformLocation(s_progdecal, "u_ft");

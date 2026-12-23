@@ -523,9 +523,12 @@ static int load_rom_from_dir(const char *dir)
     if (hq_mask >= 0)
         for (int k = 0; k < SASR_HQ_COUNT; k++) sasr_portcfg_set(SASR_CFG_HQ + k, (hq_mask >> k) & 1);
     sasr_hq_report();
-    /* Scene lighting (sasr/scene_light.h), VIDEO SETTINGS; debug.sasr.light=1 low, 2 high overrides it.
+    /* Scene lighting (sasr/scene_light.h), VIDEO SETTINGS; debug.sasr.light=1 low, 2 high overrides it,
+     * debug.sasr.night=1 the mood, debug.sasr.bloom=PERCENT the glow.
      * Data files: <ROM folder>/lights if the player put any there, else the APK's. */
     if (prop_int("debug.sasr.light", 0) > 0) g_sasr_light_level = prop_int("debug.sasr.light", 0);
+    if (prop_int("debug.sasr.night", 0) > 0) g_sasr_light_night = 1;
+    if (prop_int("debug.sasr.bloom", -1) >= 0) g_sasr_bloom = prop_int("debug.sasr.bloom", 0);
     g_sasr_light_div = prop_int("debug.sasr.lightdiv", 0);
     g_sasr_light_bench = prop_int("debug.sasr.lightbench", 0);
     if (g_sasr_light_bench > 0) g_sasr_light_level = SASR_LIGHT_HIGH;

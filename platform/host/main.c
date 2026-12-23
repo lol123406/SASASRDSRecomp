@@ -124,10 +124,10 @@ static void dump_frame(long n)
                 float sy = 192.0f - (((float)q->y / (float)q->w + 1.0f) * 0.5f * (float)(P->vp[3] - P->vp[1] + 1) + P->vp[1]);
                 if (sx < bx0) bx0 = sx; if (sx > bx1) bx1 = sx; if (sy < by0) by0 = sy; if (sy > by1) by1 = sy;
             }
-            SLOG_I("  poly %u: n %u box %.1f,%.1f-%.1f,%.1f fmt %u tex %05X %ux%u pltt %04X a %u id %u attr %08X w %d rgb %u %u %u",
+            SLOG_I("  poly %u: n %u box %.1f,%.1f-%.1f,%.1f fmt %u tex %05X %ux%u pltt %04X a %u id %u attr %08X w %d rgb %u %u %u flags %02X",
                    i, P->count, bx0, by0, bx1, by1, (P->tex >> 26) & 7u, (P->tex & 0xFFFFu) << 3, 8u << ((P->tex >> 20) & 7u),
                    8u << ((P->tex >> 23) & 7u), P->pltt, (P->attr >> 16) & 31u, (P->attr >> 24) & 63u, P->attr, v->w,
-                   v->r, v->g, v->b);
+                   v->r, v->g, v->b, P->flags);
         }
     }
     char path[512];
@@ -323,7 +323,7 @@ int main(int argc, char **argv)
     signal(SIGILL, on_crash);
     signal(SIGFPE, on_crash);
     const char *path = NULL, *wav = NULL, *mods = NULL, *portdata = NULL, *save = NULL, *cfg = NULL, *apk = NULL, *lightdir = NULL;
-    int light = -1, shiny = -1;
+    int light = -1, shiny = -1, night = 0, bloom = -1;
     int audio = 1, hq_mask = -1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-v")) g_sasr_log_level = SASR_LOG_DEBUG;
@@ -337,6 +337,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-exp") && i + 1 < argc) g_sasr_glr_exp = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-nowidesrc")) g_sasr_wide_src = 0;
         else if (!strcmp(argv[i], "-light") && i + 1 < argc) light = atoi(argv[++i]);   /* scene lighting 0-2 (F8) */
+        else if (!strcmp(argv[i], "-bloom") && i + 1 < argc) bloom = atoi(argv[++i]);   /* glow in races, percent (VIDEO > BLOOM = 80) */
+        else if (!strcmp(argv[i], "-night")) night = 1;       /* MOOD NIGHT, with -light 1 or 2 */
         else if (!strcmp(argv[i], "-shiny") && i + 1 < argc) shiny = atoi(argv[++i]);   /* shiny mode: sum of 1 racer shadows, 2 track shadows, 4 reflections, 8 filtered (F9) */
         else if (!strcmp(argv[i], "-lightdiv") && i + 1 < argc) g_sasr_light_div = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-lightbench")) { g_sasr_light_bench = 1; light = 2; }
@@ -511,6 +513,8 @@ int main(int argc, char **argv)
         sasr_shiny_init(NULL, lightdir ? lightdir : def);
         if (shiny >= 0) g_sasr_shiny = shiny;
         if (light >= 0) g_sasr_light_level = light;     /* over the settings file, not saved */
+        if (night) g_sasr_light_night = 1;
+        if (bloom >= 0) g_sasr_bloom = bloom;
     }
 
     if (s_gl) {
