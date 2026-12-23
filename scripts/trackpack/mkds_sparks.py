@@ -35,7 +35,7 @@ def mesh(path, file, letter):
     param, texels, palette = texture(path, n)
     w, h = 8 << (param >> 20 & 7), 8 << (param >> 23 & 7)
     name = letter + file
-    mat = dict(tex=name, pal=name + '_pl', w=w, h=h, poly_attr=0x081F00C0, dl_teximage=0, flip=0, dif=[31.0] * 3, amb=[31.0] * 3,
+    mat = dict(tex=name, pal=name + '_pl', w=w, h=h, poly_attr=0x081F80C0, dl_teximage=0, flip=0, dif=[31.0] * 3, amb=[31.0] * 3,
                tscale=(1.0, 1.0), toff=0.0)
     square = [((x * SIZE, y * SIZE, 0.0), (w * 8 * (1 + x), h * 8 * (1 - y)), 0x7FFF) for x, y in ((-1, 1), (-1, -1), (1, -1), (1, 1))]
     return mat, [(1, square)], (name, param, texels), (name + '_pl', palette), [r | g << 5 | b << 10 for r, g, b in tints]

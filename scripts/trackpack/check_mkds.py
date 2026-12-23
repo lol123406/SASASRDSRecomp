@@ -123,6 +123,8 @@ def check(mods, row):
     assert struct.unpack_from('<I', pad)[0] == int(row['boosts']) == (len(pad) - 4) // 44
     trk = dict(line.split(' ', 1) for line in (mods / 'Expansions' / (name + '.trk')).read_text().splitlines() if line[0] != '#')
     assert trk['music'].split()[0] in SONGS[mods], (name, trk['music'])
+    fog = bytes.fromhex(trk.get('fog', ''))
+    assert len(fog) in (0, 32) and list(fog) == sorted(fog) and max(fog, default=0) < 128, (name, 'fog')
     tt = lz_decompress((folder / 'tt').read_bytes())
     magic, nt, np, page = struct.unpack_from('<4I', tt)
     assert magic == 0xE1000001 and page == mk.m.XTEX_MAGIC and nt == np > 0

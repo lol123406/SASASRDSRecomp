@@ -21,6 +21,8 @@ typedef struct {
     char music[40];       /* sequence name in /Audio/ssr.sdat ("music" line); "" = the base world's songs */
     float music_level;          /* times as loud */
     float gravity;        /* times the game's own pull on airborne racers ("gravity" line, else 1) */
+    uint32_t fog;         /* 32: fog_table replaces the game's linear one ("fog" line) */
+    uint8_t fog_table[32];
     float sky;            /* its sky dome is a model of this scale that stands still in the world ("sky" line); 0 = the
                            * game's kind, carried along by the camera */
     int order;            /* menu order: position in the cups, then by file */

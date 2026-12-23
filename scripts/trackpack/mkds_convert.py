@@ -474,11 +474,13 @@ def render(folder, scale, out, name, pkg, props, first_floor):
     return colours, [t for _, prims in batches for t in mkds_cams.triangles(prims)]
 
 
-def entities(s, scale, nav, jumps, cameras):
+def entities(s, scale, nav, jumps, cameras, fog=None):
     H = lambda text: m.track_en.sthash(text.encode())
     base, _ = m.track_en.parse((Path(m.xp_pack.FILES) / 'Tracks' / BASE / 'en').read_bytes())
     ents = [next(e for e in base if e['type'] == H('LevelProperties'))]
-    m.set_props(ents[0], H, [('FogEnabled', 5, 0)])
+    m.set_props(ents[0], H, [('FogEnabled', 5, int(bool(fog)))])
+    if fog:
+        m.set_props(ents[0], H, [('FogColour', 3, fog[0]), ('FogOffset', 0, fog[1]), ('FogSlope', 0, fog[2])])
     intro = next(e['props'][0] for e in base if e['type'] == H('ReplayCamera') and e['props'])
     def spawn(kind, p, props=None):
         ents.append(dict(type=H(kind), name=H(f'{kind}_{len(ents)}'), mode=-1,
@@ -549,9 +551,10 @@ def convert(job):
     colours, seen = render(folder, scale, out, name, pkg, props, first_floor)
     cameras = mkds_cams.place(points, seen)
     colour = mkds_sky.background(s)
-    sky = mkds_sky.write(folder, scale, out, name, colour)
+    fog = mkds_sky.fog(s, scale)
+    sky = mkds_sky.write(folder, scale, out, name, colour, bool(fog))
     pkg += sky[0] if sky else m.write_sky(out, name, colour or 0x7F0F)
-    en, items = entities(s, scale, nav, cannons(s, kcl, line, floors) + leaps, cameras)
+    en, items = entities(s, scale, nav, cannons(s, kcl, line, floors) + leaps, cameras, fog)
     (out / 'en').write_bytes(en)
     road = mkds_map.shape(folder.with_name(folder.name.replace('.carc.d', 'Tex.carc.d')))
     shape = turn = None
@@ -567,6 +570,8 @@ def convert(job):
         f.write(f'gravity {gravity:.2f}\nmusic {mkds_music.song(source, number)}\n')
         if sky:
             f.write(f'sky {sky[1]:.5g}\n')
+        if fog:
+            f.write(f'fog {fog[3].hex()}\n')
     (mods / 'Audio/tracks' / (name + '.xml')).write_text(NO_SOUNDS, newline='\r\n')
     pads = panels(kcl, scale, gravity)
     (mods / 'Expansions' / (name + '.pad')).write_bytes(pads)

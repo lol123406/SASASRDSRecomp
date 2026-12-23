@@ -30,6 +30,7 @@
  *     gravity  2.4                # times the game's own (default 1): donor games drop karts faster
  *     music    SEQ_mk_41 1.6      # sequence of /Audio/ssr.sdat (default: the base world's songs), times as loud
  *     sky      1                  # the sky dome stands still in the world, shown at this many times its size
+ *     fog      0004080C...        # the 32 densities of the fog (hexadecimal); LevelProperties has its colour and place
  * Next to it, "/Expansions/<name>.pad" (optional): boost panels of any shape and size, painted on the course
  * model: u32 count, then per triangle s32 throw (fx32 upward speed; 0 = boost), s32 forward speed of the throw and
  * 3 x fx32 x,y,z (world).
@@ -187,6 +188,11 @@ static void scan(void)
             else if (!strcmp(key, "music")) { if (sscanf(val, "%39s %f", x->music, &x->music_level) < 2) x->music_level = 1.0f; }
             else if (!strcmp(key, "gravity")) x->gravity = strtof(val, NULL);
             else if (!strcmp(key, "sky")) x->sky = strtof(val, NULL);
+            else if (!strcmp(key, "fog")) {
+                unsigned b;
+                for (x->fog = 0; x->fog < 32u && sscanf(val + 2u * x->fog, "%2x", &b) == 1; x->fog++) x->fog_table[x->fog] = (u8)(b & 127u);
+                if (x->fog < 32u) { SLOG_W("tracks: %s: fog needs 32 densities", p); x->fog = 0; }
+            }
         }
         if (!x->base[0]) { SLOG_W("tracks: %s: no 'base' line", p); continue; }
         s_nxp++;
@@ -358,9 +364,22 @@ void hle_track_load(Cpu *c)
  * (0x800) than the race view's (*0x021073FC): with the same one, sky and track cover each other by distance, as in MKDS. */
 extern u32 g_sasr_sky_scale_w;
 
+static void place_fog(int i)
+{
+    static int own;                     /* the game sets its table (0, 4 ... 124) only once */
+    int fog = i >= 0 && s_xp[i].fog;
+    if (!fog && !own) return;
+    for (u32 k = 0; k < 32u; k += 4u) {
+        const u8 *t = fog ? s_xp[i].fog_table + k : 0;
+        wr32(0x04000360u + k, t ? (u32)t[0] | (u32)t[1] << 8 | (u32)t[2] << 16 | (u32)t[3] << 24 : 0x0C080400u + 0x10101010u * (k / 4u));
+    }
+    own = fog;
+}
+
 void hle_sky_place(Cpu *c)
 {
     int i = selected_expansion();
+    place_fog(i);
     int still = i >= 0 && s_xp[i].sky > 0;
     if (still) g_sasr_sky_scale_w = rd32(0x021073FCu);
     O_02031D88(c);

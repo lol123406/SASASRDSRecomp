@@ -24,6 +24,27 @@ def background(sections):
     return struct.unpack_from('<H', sections[b'STAG'], 16)[0] & 0x7FFF
 
 
+def fog(sections, scale):
+    """STAG +5: InitRaceFog -> None or (colour, FogOffset, FogSlope, 32 densities) of LevelProperties and the ".trk" line "fog".
+
+    Both games store the distance as the depth: MKDS 256 steps per unit (it draws the world at a sixteenth), SASR 512 per world unit
+    times the 0xFEC / 0x1000 of its race view. The slope is a power of two, so the course's curve is sampled anew."""
+    on, mode, shift = struct.unpack_from('<3B', sections[b'STAG'], 1)
+    offset, colour = struct.unpack_from('<2i', sections[b'STAG'], 12)
+    if not on:
+        return None
+    curve = {0: lambda i: 4 * i, 1: lambda i: (i + 1) ** 2 // 8 if i else 0, 2: lambda i: 128 - (31 - i) ** 2 // 8 if i else 0}[mode]
+    own = [curve(0)] + [min(127, curve(i)) for i in range(32)] + [min(127, curve(31))]
+    stretch = 512 * 0xFEC / 0x1000 * scale / 256
+    slope = max(0, min(10, shift - math.ceil(math.log2(stretch))))
+
+    def density(at):                    # of table position at in SASR's; the depth past the offset is stretched
+        d = min(32.0, at * 2.0 ** (shift - slope) / stretch)
+        i = min(int(d), 32)
+        return own[i] + (own[i + 1] - own[i]) * (d - i)
+    return colour & 0x7FFF, max(0, min(0x7FFF, round(offset / 512 * stretch))), slope, bytes(round(density(i + 1)) if i else own[0] for i in range(32))     # the first one also lies on all that is nearer
+
+
 def box(size, colour, mat):
     """Backdrop all around: what the sky model leaves open shows the clear colour."""
     c = [((1 if i & 1 else -1) * size, (1 if i & 2 else -1) * size, (1 if i & 4 else -1) * size) for i in range(8)]
@@ -66,7 +87,7 @@ def parts(model):
     return out
 
 
-def write(folder, scale, out, name, colour):
+def write(folder, scale, out, name, colour, foggy=False):
     """-> (Track.pkg lines, scale) or None if the course has no sky model."""
     path = folder / 'course_model_V.nsbmd'
     if not path.exists():
@@ -91,7 +112,7 @@ def write(folder, scale, out, name, colour):
         prims = [(typ, [(place(p), st, c) for p, st, c in vs]) for typ, vs in prims]
         if prims:
             prims.sort(key=lambda pr: -sum(math.hypot(*v[0]) for v in pr[1]) / len(pr[1]))
-            batches.append((dict(mat, poly_attr=mat['poly_attr'] & ~FOG | DEPTH_EQUAL), prims))
+            batches.append((dict(mat, poly_attr=mat['poly_attr'] & (~0 if foggy else ~FOG) | DEPTH_EQUAL), prims))
     extent = max(abs(c) for _, prims in batches for _, vs in prims for v in vs for c in v[0])
     shrink = min(1.0, FARTHEST / DOME / extent)
     batches = [(mat, [(typ, [(mul(p, shrink), st, c) for p, st, c in vs]) for typ, vs in prims]) for mat, prims in batches]
