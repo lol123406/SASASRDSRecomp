@@ -20,7 +20,7 @@ const TEXDIR = "Resource/SumoToolResources/texture/";
 const PORTDIR = "Resource/SumoToolResources/PortTextures/";
 const TOP = 0x6e9460c3;                  // MAIN_MENU_TOP group: picture 0x04a4a3b2, text 0xb2824ab8
 
-var done, sel, page, i, c, n, row, col, tx, ty, pagebuf, namebuf, aboutbuf;
+var done, sel, page, shown, swap, i, c, n, row, col, tx, ty, pagebuf, namebuf, aboutbuf;
 
 func page_of(k) {
     n = 0;
@@ -57,19 +57,36 @@ func draw_cursor() {
     draw_name();
 }
 
-// cursor to item k: page, cursor, then the top screen's picture swap (out, change, in)
+// The top screen follows the cursor without holding it up: its picture goes out (swap 1), changes to
+// the item now under the cursor and comes in (swap 2); if the cursor moved on meanwhile, once more.
+func top_change() {
+    shown = sel;
+    describe();
+    picture();
+}
+
+func top_update() {
+    if (swap != 0 && !n0_12(TOP)) { return; }
+    if (swap == 1) {
+        top_change();
+        n0_8(TOP, u"KEYFRAME_1", 0x4e9d1b25, 0);
+        swap = 2;
+        return;
+    }
+    swap = 0;
+    if (shown != sel) {
+        n0_8(TOP, 0xd3484b63, u"KEYFRAME_1", 0);
+        swap = 1;
+    }
+}
+
+// cursor to item k
 func go(k) {
     Sfx_Play(u"Move");
     sel = k;
     n = page_of(k);
     if (n != page) { page = n; draw_page(); }
     draw_cursor();
-    n0_8(TOP, 0xd3484b63, u"KEYFRAME_1", 0);
-    while (!n0_12(TOP)) { yield; }
-    describe();
-    picture();
-    n0_8(TOP, u"KEYFRAME_1", 0x4e9d1b25, 0);
-    while (!n0_12(TOP)) { yield; }
 }
 
 func move(dc, dr) {
@@ -104,6 +121,7 @@ func move(dc, dr) {
 }
 
 func outro() {
+    if (shown != sel) { top_change(); }
     n0_8(TOP, 0xcf96ea4e, 0x06d2f3e6, 0);
     n0_8(GRID, 0xcf96ea4e, 0x06d2f3e6, 0);
     Script_Call(u"FE_Background", 0xa04afa68, 0);
@@ -195,6 +213,8 @@ func run_grid(first, title, prompt) {
     n0_16(hashof(TOP));
     n0_16(hashof(GRID));
     n0_17(hashof(0x776e4739));
+    swap = 0;
+    shown = sel;
     describe();
     draw_page();
     draw_name();
@@ -208,6 +228,7 @@ func run_grid(first, title, prompt) {
     draw_cursor();
     while (!done) {
         update();
+        if (!done) { top_update(); }
         yield;
     }
 }

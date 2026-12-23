@@ -154,7 +154,7 @@ built-in menus: regenerate.)
     BS.1770 loudness at race volume (-5.2 dB), half of it above 300 Hz only, never louder than the game's loudest (-13.9 LUFS).
   - Measure with `SASR_SND_SOLO=1 -wav FILE` (imported song only). Remember the archive volume of a sequence is linear.
   - Not imported: MKDS's ambient sounds. They belong to map objects (crowds, waterfalls), so they come with those.
-- **Skies (2026-12-22, host-verified; app and packs must be updated together):** `scripts/trackpack/mkds_sky.py`.
+- **Skies (2026-12-22, on the Odin 3, user test pending; app and packs must be updated together):** `scripts/trackpack/mkds_sky.py`.
   - MKDS draws `course_model_V.nsbmd` first, with the race camera's full view: it stands still in the world and shares depth
     with the course (its mountains and huts stand between parts of the track). Behind it is the STAG fog colour.
   - The converter writes it as the skydome, divided by 600 (SASR enlarges its dome that much), with a box of the clear
@@ -185,6 +185,8 @@ built-in menus: regenerate.)
   game's trophy/unlock functions ignore a cup index past them, so pack cups save no trophy.
 - Single race: going right past the last column of the course select (or tapping its arrow) opens `FE_TrackPacks`:
   24 courses a page (6x4, 32x32 icons), the name on the top screen. `grid.smh` is the paged grid of both screens.
+  The cursor moves at once, as in the game's course select; the top screen's picture catches up (`top_update`, 2026-12-22;
+  before, presses during its ~20 frames were lost). Testing menus: a mod folder with its own `FrontEnd/` overrides `-portdata`.
   Not in time trials: those records belong to the base track's course slot.
 - `g_SelectedTrackIndex` stays the base track's real slot. The picked cup/track lives in the runtime
   (`Port_PickCup`, `Port_PickTrack`; `Port_RaceTrack(mode, race)` answers), and `SetupInGameData` / `FE_Loading`
