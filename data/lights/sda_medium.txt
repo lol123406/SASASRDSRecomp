@@ -1,0 +1,19 @@
+# SDA_medium: open daylight, only its lamps shine.
+# Format: runtime/include/sasr/scene_light.h
+ambient 1 1 1
+gain 1.2
+steps 24
+
+# lamps (scripts/track_lamps.py)
+# SDA_LGHT
+light  -6948    -72  -6663   620   0.48 0.85 0.11   beat 60 0.45 0
+light  -4179      3   5913   620   0.50 0.85 0.11   beat 60 0.45 37
+light  -3943   -189  -4338   620   0.49 0.85 0.11   beat 60 0.45 14
+light  -2128   -255  -3965   620   0.50 0.85 0.11   beat 60 0.45 51
+# light
+light  -9360    179  -1915   480   0.95 0.65 0.15
+light  -5578     82  -5172   480   0.95 0.65 0.15
+light  -5329    -89  -5455   480   0.95 0.65 0.15
+light   -703      6  -2283   480   0.95 0.65 0.15
+light   -448   -147  -2587   480   0.95 0.65 0.15
+# end of lamps

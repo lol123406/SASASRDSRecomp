@@ -1,0 +1,19 @@
+# SMB_medium: open daylight, only its lamps shine.
+# Format: runtime/include/sasr/scene_light.h
+ambient 1 1 1
+gain 1.2
+steps 24
+
+# lamps (scripts/track_lamps.py)
+# afire
+light   -257   1187  -4045   420   0.90 0.45 0.08   flicker 6 0.72 0
+light   -226   1356  -4597   420   0.90 0.45 0.08   flicker 6 0.72 1
+light   -218   -265   2478   420   0.90 0.45 0.08   flicker 6 0.72 2
+light   -213   -337   3013   420   0.90 0.45 0.08   flicker 6 0.72 3
+light   -209   1499  -5108   420   0.90 0.45 0.08   flicker 6 0.72 4
+light    211   1497  -5110   420   0.90 0.45 0.08   flicker 6 0.72 5
+light    215   -334   3013   420   0.90 0.45 0.08   flicker 6 0.72 0
+light    215   -266   2478   420   0.90 0.45 0.08   flicker 6 0.72 1
+light    229   1353  -4597   420   0.90 0.45 0.08   flicker 6 0.72 2
+light    258   1185  -4046   420   0.90 0.45 0.08   flicker 6 0.72 3
+# end of lamps

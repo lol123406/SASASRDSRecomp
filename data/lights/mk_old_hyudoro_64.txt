@@ -1,3 +1,25 @@
-# N64 Banshee Boardwalk (Mario Kart DS pack): dark place, so the NIGHT mood applies; no lights of its own.
+# N64 Banshee Boardwalk (Mario Kart DS pack): dark place, so the NIGHT mood applies.
 # Format: runtime/include/sasr/scene_light.h
 night 1
+gain 1.8
+
+# lamps (scripts/track_lamps.py)
+# 09Mhyu_lamp1
+light  -4164    399    261   480   0.95 0.65 0.15   flicker 6 0.72 0
+light  -2085    399  -2621   480   0.95 0.65 0.15   flicker 6 0.72 1
+light   -160    399  -4503   480   0.95 0.65 0.15   flicker 6 0.72 2
+light   1427    287  -4512   480   0.95 0.65 0.15   flicker 6 0.72 3
+light   2072    399   1562   480   0.95 0.65 0.15   flicker 6 0.72 4
+light   2074    399  -1572   480   0.95 0.65 0.15   flicker 6 0.72 5
+light   2078    399   2564   480   0.95 0.65 0.15   flicker 6 0.72 0
+light   2081    399   3564   480   0.95 0.65 0.15   flicker 6 0.72 1
+light   2606    399  -2742   480   0.95 0.65 0.15   flicker 6 0.72 2
+light   2714    398   -804   480   0.95 0.65 0.15   flicker 6 0.72 3
+light   2809    399  -4510   480   0.95 0.65 0.15   flicker 6 0.72 4
+light   2932    399   4419   480   0.95 0.65 0.15   flicker 6 0.72 5
+light   3572    399  -3717   480   0.95 0.65 0.15   flicker 6 0.72 0
+light   3885    399   3771   480   0.95 0.65 0.15   flicker 6 0.72 1
+light   3888    399   2767   480   0.95 0.65 0.15   flicker 6 0.72 2
+light   3888    399   -307   480   0.95 0.65 0.15   flicker 6 0.72 3
+light   3888    399   1739   480   0.95 0.65 0.15   flicker 6 0.72 4
+# end of lamps

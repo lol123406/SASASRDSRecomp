@@ -1,4 +1,4 @@
-# Scene lighting (15 courses; 2026-12-23)
+# Scene lighting (every course with lamps; 2026-12-23)
 
 Related: shadows and reflections are separate settings, `docs/SHINY_MODE.md`.
 
@@ -34,9 +34,9 @@ User's art direction: it must fit the low-fidelity DS picture and **not** look l
 - Tracks: `ff_easy` = Turbine Loop, `ff_medium` = Dark Arsenal, `ff_hard` = Thunder Deck (placed by hand); all three Casino Park
   courses, the House of the Dead courses and arena, `jsrf_hard`, `bh_hard`; `bh_easy` (ice cave), `sda_easy` (TV studio) and
   `ssh_easy` (under water) only in those parts: ambient 1 1 1, so their sunny parts stay as they are.
-- **No file on purpose: courses in open daylight** (`bh_medium`, `jsrf_easy`, `jsrf_medium`, `sda_medium`, `sda_hard`, `smb_*`,
-  `ssh_medium`, `ssh_hard`, `monkey_arena`, `seasidehill_arena`). Tried 2026-12-23: no visible gain or a duller picture, at full
-  cost. Without a file nothing is drawn differently and nothing is paid.
+- **Courses in open daylight** have no mood tint (tried 2026-12-23: a duller picture). Those with lamps have a file with ambient 1 1 1; no file:
+  `bh_medium`, `smb_easy`, `smb_hard`, `monkey_arena`, `seasidehill_arena` (nothing on them glows). By daylight lights over 5 radii away are
+  dropped (`DAY_REACH`), and a frame that no light reaches is drawn without lighting, at no cost.
 - Lightning (`flash R G B TICKS`, Thunder Deck): added to the ambient when the **game's own** lightning strikes. In world 5
   `FUN_020316F4` rolls 1 in 500 every logic step, then starts a white screen fade from strength 15 and plays `LIGHTNING`.
   `watch_lightning` only reads the fader (`*0x02114A04`: +0x14 colour, +0x1C strength, +0x20 target); every other white
@@ -108,6 +108,31 @@ User's art direction: it must fit the low-fidelity DS picture and **not** look l
 - Measuring: `NV_timer_query` = GPU time per pass, without glFinish.
 - Use them as optional paths; Adreno/Mali equivalents exist for most (ES 3 core, `EXT_shader_framebuffer_fetch`).
 
+## Lamps and item boxes (2026-12-23, user request: whatever glows gives light)
+- **Item boxes** (`read_boxes`): warm light, a row shares one, only while the box is there (object +0x84 = steps until it is back, +0x74 = base
+  position, vtable 0x02104010, update 0x02019090; read only). Known from their first draw on, so a box beside the camera still lights the
+  road. They share the two moving lights with the boost flames, and keep their own colours (`GXP_GLOW`). Every track, packs too.
+- **Lamps**: `scripts/glow_audit.py OUT all` draws every track's textures, brightest first (props: rest pose from the matrix commands, stored at
+  1/8 scale). `scripts/track_lamps.py all --write` has the table of what glows (`GLOWS`, all 27 DS courses and the 32 Mario Kart ones looked at;
+  `--tracks DIR` = a pack's Tracks folder) and writes one light per lamp between marker lines. Draft lights from the racing line give way to
+  the nearest lamp of their colour, which takes over their reach (`#- light` lines). Files placed by hand (`ff_*`) only gain lamps.
+- Pitfalls: big surfaces (lava) need many lights, not one in the middle; pale light bleaches the blue karts: own colours are saturated and
+  long neon strips weak (0.45). Compare brightness with `-light 2 -night` at 640x360: smaller windows only show a corner.
+- **Moving objects of the Mario Kart courses** (fire bars, fireballs, burners, embers, lava splashes, Desert Hills' sun, chandelier, pinball bumpers
+  and flippers): `object HASH N X Y Z RADIUS R G B` lines, a light on the Nth piece that uses that texture. `sasr_track_objects` reports each
+  piece as it writes it (`sasr_light_piece`), so the light is where the fire is and gone when it is. The table is `OBJECTS` in `track_lamps.py`.
+  They share the two moving lights with flames and boxes.
+- A texture with lamps in one part only: `NAME@20-60` (rows) or `NAME@x62-118` (columns). Lava and slime below the road get their light above it.
+- **After a pack is converted again** run `track_lamps.py` and `shiny_sun.py` with `--tracks build/mkds_packs/mkds/Tracks`. The log line "N of M object
+  lights found" tells whether the lines still match. The custom courses (CTGP packs) have no lamps yet, only item boxes and flames.
+- The dark Mario Kart courses need `gain 1.8`, or their lamps are lost in the night.
+- Not lights: thrown items, boost pads.
+- Checked on host: lighting off pixel-identical and states identical (3 DS tracks, all 32 Mario Kart courses), no popping at box rows, object lights seen in
+  place on all 8 courses that have them, with a green test file.
+- **Devices** (autopilot, frames 4800-7200, DS detail, no errors): Shield, Seaside Hill medium (daylight, item boxes only): off 56.4 / 56.9 fps,
+  LOW 55.4 / 54.4 (two runs). Curien Mansion medium (one run): off 58.0, LOW 57.3, LOW + NIGHT + BLOOM 54.9. Thor and Odin 3 with everything on,
+  incl. two Mario Kart courses on the Odin: 59.8. Not measured: Mario Kart courses on the Shield (no pack on it).
+
 ## Boost flames, night, bloom (2026-12-23, user request)
 - **Boost flames are lights** (`read_flames` in `hle/scene_light.c`, every track, whenever LIGHTING is on). The game's `0x0202D9C8` (racer) sets
   the flame from the drift charge racer+0x85C against Boost Time 1..3 (+0x720/724/728) and the boost state +0x814: size +0x77C (fx32; 1 and 2
@@ -136,5 +161,5 @@ User's art direction: it must fit the low-fidelity DS picture and **not** look l
   reads in the bright pass (0.35-0.41 ms) would bring the shimmer back in part. Left: ~2.3 ms (sum of the steps, estimated); adding the glow in the present pass would save ~0.5 more.
 
 ## Next
-1. Measure the 12 new tracks and lit APK models on Shield and Thor. 2. Lights from items; racer
-shadow map. 3. Shield: indexed vertices for the second pass (a smaller light buffer was tried: no gain).
+1. Measure the 12 new tracks and lit APK models on Shield and Thor. 2. Lights from thrown items;
+lamps on the CTGP courses. 3. Shield: indexed vertices for the second pass (a smaller light buffer was tried: no gain).

@@ -57,13 +57,17 @@ the track's geometry is final, then check it in the game (not done for any pack 
 ## Limits
 - A landmark's shadow ends on one flat height: sloped roads are skipped by the finder. Tunnels and long roofs do not cast.
 - Solid scenery of the course that is not a landmark casts nothing (walls, rocks, houses). With the APK track models the casters are still the DS ones.
-- The default sun is high: many trees' shadows fall behind the wall beside the road. `sun` in `shiny_<track>.txt` changes it.
+- The default sun is high: many trees' shadows fall behind the wall beside the road. `scripts/shiny_sun.py all --write [--tracks PACK/Tracks]` tries
+  36 directions at 35-50 degrees by the rules of the shadow map and writes the `sun` that shades the most places along the road (at most about
+  a third: beyond that it is a dark road, `mk_ridge`). Kept at the default where it gains under 2 points (few trees). 2026-12-23: Curien
+  Mansion 11 -> 33 % of the road, Samba hard 11 -> 23, Monkey Ball easy 18 -> 29. The racers' shadows follow the same sun. A sun in the painted sky
+  is not considered.
 
 ## Cost
 **2026-12-23, with the shadow map** (autopilot race frames 4800-7200):
 | | Racer shadows only | + TRACK SHADOWS | All parts |
 |---|---|---|---|
-| Shield, Seaside Hill medium (DS track) | 57.3 fps | 54.3-56.0 | 54.9 (one run) |
+| Shield, Seaside Hill medium (DS track) | 57.3 fps | 54.3-56.0; 52.9 / 53.6 with the lower suns (all off: 56.4 / 56.9) | 54.9 (one run, old sun) |
 | Shield, `bh_easy` with APK track models | 54.2-54.7 | 48.1 | |
 | Thor; Odin 3 (Mario Kart pack); also with LIGHTING HIGH + BLOOM | 60 (Thor) | 60 | 60 |
 

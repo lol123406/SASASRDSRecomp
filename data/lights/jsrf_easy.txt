@@ -1,0 +1,46 @@
+# JSRF_easy: open daylight, only its lamps shine.
+# Format: runtime/include/sasr/scene_light.h
+ambient 1 1 1
+gain 1.2
+steps 24
+
+# lamps (scripts/track_lamps.py)
+# JSRDS_LANT
+light  -3068    133   1358   420   0.90 0.45 0.08   flicker 6 0.72 0
+light  -3019     97    737   420   0.90 0.45 0.08   flicker 6 0.72 1
+light  -3010    110   2079   420   0.90 0.45 0.08   flicker 6 0.72 2
+light  -2986    122   2510   420   0.90 0.45 0.08   flicker 6 0.72 3
+light  -2863    111   1334   420   0.90 0.45 0.08   flicker 6 0.72 4
+light  -2812    122    814   420   0.90 0.45 0.08   flicker 6 0.72 5
+light  -2807    147   2152   420   0.90 0.45 0.08   flicker 6 0.72 0
+light  -2777    139   2514   420   0.90 0.45 0.08   flicker 6 0.72 1
+light  -2764    133    128   420   0.90 0.45 0.08   flicker 6 0.72 2
+light  -2646    104    316   420   0.90 0.45 0.08   flicker 6 0.72 3
+light  -2306    112   -337   420   0.90 0.45 0.08   flicker 6 0.72 4
+light  -2144     96   -211   420   0.90 0.45 0.08   flicker 6 0.72 5
+light  -2037    227   -650   420   0.90 0.45 0.08   flicker 6 0.72 0
+light  -1884    285   -449   420   0.90 0.45 0.08   flicker 6 0.72 1
+light  -1641    118  -1010   420   0.90 0.45 0.08   flicker 6 0.72 2
+light  -1621     95   -740   420   0.90 0.45 0.08   flicker 6 0.72 3
+light  -1584    102  -2705   420   0.90 0.45 0.08   flicker 6 0.72 4
+light  -1519    208  -1419   420   0.90 0.45 0.08   flicker 6 0.72 5
+light  -1460    204  -1884   420   0.90 0.45 0.08   flicker 6 0.72 0
+light  -1288    138  -1333   420   0.90 0.45 0.08   flicker 6 0.72 1
+light  -1198    136  -2761   420   0.90 0.45 0.08   flicker 6 0.72 2
+light  -1198    256  -1920   420   0.90 0.45 0.08   flicker 6 0.72 3
+# JSRDS_LOGSG
+light  -1156    368   3614   560   0.85 0.12 0.03   pulse 120 0.60 94
+light   2108    468    163   560   0.85 0.14 0.03   pulse 120 0.60 11
+# JSRDS_NEO_02
+light   2079    228   3904   560   0.61 0.13 0.85   pulse 120 0.60 48
+# JSRDS_NEO_03
+light   2068     82   3875   560   0.06 0.85 0.71   pulse 120 0.60 85
+# JSRDS_SIG11
+light    449     96   4156   480   0.95 0.65 0.15
+# JSRDS_TN01
+light   1944     38    538   520   0.80 0.76 0.66
+light   2279     35    553   520   0.80 0.76 0.66
+# JSRDS_TRAF1
+light  -3074     78   3086   260   0.08 0.85 0.12
+light  -2834     76   2633   260   0.08 0.85 0.12
+# end of lamps

@@ -1,0 +1,2 @@
+# lays the tree shadows across the road (scripts/shiny_sun.py)
+sun 0.17 0.70 -0.98

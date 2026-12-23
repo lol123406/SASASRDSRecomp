@@ -305,6 +305,7 @@ void hle_scene_render(Cpu *c)
     sasr_shiny_scene_begin();
     O_01FFF010(c);
     s_in_render = 0;
+    sasr_light_scene_end();
     order_restore();
     sections_restore();
     if (extra) g_sasr_time_frozen--;

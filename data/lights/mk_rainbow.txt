@@ -1,3 +1,30 @@
-# Rainbow Road (Mario Kart DS pack): dark place, so the NIGHT mood applies; no lights of its own.
+# Rainbow Road (Mario Kart DS pack): dark place, so the NIGHT mood applies.
 # Format: runtime/include/sasr/scene_light.h
 night 1
+gain 1.8
+
+# lamps (scripts/track_lamps.py)
+# 09nr_star
+light  -3484   1778    643   600   0.95 0.65 0.15   pulse 120 0.60 0
+light  -3006   1633   1029   600   0.95 0.65 0.15   pulse 120 0.60 37
+light  -2272   1500    733   600   0.95 0.65 0.15   pulse 120 0.60 74
+light  -2271   1615   1773   600   0.95 0.65 0.15   pulse 120 0.60 111
+light  -2204   1571      4   600   0.95 0.65 0.15   pulse 120 0.60 28
+light   -388    865   3739   600   0.95 0.65 0.15   pulse 120 0.60 65
+light    -62   1432    543   600   0.95 0.65 0.15   pulse 120 0.60 102
+light    596   1068   1178   600   0.95 0.65 0.15   pulse 120 0.60 19
+light    716   2117   2973   600   0.95 0.65 0.15   pulse 120 0.60 56
+light    774   2390   3774   600   0.95 0.65 0.15   pulse 120 0.60 93
+light    830   1270   3888   600   0.95 0.65 0.15   pulse 120 0.60 10
+light   1010   1124    234   600   0.95 0.65 0.15   pulse 120 0.60 47
+light   1263   1403    914   600   0.95 0.65 0.15   pulse 120 0.60 84
+light   2179   1559   -646   600   0.95 0.65 0.15   pulse 120 0.60 1
+light   2234   1298    402   600   0.95 0.65 0.15   pulse 120 0.60 38
+light   2645   1496   -915   600   0.95 0.65 0.15   pulse 120 0.60 75
+light   2691   1519   -144   600   0.95 0.65 0.15   pulse 120 0.60 112
+# 11nr_ya
+light  -3500   1930     74   500   0.95 0.65 0.15   beat 60 0.45 29
+light  -2874   1836   -328   500   0.95 0.65 0.15   beat 60 0.45 6
+light  -2524   1725   -253   500   0.95 0.65 0.15   beat 60 0.45 43
+light  -2000   1528   1276   500   0.95 0.65 0.15   beat 60 0.45 20
+# end of lamps

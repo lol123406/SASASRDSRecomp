@@ -1,0 +1,15 @@
+# mk_desert: open daylight, only its lamps shine.
+# Format: runtime/include/sasr/scene_light.h
+ambient 1 1 1
+gain 1.2
+steps 24
+
+# lamps (scripts/track_lamps.py)
+object 0B1F26B8 0   0 0 0   420   1.00 0.42 0.06   flicker 6 0.72 0   # Def_flame
+object 0B1F26B8 1   0 0 0   420   1.00 0.42 0.06   flicker 6 0.72 7   # Def_flame
+object 0B1F26B8 2   0 0 0   420   1.00 0.42 0.06   flicker 6 0.72 14   # Def_flame
+object 0B1F26B8 3   0 0 0   420   1.00 0.42 0.06   flicker 6 0.72 21   # Def_flame
+object 0B1F26B8 4   0 0 0   420   1.00 0.42 0.06   flicker 6 0.72 28   # Def_flame
+object 0B1F26B8 5   0 0 0   420   1.00 0.42 0.06   flicker 6 0.72 35   # Def_flame
+object 5D2CCC27 0   0 0 0   900   1.00 0.60 0.15   # A0ob_sun
+# end of lamps

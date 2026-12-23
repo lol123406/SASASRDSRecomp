@@ -23,6 +23,7 @@
 #include <string.h>
 #include "sasr/runtime.h"
 #include "sasr/track_registry.h"
+#include "sasr/scene_light.h"
 
 #define TOBJ_MAGIC  0x34424F54u         /* 'TOB4'; packs with an older layout show no objects */
 #define TOBJ_MARK   0x41Cu              /* tNd header: magic, offset of the table in the list */
@@ -694,6 +695,7 @@ void sasr_track_objects(u32 file, u32 tick)
         memcpy(dst + 52, src, size);
         memcpy(dst + 52 + size, close, 8);
         at += size + 60u;
+        sasr_light_piece(file, piece, m);
     }
     if (!at) { wr32(list, 0); at = 4u; }
     wr32(file + LIST_SIZE, at);

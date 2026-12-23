@@ -27,7 +27,16 @@
 #define R_FLAMEOBJ  0x774u          /* the two flame objects (0 = none), placed by 0x0202B8AC */
 #define INST_OWNER  0x20u           /* scene instance: its object + 4 */
 #define MAX_FLAMES  6
-#define FLAME_LIGHTS 2              /* of the frame's lights, the rest stay for the track */
+#define FLAME_LIGHTS 2              /* of the frame's lights, for flames and item boxes; the rest stay for the track */
+/* Item box (update 0x02019090): base position, steps until it is back (0 = there, blinks below 30). */
+#define BOX_VT      0x02104010u
+#define B_BASE      0x74u
+#define B_GONE      0x84u
+#define MAX_BOXES   128
+#define MAX_ROWS    24
+#define MAX_PIECES  128             /* "object" lines of a file */
+#define MAX_GLOWS   64              /* of them on the objects of one picture */
+#define ROW_WIDTH   300.0f          /* boxes this near to the first one of a row share a light */
 
 int g_sasr_light_level, g_sasr_light_night, g_sasr_scene_camera;
 
@@ -42,8 +51,16 @@ static Light s_light[MAX_LIGHTS];
 static float s_ambient[3], s_steps, s_gain;
 static float s_flash[3], s_flash_len;
 static u32 s_flash_at, s_last_fade;     /* tick of the last lightning (0 = none), fader strength */
+#define BOX_COLOUR { 0.95f, 0.72f, 0.22f }
 typedef struct { float pos[3], radius, col[3]; } Flame;
-static struct { int n; Flame f[MAX_FLAMES]; } s_flames[4];     /* per list, SasrGxNative.arg */
+static struct { int n; Flame f[MAX_FLAMES + MAX_ROWS + MAX_GLOWS]; } s_flames[4];  /* all that moves, per list, SasrGxNative.arg */
+static struct { u32 obj; float on; } s_box[MAX_BOXES];          /* every item box drawn so far in this race */
+static int s_nbox;
+static struct { u32 hash; int nth, piece; Light L; } s_piece[MAX_PIECES];  /* piece: its number in the chunk s_piece_file */
+static int s_npiece, s_nglow;
+static u32 s_piece_file;
+static Flame s_glow[MAX_GLOWS];         /* this scene's */
+static u32 s_box_race, s_box_tick;
 static u32 s_flame_at;
 static u32 s_flame_obj[2 * MAX_FLAMES]; /* this scene's flame objects */
 static int s_nflame_obj;
@@ -73,11 +90,12 @@ void sasr_light_init(const char *user_dir, const char *dir)
 
 void sasr_light_reload(void) { s_dirty = 1; }
 
+/* What follows the word: X Y Z RADIUS R G B [anim PERIOD MIN [PHASE]] */
 static int parse_light(const char *p, Light *L)
 {
     char anim[16] = "";
     memset(L, 0, sizeof *L);
-    int n = sscanf(p, "light %f %f %f %f %f %f %f %15s %f %f %f", &L->pos[0], &L->pos[1], &L->pos[2], &L->radius,
+    int n = sscanf(p, "%f %f %f %f %f %f %f %15s %f %f %f", &L->pos[0], &L->pos[1], &L->pos[2], &L->radius,
                    &L->col[0], &L->col[1], &L->col[2], anim, &L->period, &L->min, &L->phase);
     if (n < 7 || !(L->radius > 0.0f)) return 0;
     if (n == 7) return 1;
@@ -89,6 +107,7 @@ static void load(void)
 {
     s_loaded = 0; s_night = 0; s_n = 0; s_steps = 0.0f; s_gain = 1.0f;
     s_ambient[0] = s_ambient[1] = s_ambient[2] = 1.0f;
+    s_npiece = 0; s_piece_file = 0;
     s_flash_len = 0.0f; s_flash_at = 0; s_last_fade = ~0u;
     char path[832], line[256];
     FILE *f = NULL;
@@ -110,14 +129,17 @@ static void load(void)
         if (sscanf(p, "flash %f %f %f %f", &s_flash[0], &s_flash[1], &s_flash[2], &s_flash_len) == 4) continue;
         if (sscanf(p, "gain %f", &s_gain) == 1) continue;
         if (sscanf(p, "steps %f", &s_steps) == 1) continue;
-        if (s_n < MAX_LIGHTS && parse_light(p, &s_light[s_n])) { s_n++; continue; }
+        if (s_n < MAX_LIGHTS && !strncmp(p, "light ", 6) && parse_light(p + 6, &s_light[s_n])) { s_n++; continue; }
+        int used = 0;
+        if (s_npiece < MAX_PIECES && sscanf(p, "object %x %d %n", &s_piece[s_npiece].hash, &s_piece[s_npiece].nth, &used) == 2
+            && used && parse_light(p + used, &s_piece[s_npiece].L)) { s_npiece++; continue; }
         SLOG_W("lighting: %s:%d ignored", path, no);
     }
     fclose(f);
     s_loaded = tint || s_n;
     /* Night over a sunny course looked wrong (user): its sky, clouds and light shafts are painted for the day. */
     s_night = night >= 0 ? night != 0 : fminf(s_ambient[0], fminf(s_ambient[1], s_ambient[2])) < 0.99f;
-    SLOG_I("lighting: %s, %d lights, night %s", path, s_n, s_night ? "yes" : "no");
+    SLOG_I("lighting: %s, %d lights, %d on objects, night %s", path, s_n, s_npiece, s_night ? "yes" : "no");
 }
 
 /* The Final Fortress worlds roll a 1 in 500 chance every step for lightning (0x02031746): a white
@@ -148,8 +170,6 @@ static float flash_level(void)
 /* The racers' flames as the list being built shows them. */
 static void read_flames(void)
 {
-    s_flame_at = (s_flame_at + 1) & 3u;
-    s_flames[s_flame_at].n = 0;
     u32 race = rd32(RACE_PTR);
     if (!race) return;
     u32 count = rd32(race + RACE_NRACERS);
@@ -173,6 +193,57 @@ static void read_flames(void)
     }
 }
 
+/* The item boxes glow. They are known from their first draw on, not only while in view: a box beside the
+ * camera still lights the road. */
+static void read_boxes(void)
+{
+    typedef struct { float seed[3], sum[3], on; } Row;
+    static Row row[MAX_ROWS];
+    int nr = 0, kept = 0;
+    u32 d = s_ticks - s_box_tick;
+    s_box_tick = s_ticks;
+    float step = (float)(d > 12 ? 12 : d) / 8.0f;
+    for (int i = 0; i < s_nbox; i++) {
+        u32 o = s_box[i].obj;
+        if (rd32(o) != BOX_VT) continue;
+        float on = s_box[i].on, want = rd32(o + B_GONE) ? 0.0f : 1.0f, p[3];
+        on = on < want ? fminf(want, on + step) : fmaxf(want, on - step);
+        s_box[kept].obj = o; s_box[kept++].on = on;
+        for (u32 c = 0; c < 3; c++) p[c] = (float)(s32)rd32(o + B_BASE + 4u * c) / 4096.0f;
+        int k = 0;
+        for (; k < nr; k++) {
+            float x = p[0] - row[k].seed[0], y = p[1] - row[k].seed[1], z = p[2] - row[k].seed[2];
+            if (x * x + y * y + z * z < ROW_WIDTH * ROW_WIDTH) break;
+        }
+        if (k == nr) {
+            if (nr == MAX_ROWS) continue;
+            memset(&row[nr], 0, sizeof row[nr]);
+            memcpy(row[nr++].seed, p, sizeof p);
+        }
+        for (int c = 0; c < 3; c++) row[k].sum[c] += on * p[c];
+        row[k].on += on;
+    }
+    s_nbox = kept;
+    for (int k = 0; k < nr; k++) {
+        if (row[k].on < 0.02f) continue;
+        Flame *L = &s_flames[s_flame_at].f[s_flames[s_flame_at].n++];
+        for (int c = 0; c < 3; c++) L->pos[c] = row[k].sum[c] / row[k].on;
+        float b = fminf(1.0f, row[k].on) * (0.7f + 0.1f * fminf(4.0f, row[k].on));
+        static const float col[3] = BOX_COLOUR;
+        for (int c = 0; c < 3; c++) L->col[c] = b * col[c];
+        L->radius = 220.0f + 30.0f * fminf(4.0f, row[k].on);
+    }
+}
+
+static u8 box_seen(u32 owner)
+{
+    if (!sasr_is_ram(owner) || rd32(owner) != BOX_VT) return 0;
+    int i = 0;
+    while (i < s_nbox && s_box[i].obj != owner) i++;
+    if (i == s_nbox && i < MAX_BOXES) { s_box[i].obj = owner; s_box[i].on = 0.0f; s_nbox++; }
+    return GXP_GLOW;
+}
+
 /* The racers' flame objects: their instances' polygons keep their own colours. */
 static void find_flame_objects(void)
 {
@@ -190,21 +261,23 @@ static void find_flame_objects(void)
 
 u8 sasr_light_inst_begin(u32 inst)
 {
-    if (!s_nflame_obj) return 0;
+    if (!g_sasr_light_level) return 0;
     u32 owner = rd32(inst + INST_OWNER) - 4u;
     for (int i = 0; i < s_nflame_obj; i++) if (s_flame_obj[i] == owner) return GXP_GLOW;
-    return 0;
+    return box_seen(owner);
 }
 
 void sasr_light_scene_begin(void)
 {
     s_marked = 0;
     s_nflame_obj = 0;
+    s_nglow = 0;
     if (!g_sasr_light_level) return;
     if (s_dirty) { s_dirty = 0; load(); }
     find_flame_objects();
     u32 step = rd32(STEP_COUNT), d = step - s_last_step, race = rd32(RACE_PTR);
     s_last_step = step;
+    if (race != s_box_race) { s_box_race = race; s_nbox = 0; }
     if (d <= 8 && !(race && rd8(race + RACE_PAUSED))) s_ticks += d;
     if (s_loaded && s_flash_len > 0.0f) watch_lightning();
 }
@@ -217,7 +290,8 @@ void sasr_light_inst_end(u32 inst)
     memset(&n, 0, sizeof n);
     n.kind = SASR_GXN_CAMERA;
     sasr_hqtrack_camera(n.world_to_view);
-    if (g_sasr_light_level) read_flames();
+    s_flame_at = (s_flame_at + 1) & 3u;
+    s_flames[s_flame_at].n = 0;
     n.arg = s_flame_at;
     s_marked = sasr_gx_add_native(&n);
 }
@@ -234,6 +308,58 @@ static float level(const Light *L)
         k = (float)((h ^ (h >> 15)) & 255u) / 255.0f;
     }
     return L->min + (1.0f - L->min) * k;
+}
+
+#define DAY_REACH 5.0f              /* by daylight lights this many radii away change nothing one could see */
+
+/* The pieces the "object" lines mean: the chunk's texture table names each texture's place in the list. */
+static void find_pieces(u32 file)
+{
+    s_piece_file = file;
+    u32 list = file + 0x4BCu, t = list + rd32(file + 0x420u), np = rd32(t + 8u), ntex = rd32(file + 0x42Cu);
+    int found = 0;
+    for (int i = 0; i < s_npiece; i++) {
+        int nth = s_piece[i].nth;
+        s_piece[i].piece = -1;
+        for (u32 k = 0; k < np && s_piece[i].piece < 0; k++) {
+            u32 from = rd32(t + 16u + 8u * k), to = rd32(t + 20u + 8u * k);
+            for (u32 e = 0; e < ntex && e < 64u; e++) {
+                u32 at = rd32(file + 0x30u + 16u * e);
+                if (rd32(file + 0x2Cu + 16u * e) != s_piece[i].hash || at < from || at >= to) continue;
+                if (!nth--) { s_piece[i].piece = (int)k; found++; }
+                break;
+            }
+        }
+    }
+    SLOG_I("lighting: %d of %d object lights found", found, s_npiece);
+}
+
+static float level(const Light *L);
+
+void sasr_light_piece(u32 file, u32 piece, const s32 *m)
+{
+    if (!g_sasr_light_level || !s_npiece || s_dirty) return;
+    if (s_piece_file != file) find_pieces(file);
+    for (int i = 0; i < s_npiece && s_nglow < MAX_GLOWS; i++) {
+        if (s_piece[i].piece != (int)piece) continue;
+        const Light *L = &s_piece[i].L;
+        Flame *G = &s_glow[s_nglow++];
+        float k = level(L) * s_gain;
+        for (int c = 0; c < 3; c++) {
+            G->pos[c] = (L->pos[0] * (float)m[c] + L->pos[1] * (float)m[3 + c] + L->pos[2] * (float)m[6 + c] + (float)m[9 + c]) / 4096.0f;
+            G->col[c] = L->col[c] * k;
+        }
+        G->radius = L->radius;
+    }
+}
+
+/* The scene is built: what moves in it goes with the list that got the camera. */
+void sasr_light_scene_end(void)
+{
+    if (!g_sasr_light_level || !s_marked) return;
+    read_flames();
+    read_boxes();
+    for (int i = 0; i < s_nglow; i++) s_flames[s_flame_at].f[s_flames[s_flame_at].n++] = s_glow[i];
 }
 
 /* The frame's candidates, nearest first. */
@@ -333,6 +459,7 @@ int sasr_light_latch(const SasrGxNative *cam, SasrLightFrame *out)
     Near best[SASR_LIGHT_MAX + 1];
     memset(out, 0, sizeof *out);
     out->steps = s_steps;
+    int day = !night && s_ambient[0] == 1.0f && s_ambient[1] == 1.0f && s_ambient[2] == 1.0f;
     float fl = flash_level(), amb[3] = { s_ambient[0], s_ambient[1], s_ambient[2] };
     for (int c = 0; c < 3; c++) out->keep[c] = 1.0f;
     if (night) night_ambient(amb, out->keep);
@@ -354,6 +481,10 @@ int sasr_light_latch(const SasrGxNative *cam, SasrLightFrame *out)
         if (night) k *= night_light(col);
         consider(best, &n, SASR_LIGHT_MAX, M, s_light[i].pos, s_light[i].radius, col, k);
     }
-    emit(out, at, best, n, lamps, cut_at(best, n, slots), NULL);
-    return 1;
+    float cut = cut_at(best, n, slots);
+    emit(out, at, best, n, lamps, day ? fminf(cut, DAY_REACH) : cut, NULL);
+    if (!day || fl > 0.0f) return 1;
+    /* The plain picture, unless a light shines: nothing to pay for in between. */
+    for (int i = 0; i < SASR_LIGHT_MAX; i++) if (out->col[i][0] + out->col[i][1] + out->col[i][2] > 0.004f) return 1;
+    return 0;
 }

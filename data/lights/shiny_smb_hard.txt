@@ -1,3 +1,5 @@
+# lays the tree shadows across the road (scripts/shiny_sun.py)
+sun 0.77 0.84 -0.64
 # landmarks (scripts/shiny_casters.py)
 cast 9545 1637 -3234 595 1445
 cast 8189 1643 -3174 666 1445

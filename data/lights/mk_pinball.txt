@@ -1,3 +1,148 @@
-# Waluigi Pinball (Mario Kart DS pack): dark place, so the NIGHT mood applies; no lights of its own.
+# Waluigi Pinball (Mario Kart DS pack): dark place, so the NIGHT mood applies.
 # Format: runtime/include/sasr/scene_light.h
 night 1
+gain 1.8
+
+# lamps (scripts/track_lamps.py)
+# 03pin_WarpLine
+light   2080   2291   2804   600   0.05 0.70 0.80   pulse 120 0.60 0
+light   2086   4162  -2401   600   0.05 0.70 0.80   pulse 120 0.60 37
+light   2096   3415   -341   600   0.05 0.70 0.80   pulse 120 0.60 74
+light   2106   2940    922   600   0.05 0.70 0.80   pulse 120 0.60 111
+light   2110   3688  -1156   600   0.05 0.70 0.80   pulse 120 0.60 28
+light   2111   2650   1769   600   0.05 0.70 0.80   pulse 120 0.60 65
+light   2119   4468  -3311   600   0.05 0.70 0.80   pulse 120 0.60 102
+light   2122   4118  -2889   600   0.05 0.70 0.80   pulse 120 0.60 19
+light   2130   1686   4389   600   0.05 0.70 0.80   pulse 120 0.60 56
+light   2132   2043   3417   600   0.05 0.70 0.80   pulse 120 0.60 93
+# 06pin_arrow3
+light  -1545   3618  -1347   560   0.10 0.35 0.95   beat 60 0.45 10
+light  -1542   3429   -857   560   0.10 0.35 0.95   beat 60 0.45 47
+light   -628   1587   5470   560   0.10 0.35 0.95   beat 60 0.45 24
+light   -577   1957   3378   560   0.10 0.35 0.95   beat 60 0.45 1
+light   -545   2316   1344   560   0.10 0.35 0.95   beat 60 0.45 38
+light   -322   1481   6073   560   0.10 0.35 0.95   beat 60 0.45 15
+light     68   3695  -1819   560   0.10 0.35 0.95   beat 60 0.45 52
+light     87   2389    922   560   0.10 0.35 0.95   beat 60 0.45 29
+light    254   1541   7791   560   0.10 0.35 0.95   beat 60 0.45 6
+light    317   1474   6116   560   0.10 0.35 0.95   beat 60 0.45 43
+light    484   3240   -984   560   0.10 0.35 0.95   beat 60 0.45 20
+light   1000   3262   -972   560   0.10 0.35 0.95   beat 60 0.45 57
+light   1556   3667  -1457   560   0.10 0.35 0.95   beat 60 0.45 34
+light   1694   4094  -2399   560   0.10 0.35 0.95   beat 60 0.45 11
+light   1806   3054    191   560   0.10 0.35 0.95   beat 60 0.45 48
+light   2138   1538   7616   560   0.10 0.35 0.95   beat 60 0.45 25
+# 15pin_okujo1
+light  -1266   2782   -475   560   0.48 0.85 0.07   pulse 120 0.60 2
+light  -1032   2828   -711   560   0.48 0.85 0.07   pulse 120 0.60 39
+light   -789   2020   3387   560   0.57 0.85 0.07   pulse 120 0.60 76
+light   -746   1968   3651   560   0.43 0.85 0.15   pulse 120 0.60 113
+light   -469   2520    546   560   0.85 0.60 0.18   pulse 120 0.60 30
+light   -427   1526   6327   560   0.54 0.85 0.19   pulse 120 0.60 67
+light   -389   2646     37   560   0.45 0.85 0.11   pulse 120 0.60 104
+light   -347   2760   -535   560   0.45 0.85 0.12   pulse 120 0.60 21
+light    236   2647     43   560   0.43 0.85 0.15   pulse 120 0.60 58
+light    301   2815   -637   560   0.43 0.85 0.15   pulse 120 0.60 95
+light    306   1520   6349   560   0.43 0.85 0.15   pulse 120 0.60 12
+light    447   4254  -3725   560   0.85 0.75 0.13   pulse 120 0.60 49
+light    516   2789   -465   560   0.46 0.85 0.10   pulse 120 0.60 86
+light    524   1525   6532   560   0.85 0.68 0.35   pulse 120 0.60 3
+light    562   2578    537   560   0.74 0.85 0.16   pulse 120 0.60 40
+light    831   2548    908   560   0.85 0.24 0.21   pulse 120 0.60 77
+light    974   2794   -641   560   0.48 0.85 0.07   pulse 120 0.60 114
+light   1001   2729   -129   560   0.48 0.85 0.07   pulse 120 0.60 31
+light   1072   2466   1244   560   0.85 0.05 0.69   pulse 120 0.60 68
+light   1079   2586    690   560   0.85 0.11 0.23   pulse 120 0.60 105
+light   1301   2623    453   560   0.85 0.67 0.17   pulse 120 0.60 22
+light   1387   2507   1002   560   0.85 0.12 0.36   pulse 120 0.60 59
+light   1586   1974   3637   560   0.68 0.85 0.09   pulse 120 0.60 96
+light   1595   4257  -3705   560   0.85 0.75 0.13   pulse 120 0.60 13
+light   1651   4155  -3380   560   0.85 0.75 0.13   pulse 120 0.60 50
+# 25waluigi_pnl
+light   -211   2064   7320   700   0.60 0.12 1.00   pulse 120 0.60 87
+light    697   2060   7368   700   0.60 0.12 1.00   pulse 120 0.60 4
+light   1659   2060   7361   700   0.60 0.12 1.00   pulse 120 0.60 41
+light   1987   2048   7501   700   0.60 0.12 1.00   pulse 120 0.60 78
+light   2340   2053   6939   700   0.60 0.12 1.00   pulse 120 0.60 115
+object 9C953AA1 0   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 0   # B1flipper.0
+object 9C953AA1 0   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 7   # B1flipper.0
+object 9C953AA1 0   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 14   # B1flipper.0
+object 6B8E391B 0   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 21   # B0flipper.1
+object 6B8E391B 0   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 28   # B0flipper.1
+object 6B8E391B 0   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 35   # B0flipper.1
+object 6B8E391B 1   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 42   # B0flipper.1
+object 6B8E391B 1   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 49   # B0flipper.1
+object 6B8E391B 1   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 56   # B0flipper.1
+object FB17EEDD 0   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 3   # B2flipper.2
+object FB17EEDD 0   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 10   # B2flipper.2
+object FB17EEDD 0   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 17   # B2flipper.2
+object FB17EEDD 1   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 24   # B2flipper.2
+object FB17EEDD 1   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 31   # B2flipper.2
+object FB17EEDD 1   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 38   # B2flipper.2
+object 6B8E391B 2   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 45   # B0flipper.1
+object 6B8E391B 2   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 52   # B0flipper.1
+object 6B8E391B 2   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 59   # B0flipper.1
+object 6B8E391B 3   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 6   # B0flipper.1
+object 6B8E391B 3   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 13   # B0flipper.1
+object 6B8E391B 3   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 20   # B0flipper.1
+object C2A26572 0   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 27   # B3flipper.3
+object C2A26572 0   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 34   # B3flipper.3
+object C2A26572 0   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 41   # B3flipper.3
+object C2A26572 1   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 48   # B3flipper.3
+object C2A26572 1   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 55   # B3flipper.3
+object C2A26572 1   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 2   # B3flipper.3
+object 6B8E391B 4   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 9   # B0flipper.1
+object 6B8E391B 4   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 16   # B0flipper.1
+object 6B8E391B 4   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 23   # B0flipper.1
+object 6B8E391B 5   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 30   # B0flipper.1
+object 6B8E391B 5   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 37   # B0flipper.1
+object 6B8E391B 5   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 44   # B0flipper.1
+object 6B8E391B 6   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 51   # B0flipper.1
+object 6B8E391B 6   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 58   # B0flipper.1
+object 6B8E391B 6   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 5   # B0flipper.1
+object FB17EEDD 2   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 12   # B2flipper.2
+object FB17EEDD 2   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 19   # B2flipper.2
+object FB17EEDD 2   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 26   # B2flipper.2
+object FB17EEDD 3   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 33   # B2flipper.2
+object FB17EEDD 3   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 40   # B2flipper.2
+object FB17EEDD 3   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 47   # B2flipper.2
+object C2A26572 2   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 54   # B3flipper.3
+object C2A26572 2   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 1   # B3flipper.3
+object C2A26572 2   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 8   # B3flipper.3
+object C2A26572 3   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 15   # B3flipper.3
+object C2A26572 3   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 22   # B3flipper.3
+object C2A26572 3   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 29   # B3flipper.3
+object C2A26572 4   -3.259 0.625 -0.6486   380   0.08 0.85 0.12   flicker 6 0.72 36   # B3flipper.3
+object C2A26572 4   0.7889 0.5357 0.1391   380   0.08 0.85 0.12   flicker 6 0.72 43   # B3flipper.3
+object C2A26572 4   -6.25 0 -1.25   380   0.08 0.85 0.12   flicker 6 0.72 50   # B3flipper.3
+object 604D5AD0 0   3.55 0 -1.47   380   0.17 0.85 0.83   beat 60 0.45 57   # A1ob_bound.0
+object 604D5AD0 0   -3.119 0 -3.119   380   0.17 0.85 0.83   beat 60 0.45 4   # A1ob_bound.0
+object 604D5AD0 0   -3.119 0 3.119   380   0.17 0.85 0.83   beat 60 0.45 11   # A1ob_bound.0
+object 604D5AD0 0   1.827 0 4.411   380   0.17 0.85 0.83   beat 60 0.45 18   # A1ob_bound.0
+object 604D5AD0 0   0.5882 5.667 1.42   380   0.17 0.85 0.83   beat 60 0.45 25   # A1ob_bound.0
+object 604D5AD0 0   -0.9803 5.667 -2.367   380   0.17 0.85 0.83   beat 60 0.45 32   # A1ob_bound.0
+object DA92C75D 0   3.55 0 -1.47   380   0.85 0.19 0.42   beat 60 0.45 39   # A0ob_bound.1
+object DA92C75D 0   -3.119 0 -3.119   380   0.85 0.19 0.42   beat 60 0.45 46   # A0ob_bound.1
+object DA92C75D 0   -3.119 0 3.119   380   0.85 0.19 0.42   beat 60 0.45 53   # A0ob_bound.1
+object DA92C75D 0   1.827 0 4.411   380   0.85 0.19 0.42   beat 60 0.45 0   # A0ob_bound.1
+object DA92C75D 0   0.5882 5.667 1.42   380   0.85 0.19 0.42   beat 60 0.45 7   # A0ob_bound.1
+object DA92C75D 0   -0.9803 5.667 -2.367   380   0.85 0.19 0.42   beat 60 0.45 14   # A0ob_bound.1
+object 9E956C10 0   3.55 0 -1.47   380   0.85 0.29 0.18   beat 60 0.45 21   # A2ob_bound.2
+object 9E956C10 0   -3.119 0 -3.119   380   0.85 0.29 0.18   beat 60 0.45 28   # A2ob_bound.2
+object 9E956C10 0   -3.119 0 3.119   380   0.85 0.29 0.18   beat 60 0.45 35   # A2ob_bound.2
+object 9E956C10 0   1.827 0 4.411   380   0.85 0.29 0.18   beat 60 0.45 42   # A2ob_bound.2
+object 9E956C10 0   0.5882 5.667 1.42   380   0.85 0.29 0.18   beat 60 0.45 49   # A2ob_bound.2
+object 9E956C10 0   -0.9803 5.667 -2.367   380   0.85 0.29 0.18   beat 60 0.45 56   # A2ob_bound.2
+object DA92C75D 1   3.55 0 -1.47   380   0.85 0.19 0.42   beat 60 0.45 3   # A0ob_bound.1
+object DA92C75D 1   -3.119 0 -3.119   380   0.85 0.19 0.42   beat 60 0.45 10   # A0ob_bound.1
+object DA92C75D 1   -3.119 0 3.119   380   0.85 0.19 0.42   beat 60 0.45 17   # A0ob_bound.1
+object DA92C75D 1   1.827 0 4.411   380   0.85 0.19 0.42   beat 60 0.45 24   # A0ob_bound.1
+object DA92C75D 1   0.5882 5.667 1.42   380   0.85 0.19 0.42   beat 60 0.45 31   # A0ob_bound.1
+object DA92C75D 1   -0.9803 5.667 -2.367   380   0.85 0.19 0.42   beat 60 0.45 38   # A0ob_bound.1
+object 9E956C10 1   3.55 0 -1.47   380   0.85 0.29 0.18   beat 60 0.45 45   # A2ob_bound.2
+object 9E956C10 1   -3.119 0 -3.119   380   0.85 0.29 0.18   beat 60 0.45 52   # A2ob_bound.2
+object 9E956C10 1   -3.119 0 3.119   380   0.85 0.29 0.18   beat 60 0.45 59   # A2ob_bound.2
+object 9E956C10 1   1.827 0 4.411   380   0.85 0.29 0.18   beat 60 0.45 6   # A2ob_bound.2
+object 9E956C10 1   0.5882 5.667 1.42   380   0.85 0.29 0.18   beat 60 0.45 13   # A2ob_bound.2
+object 9E956C10 1   -0.9803 5.667 -2.367   380   0.85 0.29 0.18   beat 60 0.45 20   # A2ob_bound.2
+# end of lamps

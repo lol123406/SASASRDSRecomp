@@ -1,3 +1,10 @@
-# Luigi's Mansion (Mario Kart DS pack): dark place, so the NIGHT mood applies; no lights of its own.
+# Luigi's Mansion (Mario Kart DS pack): dark place, so the NIGHT mood applies.
 # Format: runtime/include/sasr/scene_light.h
 night 1
+gain 1.8
+
+# lamps (scripts/track_lamps.py)
+# 12nl_mansion_w
+light   3505   1307  -3316   700   0.90 0.45 0.08   flicker 9 0.80 0
+object 06D82ABF 0   -0.01569 -1.485 0   750   0.90 0.45 0.08   flicker 9 0.80 0   # F0nl_light2
+# end of lamps

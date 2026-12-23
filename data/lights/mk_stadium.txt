@@ -1,0 +1,25 @@
+# mk_stadium: open daylight, only its lamps shine.
+# Format: runtime/include/sasr/scene_light.h
+ambient 1 1 1
+gain 1.2
+steps 24
+
+# lamps (scripts/track_lamps.py)
+# 08nt_den_01
+light  -6638    495  -1758   560   0.90 0.45 0.08   beat 60 0.45 0
+light  -6195    463  -2107   560   0.90 0.45 0.08   beat 60 0.45 37
+light  -5650    518  -1791   560   0.90 0.45 0.08   beat 60 0.45 14
+light  -4310    547   1638   560   0.90 0.45 0.08   beat 60 0.45 51
+light  -3604    451   1397   560   0.90 0.45 0.08   beat 60 0.45 28
+light  -3197    466   5129   560   0.90 0.45 0.08   beat 60 0.45 5
+light  -3039    545    768   560   0.90 0.45 0.08   beat 60 0.45 42
+light  -2586    400   5811   560   0.90 0.45 0.08   beat 60 0.45 19
+light  -1883    672   1935   560   0.90 0.45 0.08   beat 60 0.45 56
+light  -1727    495   2747   560   0.90 0.45 0.08   beat 60 0.45 33
+light  -1370    576  -1435   560   0.90 0.45 0.08   beat 60 0.45 10
+light   -799    561   2647   560   0.90 0.45 0.08   beat 60 0.45 47
+light   -533    513    432   560   0.90 0.45 0.08   beat 60 0.45 24
+light   -457    551   1653   560   0.90 0.45 0.08   beat 60 0.45 1
+light   -302    467    197   560   0.90 0.45 0.08   beat 60 0.45 38
+object B4AFDAF8 0   0 0 0   400   1.00 0.42 0.06   flicker 6 0.72 0   # A0mkdm_fireball
+# end of lamps

@@ -3,7 +3,7 @@
  *
  * Game side (hle/scene_light.c): the track folder being read picks <folder>/<track>.txt (lower case),
  * parsed on the game thread. Racers' boost flames are lights too, in the flame's own colour and size
- * (drift charge: blue, amber, red; boosts), also on tracks without a file. While a race scene is drawn, one SasrGxNative (SASR_GXN_CAMERA) per
+ * (drift charge: blue, amber, red; boosts), and so are item boxes while they are there, both also on tracks without a file. While a race scene is drawn, one SasrGxNative (SASR_GXN_CAMERA) per
  * list carries the camera. Renderer side: sasr_light_latch() with the game stopped turns the
  * track's lights into view space for that camera, nearest / strongest first.
  *
@@ -15,6 +15,8 @@
  *                            full daylight (1 1 1). Tracks without a file are sunny: never night
  *   flash R G B TICKS        added to ambient when the game's own lightning strikes (two strokes, gone
  *                            after about TICKS)
+ *   object HASH N X Y Z RADIUS R G B [anim as below]   a light on the moving objects of a pack track: on the Nth piece
+ *                            (from 0) that uses the texture of that name hash, at X Y Z in the piece's own space
  *   light X Y Z RADIUS R G B [pulse|beat|flicker PERIOD_TICKS MIN [PHASE_TICKS]]   (60 ticks = 1 s) */
 #ifndef SASR_SCENE_LIGHT_H
 #define SASR_SCENE_LIGHT_H
@@ -46,6 +48,10 @@ void sasr_light_reload(void);       /* re-read the current track's file at the n
 void sasr_light_scene_begin(void);
 u8 sasr_light_inst_begin(u32 inst);     /* tag for the instance's polygons: GXP_GLOW or 0 */
 void sasr_light_inst_end(u32 inst);
+void sasr_light_scene_end(void);
+/* A moving object of a pack track is being drawn (hle/track_objects.c): piece of the chunk file, m = rows x, y, z and
+ * the place, fx32 world. */
+void sasr_light_piece(u32 file, u32 piece, const s32 *m);
 /* Fills out for the list's camera; 0 = no lighting for this list. Game stopped. */
 int sasr_light_latch(const SasrGxNative *cam, SasrLightFrame *out);
 

@@ -1,0 +1,15 @@
+# mk_mario: open daylight, only its lamps shine.
+# Format: runtime/include/sasr/scene_light.h
+ambient 1 1 1
+gain 1.2
+steps 24
+
+# lamps (scripts/track_lamps.py)
+# 21Mmc_tunnel1
+light  -1423    565    272   480   0.95 0.65 0.15
+light  -1421    565    889   480   0.95 0.65 0.15
+light  -1275    512    454   480   0.95 0.65 0.15
+light  -1273    512   1072   480   0.95 0.65 0.15
+object 282567AC 0   0 0 0   300   1.00 0.42 0.06   flicker 6 0.72 0   # Eef_puff
+object 00172EED 0   0 0 0   360   1.00 0.42 0.06   flicker 6 0.72 7   # Def_spit
+# end of lamps

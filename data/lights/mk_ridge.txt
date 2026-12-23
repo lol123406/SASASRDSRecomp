@@ -1,0 +1,14 @@
+# mk_ridge: open daylight, only its lamps shine.
+# Format: runtime/include/sasr/scene_light.h
+ambient 1 1 1
+gain 1.2
+steps 24
+
+# lamps (scripts/track_lamps.py)
+# 05nr_128_256_c
+light  -5116   2447   3571   480   0.95 0.65 0.15
+light  -5079   2403   4003   480   0.95 0.65 0.15
+light  -5055   2537   2979   480   0.95 0.65 0.15
+light  -4898   2309   4890   480   0.95 0.65 0.15
+light  -4784   2632   2561   480   0.95 0.65 0.15
+# end of lamps
