@@ -48,6 +48,8 @@ enum {
                                that honour the native draw leave these polygons out */
     GXP_REPLACED_PROP = 32, /* tag: a DS prop (scenery object) the native draw's model already
                                contains (hle/hq_track.c measures it); left out like GXP_REPLACED */
+    GXP_GLOW = 64,          /* tag: gives light itself (boost flames, hle/scene_light.c): the scene
+                               lighting leaves its colours alone */
 };
 /* Tags (GXP_DROP_SHADOW, ...) OR'ed into the flags of the polygons emitted while set: HLE hooks set
  * it around the game routines whose output a renderer may treat specially. */

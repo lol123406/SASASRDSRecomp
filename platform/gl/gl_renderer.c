@@ -1416,8 +1416,8 @@ static void build_3d(const SasrGxFrame *F)
         Batch cur = { nv, 0, te, (P->tex >> 16) & 15u, mode, trans, zw, (attr >> 14) & 1u, trans ? (attr >> 24) & 63u : 0u,
                       fog_on ? (attr >> 15) & 1u : 0u,
                       /* Lit: scene geometry. Not the screen-space 2D, nor glows, smoke and other
-                       * effects (translucent, A3I5 / A5I3 textures), which give light themselves. */
-                      s_light.on && s_bench_lv && !(P->flags & GXP_SCREEN) && !(trans && (fmt == 1 || fmt == 6)) };
+                       * effects (translucent, A3I5 / A5I3 textures) nor boost flames, which give light themselves. */
+                      s_light.on && s_bench_lv && !(P->flags & (GXP_SCREEN | GXP_GLOW)) && !(trans && (fmt == 1 || fmt == 6)) };
         float vw = (float)(P->vp[2] - P->vp[0] + 1), vh = (float)(P->vp[3] - P->vp[1] + 1);
         float sx = vw / 256.0f, ox = (2.0f * P->vp[0] + vw) / 256.0f - 1.0f;
         float sy = vh / 192.0f, oy = (2.0f * P->vp[1] + vh) / 192.0f - 1.0f;

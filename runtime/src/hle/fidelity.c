@@ -345,7 +345,7 @@ static void inst_draw_tagged(Cpu *c)
      * the game), tagged for the renderer. */
     if (!s_in_render) { O_020395E0(c); return; }
     u32 inst = c->r[0];
-    u8 tag = sasr_hqtrack_inst_begin(inst);
+    u8 tag = (u8)(sasr_hqtrack_inst_begin(inst) | sasr_light_inst_begin(inst));
     u8 old = g_sasr_gx_tag;
     g_sasr_gx_tag = (u8)(old | tag);
     int mesh = sasr_shiny_inst_begin(inst);

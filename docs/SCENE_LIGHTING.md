@@ -114,8 +114,11 @@ User's art direction: it must fit the low-fidelity DS picture and **not** look l
   blue, 4 amber, 6 red), colour +0x796 (BGR555, eased). Racers: pointers from `0x027E0074`, count race+0x774, vtable 0x0210592C. Read only.
   At most 2 of the 4 lights are flames; a lamp fades out before a flame takes its place (`share_flames`, 6 ticks each way).
 - **MOOD NIGHT** (`video.mood`, host `-night`, `debug.sasr.night=1`; needs LIGHTING): ambient at 0.24 in the track's tint, lamps x1.45 (warm ones
-  x1.1 and paler). Sunny courses and those without a light file: moonlight 0.42, and pale surfaces (sky, snow, road: `keep`) at half; lamps on
-  dark tracks keep their full brightness.
+  x1.1 and paler). **Not on courses in open daylight** (user, 2026-12-23: bright painted clouds and light shafts over a black road, and
+  bloom picked them up): courses without a file and those with ambient 1 1 1 stay as they are, at no cost. `night 0|1` in a file overrides that;
+  `mk_*.txt` = dark Mario Kart DS courses that only say `night 1` (moonlight 0.42, pale surfaces at half: `keep`).
+- **Boost flames keep their own colours** (LOW and HIGH), so bloom picks them up: the two flame objects of a racer (+0x774, +0x778; placed by
+  `0x0202B8AC`) own scene instances (inst+0x20 = object + 4), whose polygons get the tag `GXP_GLOW` (`sasr_light_inst_begin`).
 - **BLOOM** (`video.bloom`, host `-bloom PERCENT`, `debug.sasr.bloom`; also works with LIGHTING OFF): `platform/gl/bloom_draw.c`. Bright pass to a
   picture ~180 lines high (same glow width at every resolution), blurred, and once more at 1/4 of that; one full-screen pass adds both. Strength 80,
   down to 45 % of that by daylight.
@@ -124,8 +127,14 @@ User's art direction: it must fit the low-fidelity DS picture and **not** look l
     *Popups, pause menu, item warnings glowed* = they are GXP_SCREEN polygons the game sends first; `build_3d` moves them behind the scene's
     translucent ones when bloom is on, and the glow goes in between.
 - Checked on host: options off = pixel-identical (DS and APK models), state hashes the same in every mode, LOW vs HIGH mean 0.1-0.8 of 255, with
-  the shiny mode, menu rows. Flame stages seen with shortened Boost Times (test build). **Not on devices: speed on the Shield unknown.**
+  the shiny mode, menu rows. Flame stages seen with shortened Boost Times (test build). Installed on Shield, Thor, Odin.
+- Normal play, Turbine Loop, DS detail, frames 4200-7800 (`build/light/play.sh`, `playsum.py`): **Shield** off 58.7 fps, LOW 58.8, LOW + NIGHT 57.7,
+  LOW + NIGHT + BLOOM **55.9** (48.5 before the change below). **Thor** 59.8 (its cap) at off, LOW and HIGH + NIGHT + BLOOM. Odin not measured.
+- **Bloom made cheaper on the Shield (2026-12-23)**, GPU ms per step at 1280x720: bright pass 3.9 -> 1.0 (same 16 texels, but their places come from the
+  vertex shader: *Tegra 4 reads computed coordinates about four times slower*); full-screen pass 1.3 -> 0.45-0.75 (both glows are put together in the small
+  picture first, pixels without glow discarded; blending is most of the rest). Same picture (at most 1 of 255), same jitter. Not worth it: 4 or 8 averaged
+  reads in the bright pass (0.35-0.41 ms) would bring the shimmer back in part. Left: ~2.3 ms (sum of the steps, estimated); adding the glow in the present pass would save ~0.5 more.
 
 ## Next
-1. Measure bloom, night and flames, the 12 new tracks and lit APK models on Shield and Thor. 2. Lights from items; racer
+1. Measure the 12 new tracks and lit APK models on Shield and Thor. 2. Lights from items; racer
 shadow map. 3. Shield: indexed vertices for the second pass (a smaller light buffer was tried: no gain).

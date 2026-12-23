@@ -11,6 +11,8 @@
  *   ambient R G B            multiplies the baked picture; bright texels (signs, glows) keep theirs
  *   gain G                   multiplies every light's colour (default 1)
  *   steps N                  light is quantised to N levels, the DS look (0 = smooth)
+ *   night 0|1                whether the NIGHT mood applies here. Default: yes, unless the ambient is
+ *                            full daylight (1 1 1). Tracks without a file are sunny: never night
  *   flash R G B TICKS        added to ambient when the game's own lightning strikes (two strokes, gone
  *                            after about TICKS)
  *   light X Y Z RADIUS R G B [pulse|beat|flicker PERIOD_TICKS MIN [PHASE_TICKS]]   (60 ticks = 1 s) */
@@ -26,7 +28,7 @@ enum { SASR_LIGHT_OFF, SASR_LIGHT_LOW, SASR_LIGHT_HIGH, SASR_LIGHT_LEVELS };
 #define SASR_LIGHT_MAX 4        /* lights per frame (user test: 8 looked the same) */
 
 extern int g_sasr_light_level;      /* SASR_LIGHT_*; may change at any time */
-extern int g_sasr_light_night;      /* 1 = night: every track much darker, lamps and flames stand out */
+extern int g_sasr_light_night;      /* 1 = night: tracks that are not in open daylight much darker, lamps and flames stand out */
 extern int g_sasr_scene_camera;     /* 1 = lists carry the camera marker without lighting too (bloom) */
 
 typedef struct {
@@ -42,6 +44,7 @@ void sasr_light_init(const char *user_dir, const char *dir);
 void sasr_light_reload(void);       /* re-read the current track's file at the next scene */
 /* Scene render loop hooks (hle/fidelity.c). */
 void sasr_light_scene_begin(void);
+u8 sasr_light_inst_begin(u32 inst);     /* tag for the instance's polygons: GXP_GLOW or 0 */
 void sasr_light_inst_end(u32 inst);
 /* Fills out for the list's camera; 0 = no lighting for this list. Game stopped. */
 int sasr_light_latch(const SasrGxNative *cam, SasrLightFrame *out);

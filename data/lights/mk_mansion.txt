@@ -1,0 +1,3 @@
+# Luigi's Mansion (Mario Kart DS pack): dark place, so the NIGHT mood applies; no lights of its own.
+# Format: runtime/include/sasr/scene_light.h
+night 1
