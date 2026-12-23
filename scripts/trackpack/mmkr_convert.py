@@ -422,11 +422,11 @@ def write_tnd(batches, scale_shift=None):
         flip = mat.get('flip', 0)                   # a mirrored texture repeats every second copy
         tw, th = mat['w'] * (32 if flip & 1 else 16), mat['h'] * (32 if flip & 2 else 16)
         for typ, vs in prims:
-            # keep texcoords inside s16 by moving the primitive a whole number of texture repeats
+            # keep texcoords inside s16 by moving the primitive a whole number of texture repeats (if it repeats)
             off = mat.get('toff', 0.0) * 16
             ss, ts = [v[1][0] for v in vs], [v[1][1] + off for v in vs]
-            ds = -round((min(ss) + max(ss)) / 2 / tw) * tw if tw else 0
-            dt = -round((min(ts) + max(ts)) / 2 / th) * th if th else 0
+            ds = -round((min(ss) + max(ss)) / 2 / tw) * tw if mat['dl_teximage'] & 1 << 16 else 0
+            dt = -round((min(ts) + max(ts)) / 2 / th) * th if mat['dl_teximage'] & 1 << 17 else 0
             cmds.append((0x40, [typ]))
             last_col = None
             for pos, (s, t), col in vs:

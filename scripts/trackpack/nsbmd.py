@@ -76,15 +76,22 @@ def parse_mdl0(d, o):
             if not flags & 1:      # translation present
                 t = tuple(fx(s32(d, q + 4 * k)) for k in range(3)); q += 12
             if not flags & 2:      # rotation present
-                if flags & 8:      # pivot-compressed rotation: not used by static tracks; flag it
-                    r = None; q += 4
+                if flags & 8:      # pivot-compressed: a +-1 at `one`, the 2x2 left over = (a, b), (+-b, +-a)
+                    a, b = (fx(x) for x in struct.unpack_from('<2h', d, q)); q += 4
+                    one = flags >> 4 & 15
+                    r0, r1 = (k for k in range(3) if k != one // 3)
+                    c0, c1 = (k for k in range(3) if k != one % 3)
+                    r = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+                    r[one // 3][one % 3] = -1 if flags & 0x100 else 1
+                    r[r0][c0], r[r0][c1] = a, b
+                    r[r1][c0], r[r1][c1] = -b if flags & 0x200 else b, -a if flags & 0x400 else a
                 else:
                     m0 = fx(struct.unpack_from('<h', d, p + 2)[0])
                     rest = [fx(x) for x in struct.unpack_from('<8h', d, q)]; q += 16
                     vals = [m0] + rest
                     r = [vals[0:3], vals[3:6], vals[6:9]]
             if not flags & 4:      # scale present
-                s = tuple(fx(s32(d, q + 8 * k)) for k in range(3)); q += 24
+                s = tuple(fx(s32(d, q + 4 * k)) for k in range(3)); q += 24    # then 1/scale
             m.nodes.append((nname, t, r, s, flags))
         # render commands
         m.render = d[render_o:mats_o]

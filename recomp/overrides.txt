@@ -52,6 +52,7 @@
 0x02034340  hle_track_select_key        # STTrackManager select by (stage, level): -dbgtrack NAME
 0x020343C8  hle_track_select_name       # STTrackManager select by name (Race_SetTrack): -dbgtrack NAME
 0x02032468  hle_track_load              # STTrack load (track, name, ...): pack tracks' own music
+0x02031D88  hle_sky_place               # STRacing::SkyDomePreRender: skies of pack tracks stand still in the world
 # --- Scripted launches of pack tracks (runtime/src/hle/track_registry.c): cannons fly straight
 0x01FFB00C  hle_racer_handling          # racer handling update (racer, velocity out, matrix out)
 

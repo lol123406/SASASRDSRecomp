@@ -29,6 +29,7 @@
  *     logo     mkds               # .../TrackLogo_<..>
  *     gravity  2.4                # times the game's own (default 1): donor games drop karts faster
  *     music    SEQ_mk_41 1.6      # sequence of /Audio/ssr.sdat (default: the base world's songs), times as loud
+ *     sky      1                  # the sky dome stands still in the world, shown at this many times its size
  * Next to it, "/Expansions/<name>.pad" (optional): boost panels of any shape and size, painted on the course
  * model: u32 count, then per triangle s32 throw (fx32 upward speed; 0 = boost), s32 forward speed of the throw and
  * 3 x fx32 x,y,z (world).
@@ -56,6 +57,7 @@ void O_02033E9C(Cpu *c);
 void O_020341F8(Cpu *c);
 void O_0203421C(Cpu *c);
 void O_02032468(Cpu *c);
+void O_02031D88(Cpu *c);
 
 static SasrTrackExpansion s_xp[SASR_TRACK_EXPANSIONS_MAX];
 static int s_nxp, s_scanned;
@@ -183,6 +185,7 @@ static void scan(void)
             else if (!strcmp(key, "logo")) snprintf(x->logo, sizeof x->logo, "%.47s", val);
             else if (!strcmp(key, "music")) { if (sscanf(val, "%39s %f", x->music, &x->music_level) < 2) x->music_level = 1.0f; }
             else if (!strcmp(key, "gravity")) x->gravity = strtof(val, NULL);
+            else if (!strcmp(key, "sky")) x->sky = strtof(val, NULL);
         }
         if (!x->base[0]) { SLOG_W("tracks: %s: no 'base' line", p); continue; }
         s_nxp++;
@@ -341,6 +344,22 @@ void hle_track_load(Cpu *c)
     wr32(track + T_SONG, (u32)seq);
     sasr_sound_own_channels(seq, s_xp[i].music_level);
     SLOG_I("tracks: %s: music %s (%d)", s_xp[i].name, s_xp[i].music, seq);
+}
+
+/* STRacing::SkyDomePreRender = FUN_02031D88: sets the world matrix's position (0x027E0148, fx32 >> 3) to the camera's
+ * and a projection with a far view distance. A sky that stands still in the world and is drawn at scale k looks the same when it follows the camera by 1 - k. Depth is W, and the sky's projection has another scaleW
+ * (0x800) than the race view's (*0x021073FC): with the same one, sky and track cover each other by distance, as in MKDS. */
+extern u32 g_sasr_sky_scale_w;
+
+void hle_sky_place(Cpu *c)
+{
+    int i = selected_expansion();
+    int still = i >= 0 && s_xp[i].sky > 0;
+    if (still) g_sasr_sky_scale_w = rd32(0x021073FCu);
+    O_02031D88(c);
+    g_sasr_sky_scale_w = 0;
+    if (!still) return;
+    for (u32 a = 0x027E0148u; a < 0x027E0154u; a += 4u) wr32(a, (u32)(s32)((double)(s32)rd32(a) * (1.0 - s_xp[i].sky)));
 }
 
 /* SASR_LOG_RACER=N (host): the human racer every N handling updates: drift, airborne, launch state. */

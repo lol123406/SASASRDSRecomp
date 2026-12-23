@@ -12,6 +12,7 @@ import mkds_cams
 import mkds_map
 import mkds_menu
 import mkds_music
+import mkds_sky
 import mmkr_convert as m
 from mmkr_convert import FX, add, sub, mul, dot, cross, norm
 from nds_extract import lz_decompress
@@ -597,7 +598,9 @@ def convert(job):
            [('Track_texture','tt'), ('TrackCol','tc'), ('Entities','en'), ('Sections','se')]]
     colours, seen = render(folder, scale, out, name, pkg, objects)
     cameras = mkds_cams.place(points, seen)
-    pkg += m.write_sky(out, name, 0x7F0F)
+    colour = mkds_sky.background(s)
+    sky = mkds_sky.write(folder, scale, out, name, colour)
+    pkg += sky[0] if sky else m.write_sky(out, name, colour or 0x7F0F)
     en, items = entities(s, scale, nav, cannons(s, kcl, line, floors) + leaps, cameras)
     (out / 'en').write_bytes(en)
     road = mkds_map.shape(folder.with_name(folder.name.replace('.carc.d', 'Tex.carc.d')))
@@ -612,6 +615,8 @@ def convert(job):
     gravity = SASR_SPEED**2 / (MK_JUMP * scale) / SASR_GRAVITY
     with (mods / 'Expansions' / (name + '.trk')).open('a', newline='\n') as f:
         f.write(f'gravity {gravity:.2f}\nmusic {mkds_music.song(source, number)}\n')
+        if sky:
+            f.write(f'sky {sky[1]:.5g}\n')
     (mods / 'Audio/tracks' / (name + '.xml')).write_text(NO_SOUNDS, newline='\r\n')
     pads = panels(kcl, scale, gravity)
     (mods / 'Expansions' / (name + '.pad')).write_bytes(pads)

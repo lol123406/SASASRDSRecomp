@@ -15,6 +15,7 @@
 
 int g_sasr_wide_src = 1;            /* 0 = widen at the GX level only (A/B: host -nowidesrc) */
 s32 g_sasr_gx_src_mtx[16];          /* last projection widened here, row-major 20.12 */
+u32 g_sasr_sky_scale_w;             /* scaleW for the sky's projection instead of the game's (track_registry.c), 0 = keep */
 s32 g_sasr_gx_src_x;                /* its wide factor (4096 = none recorded) */
 
 void O_020CD574(Cpu *c);
@@ -22,6 +23,7 @@ void O_020CD574(Cpu *c);
 /* MTX_PerspectiveW(fovySin, fovyCos, aspect, near, far, scaleW, MtxFx44 *mtx): r0-r3 + 3 stack args. */
 void hle_mtx_perspective_w(Cpu *c)
 {
+    if (g_sasr_sky_scale_w) wr32(c->r[13] + 4u, g_sasr_sky_scale_w);
     u32 dst = rd32(c->r[13] + 8u);
     s32 wide = g_sasr_gx_wide;
     if (dst == NNS_GLB_PROJ) {   /* log each change of aspect / widening (two callers per race frame) */

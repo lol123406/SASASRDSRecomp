@@ -154,6 +154,21 @@ built-in menus: regenerate.)
     BS.1770 loudness at race volume (-5.2 dB), half of it above 300 Hz only, never louder than the game's loudest (-13.9 LUFS).
   - Measure with `SASR_SND_SOLO=1 -wav FILE` (imported song only). Remember the archive volume of a sequence is linear.
   - Not imported: MKDS's ambient sounds. They belong to map objects (crowds, waterfalls), so they come with those.
+- **Skies (2026-12-22, host-verified; app and packs must be updated together):** `scripts/trackpack/mkds_sky.py`.
+  - MKDS draws `course_model_V.nsbmd` first, with the race camera's full view: it stands still in the world and shares depth
+    with the course (its mountains and huts stand between parts of the track). Behind it is the STAG fog colour.
+  - The converter writes it as the skydome, divided by 600 (SASR enlarges its dome that much), with a box of the clear
+    colour 22000 away. Skies that reach further (CTGP) are shrunk; `.trk` line `sky <scale>`.
+  - `hle_sky_place` (SkyDomePreRender 0x02031D88) keeps it still in the world. Depth is W, and SASR's sky projection has scaleW 0x800
+    against the race view's 0xFEC, so skies covered track parts twice as near: the hook gives both the same scaleW.
+  - Fixed on the way: clamped textures were moved by whole repeats (`write_tnd`, also road textures and M&M); NSBMD node
+    scale and pivot rotations (`nsbmd.py`).
+  - Checked: all 32 tracks in races, 15 against the real game at the start line; unmodded frames identical with and without the hook.
+  - Open: MKDS's fog tint (Luigi's Mansion, Desert Hills), moving clouds (`course_model_V.nsbta`), a clear-colour (often black)
+    void below some tracks. CTGP courses reaching past the 22000 box may lose distant parts (ct_84, 71, 70, 6f, 66, 62, 38, 39).
+- **Broken CTGP courses (seen 2026-12-22, older than the skies):** ct_41, 4a, 52, 65, 7b, 7e, 84 show missing or turned
+  roads. Likely cause: course models of several nodes, whose transforms `render()` ignores; `mkds_sky.parts()` already walks them.
+  Also, with all five CTGP packs in one mod folder (75 tracks) several `-dbgtrack` names load a native track; one pack at a time works.
 - Limits include one CPU route, standard SASR laps, generic road friction (no offroad slowdown), static textures, no
   separate MapObj scenery or hazards. Battle, mission, credits and duplicate D archives are outside these packs.
 - Verified all 115 packages structurally. Host software run with `-fixedrtc -nosave` and
@@ -162,7 +177,7 @@ built-in menus: regenerate.)
   and `build/ctgp_37.png`. Android untested.
 
 ### Menus for track packs (2026-12-21)
-- `Expansions/<name>.trk` (`base`, optional `title`, `picture`, `logo`, `gravity`, `music`) and `Expansions/<any>.cup` (`title`, `about`,
+- `Expansions/<name>.trk` (`base`, optional `title`, `picture`, `logo`, `gravity`, `music`, `sky`) and `Expansions/<any>.cup` (`title`, `about`,
   `picture`, `order`, `tracks a b c d`), read by `track_registry.c`. Pictures: pal256 `.ntft/.ntfp` in
   `Resource/SumoToolResources/PortTextures/` (sizes in `scripts/trackpack/mkds_menu.py`); without them the
   `*_default` pictures of `gp_grid.py` show.
