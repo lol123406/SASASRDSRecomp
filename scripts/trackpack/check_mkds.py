@@ -15,6 +15,29 @@ from nds_extract import lz_decompress
 SONGS = {}                  # pack folder -> names in its sound archive
 
 
+def check_anim(dl, table, name):
+    """The table of animated textures behind a display list (mkds_anim.write_table)."""
+    if not table:
+        return
+    magic, slides, swaps = struct.unpack_from('<3I', table)
+    assert magic == mk.mkds_anim.MAGIC, name
+    params = {o: cmd for _, cmd, o, p in mk.m.gxdl.decode(dl) if p}
+    pos = 12
+    for _ in range(slides):
+        dst, frames, n = struct.unpack_from('<3I', table, pos)
+        keys = [struct.unpack_from('<I2i', table, pos + 12 + 12 * k) for k in range(n)]
+        assert params[dst - 36] == 0x17 and keys[0][0] == 0 and keys[-1][0] == frames - 1, name
+        assert all(a[0] < b[0] for a, b in zip(keys, keys[1:])), name
+        pos += 12 + 12 * n
+    for _ in range(swaps):
+        tex, pal, frames, n = struct.unpack_from('<4I', table, pos)
+        keys = [struct.unpack_from('<3I', table, pos + 16 + 12 * k) for k in range(n)]
+        assert all(params[t] == 0x2A and params[p] == 0x2B for t, p in [(tex, pal)] + [k[1:] for k in keys]), name
+        assert keys[0][0] == 0 and all(a[0] < b[0] for a, b in zip(keys, keys[1:])) and keys[-1][0] < frames, name
+        pos += 16 + 12 * n
+    assert pos == len(table), name
+
+
 def check(mods, row):
     name = row['expansion']
     folder = mods / 'Tracks' / name
@@ -53,7 +76,7 @@ def check(mods, row):
     for i in range(1, len(masks)+1):
         data = lz_decompress((folder / f't{i}d').read_bytes())
         length = struct.unpack_from('<I', data, 0x4b8)[0]
-        assert length == len(data) - 0x4bc
+        check_anim(data[0x4bc:0x4bc+length], data[0x4bc+length:], name)
         for texture, cmd, param in struct.iter_unpack('<16sII', (folder / f't{i}m').read_bytes()):
             assert texture in names and cmd < length and param < length, name
 

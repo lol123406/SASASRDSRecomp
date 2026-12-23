@@ -267,6 +267,7 @@ void hle_inst_bounds(Cpu *c)
 /* Instance vtable slot 2: draw(inst, ?, distance, ?) */
 static void inst_draw_tagged(Cpu *c)
 {
+    sasr_track_anim(c->r[0]);
     /* HQ tracks: the DS chunks and the props the APK model contains still draw (same GX state for
      * the game), tagged for the renderer. */
     if (!s_in_render) { O_020395E0(c); return; }

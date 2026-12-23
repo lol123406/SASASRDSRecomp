@@ -8,6 +8,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mkds_anim
 import mkds_cams
 import mkds_map
 import mkds_menu
@@ -490,6 +491,7 @@ def render(folder, scale, out, name, pkg, objects):
     tex = folder.with_name(folder.name.replace('.carc.d', 'Tex.carc.d'))
     if not textures:
         _, textures, palettes = m.nsbmd.load(tex / 'course_model.nsbtx')
+    anims = mkds_anim.load(folder / 'course_model', model)
     for colours in (256, 16):
         mats, images, pals = m.materials(model, textures, palettes, colours, solid=True)
         if sum(len(d) for _,_,d in images) <= 524288 and sum((len(d)+15)&~15 for _,d in pals) <= 131072:
@@ -498,6 +500,7 @@ def render(folder, scale, out, name, pkg, objects):
         raise ValueError('texture page overflow')
     if None in mats:
         raise ValueError('missing texture')
+    mkds_anim.attach(anims, mats)
     batches = []
     done = {}
     for obj, otex, opal, put, file in objects:

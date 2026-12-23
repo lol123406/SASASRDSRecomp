@@ -8,6 +8,7 @@ Bowser Castle 2 has a wall of the course behind arches of the sky. So the scale 
 import math
 import struct
 
+import mkds_anim
 import mmkr_convert as m
 from mmkr_convert import add, mul
 
@@ -76,7 +77,9 @@ def write(folder, scale, out, name, colour):
         tex = folder.with_name(folder.name.replace('.carc.d', 'Tex.carc.d'))
         _, textures, palettes = m.nsbmd.load(tex / 'course_model_V.nsbtx')
     k = scale / DOME
+    anims = mkds_anim.load(folder / 'course_model_V', model)
     mats, images, pals = m.materials(model, textures, palettes, 256, solid=True)
+    mkds_anim.attach(anims, mats)
     batches = []
     for mi, me, axes, at in parts(model):
         place = lambda p: mul(tuple(sum(p[r] * axes[r][c] for r in range(3)) + 16 * at[c] for c in range(3)), k)

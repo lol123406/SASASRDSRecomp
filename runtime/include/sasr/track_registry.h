@@ -46,4 +46,7 @@ int sasr_track_race_track(int mode, int race);
 /* 1 while the selected track is an expansion (its record key's level >= 0x100). */
 int sasr_track_expansion_selected(void);
 
+/* Animated textures of pack tracks: brings the display list of a scene instance up to date before it is drawn. */
+void sasr_track_anim(uint32_t inst);
+
 #endif

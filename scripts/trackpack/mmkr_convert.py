@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(ROOT, 'scripts', 'analysis'))
 sys.path.insert(0, os.path.join(ROOT, 'scripts', 'research'))
 
 import nsbmd    # noqa: E402
+import mkds_anim  # noqa: E402
 import dstex    # noqa: E402
 import gxdl     # noqa: E402
 import tc_build  # noqa: E402
@@ -414,11 +415,21 @@ def write_tnd(batches, scale_shift=None):
     shift = scale_shift if scale_shift is not None else max(0, math.ceil(math.log2(max(1.0, amax * FX / 32000))))
     q = lambda c: max(-32768, min(32767, round(c * FX / (1 << shift))))
     cmds, marks = [], []                        # marks: (material, index of TEXIMAGE cmd, index of DIF_AMB cmd)
-    for mat, prims in batches:
+    slides, swaps = [], []                      # animated textures (mkds_anim.py)
+    # a swapped texture's parameters come from an empty batch of its own, so the game fills them in like any other's
+    spare = {(alt['tex'], alt['pal']): alt for mat, _ in batches for _, alt in mat.get('swap', (0, ()))[1]}
+    for mat, prims in batches + [(alt, []) for alt in spare.values()]:
         i_tex = len(cmds)
-        cmds += [(0x2A, [mat['dl_teximage']]), (0x2B, [0]), (0x29, [mat['poly_attr']]), (0x30, [0x0000FFFF]),
+        cmds += [(0x2A, [mat['dl_teximage'] | (1 << 30 if 'slide' in mat and prims else 0)]), (0x2B, [0]), (0x29, [mat['poly_attr']]), (0x30, [0x0000FFFF]),
                  (0x31, [0])]
         marks.append((mat, i_tex))
+        if not prims:
+            spare[mat['tex'], mat['pal']] = i_tex
+        elif 'swap' in mat:
+            swaps.append((i_tex, mat['swap']))
+        if 'slide' in mat and prims:            # texture coordinates through a matrix that the port moves
+            slides.append((len(cmds) + 2, mat['slide']))
+            cmds += [(0x10, [3]), (0x11, []), (0x17, [FX, 0, 0, 0, FX, 0, 0, 0, FX, 0, 0, 0]), (0x10, [2])]
         flip = mat.get('flip', 0)                   # a mirrored texture repeats every second copy
         tw, th = mat['w'] * (32 if flip & 1 else 16), mat['h'] * (32 if flip & 2 else 16)
         for typ, vs in prims:
@@ -438,7 +449,15 @@ def write_tnd(batches, scale_shift=None):
                 x, y, z = (q(c) & 0xFFFF for c in pos)
                 cmds.append((0x23, [x | y << 16, z]))
             cmds.append((0x41, []))
+        if 'slide' in mat and prims:
+            cmds += [(0x10, [3]), (0x12, [1]), (0x10, [2])]
     dl, offs = gxdl.encode(cmds)
+    table = b''
+    if slides or swaps:
+        params = lambda i: (offs[i][1], offs[i + 1][1])
+        table = mkds_anim.write_table([(offs[i][1] + 36, *a) for i, a in slides],
+                                      [(params(i), n, [(f, params(spare[alt['tex'], alt['pal']])) for f, alt in keys])
+                                       for i, (n, keys) in swaps])
     # header
     bshift = shift
     while max(max(abs(c) for c in mn), max(mx[k] - mn[k] for k in range(3))) * FX / (1 << bshift) > 32767:
@@ -468,7 +487,7 @@ def write_tnd(batches, scale_shift=None):
     for k in range(32):
         struct.pack_into('<I', hdr, 0x438 + 4 * k, 0xFFFFFFFF)
     struct.pack_into('<I', hdr, 0x4B8, len(dl))
-    return bytes(hdr) + dl, bytes(remap), (mn, mx), (ctr, rad)
+    return bytes(hdr) + dl + table, bytes(remap), (mn, mx), (ctr, rad)
 
 
 XTEX_MAGIC = 0x58544558   # tt header +0xC: 'XTEX' = load into an extended texture page (runtime/src/hle/heap.c)

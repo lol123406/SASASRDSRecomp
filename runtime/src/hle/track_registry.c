@@ -362,6 +362,64 @@ void hle_sky_place(Cpu *c)
     for (u32 a = 0x027E0148u; a < 0x027E0154u; a += 4u) wr32(a, (u32)(s32)((double)(s32)rd32(a) * (1.0 - s_xp[i].sky)));
 }
 
+/* Animated textures: the converter (scripts/trackpack/mkds_anim.py) puts a table behind a display list,
+ *   'TANM', slides, swaps;
+ *   slide {offset of s, t of the batch's texture matrix, frames, keys, keys x {frame, s, t (fx32, 1/16 texels)}};
+ *   swap  {offsets of the batch's TEXIMAGE and PLTT parameters, frames, keys, keys x {frame, offsets of the two to copy}}.
+ * One frame per logic step; stops while the race is paused. */
+#define TANM_MAGIC   0x4D4E4154u
+#define LIST_SIZE    0x4B8u             /* tNd header: size of the display list that follows at +0x4BC */
+#define LIST_START   0x4BCu
+#define STEP_COUNT   0x021141E8u        /* logic steps run (hle/hq_track.c) */
+#define RACE_PTR     0x027E006Cu        /* race object: +0x78C != 0 = paused */
+
+static u32 s_anim_ticks, s_anim_step;
+
+static u32 anim_clock(void)
+{
+    u32 step = rd32(STEP_COUNT), d = step - s_anim_step, race = rd32(RACE_PTR);
+    s_anim_step = step;
+    if (d <= 8 && !(race && rd8(race + 0x78Cu))) s_anim_ticks += d;
+    return s_anim_ticks;
+}
+
+/* The last of n 12-byte keys that is not after frame f. */
+static u32 anim_key(u32 keys, u32 n, u32 f)
+{
+    u32 lo = 0, hi = n - 1;
+    while (lo < hi) {
+        u32 mid = (lo + hi + 1) / 2;
+        if (rd32(keys + 12u * mid) <= f) lo = mid; else hi = mid - 1;
+    }
+    return keys + 12u * lo;
+}
+
+void sasr_track_anim(u32 inst)
+{
+    if (selected_expansion() < 0) return;
+    u32 model = rd32(rd32(inst + 0x14u) + 8u * rd32(inst + 0x18u)), file = model ? rd32(model + 0x20u) : 0;
+    if (!file) return;
+    u32 list = file + LIST_START, p = list + rd32(file + LIST_SIZE);
+    if (!sasr_is_ram(p) || rd32(p) != TANM_MAGIC) return;
+    u32 slides = rd32(p + 4u), swaps = rd32(p + 8u), tick = anim_clock();
+    for (p += 12u; slides--; ) {
+        u32 dst = list + rd32(p), frames = rd32(p + 4u), n = rd32(p + 8u), f = tick % frames, k = anim_key(p + 12u, n, f);
+        u32 next = k + 12u < p + 12u + 12u * n ? k + 12u : k, len = rd32(next) - rd32(k);
+        for (u32 a = 4u; a <= 8u; a += 4u) {
+            s32 v = (s32)rd32(k + a);
+            if (len) v += (s32)((s64)((s32)rd32(next + a) - v) * (s64)(f - rd32(k)) / (s64)len);
+            wr32(dst + a - 4u, (u32)v);
+        }
+        p += 12u + 12u * n;
+    }
+    for (; swaps--; ) {
+        u32 n = rd32(p + 12u), k = anim_key(p + 16u, n, tick % rd32(p + 8u));
+        wr32(list + rd32(p), rd32(list + rd32(k + 4u)));
+        wr32(list + rd32(p + 4u), rd32(list + rd32(k + 8u)));
+        p += 16u + 12u * n;
+    }
+}
+
 /* SASR_LOG_RACER=N (host): the human racer every N handling updates: drift, airborne, launch state. */
 static void log_racer(u32 r, u32 state)
 {

@@ -164,12 +164,25 @@ built-in menus: regenerate.)
   - Fixed on the way: clamped textures were moved by whole repeats (`write_tnd`, also road textures and M&M); NSBMD node
     scale and pivot rotations (`nsbmd.py`).
   - Checked: all 32 tracks in races, 15 against the real game at the start line; unmodded frames identical with and without the hook.
-  - Open: MKDS's fog tint (Luigi's Mansion, Desert Hills), moving clouds (`course_model_V.nsbta`), a clear-colour (often black)
+  - Open: MKDS's fog tint (Luigi's Mansion, Desert Hills), a clear-colour (often black)
     void below some tracks. CTGP courses reaching past the 22000 box may lose distant parts (ct_84, 71, 70, 6f, 66, 62, 38, 39).
+- **Animated textures (2026-12-22, host-verified; app and packs must be updated together):** `scripts/trackpack/mkds_anim.py`.
+  - `course_model.nsbta`, `course_model_V.nsbta` (clouds): per material a looping slide (no retail course turns or resizes one);
+    `course_model.nsbtp`: texture swaps (lava, sea, wall flames, pinball tunnel). One animation frame per 60 Hz step (read from the
+    real game's memory). Maya matrix 0x01FF96CC: s - S * transS * width, t + T * transT * height.
+  - The display list loads a texture matrix for such a batch; a table behind the list (`'TANM'`, format at `sasr_track_anim` in
+    track_registry.c) says which parameters to change. The port does so in guest memory before the instance is drawn
+    (`inst_draw_tagged`, fidelity.c); it stops with the pause. Swapped textures get an empty batch each, so the game's remap
+    fills in their VRAM parameters.
+  - Checked: tracks without animations are pixel-identical to the old pack; cloud drift equals the real game's (Luigi Circuit).
+    Not seen on camera: Frappe Snowland's water, Sky Garden's jump pads. CTGP: 11 turning/resizing textures stay still.
+  - `tw_sea` (Delfino Square) and `hyu_ike1` (Banshee Boardwalk) are in the files but not in the course models. **The missing seas are
+    map objects**: `MapObj/{town,hyudoro,beach}_water{A,C}.nsbmd` (`InitWaterModels` 0x020D9900, `CreateHyudoroWater` 0x020D99F8).
+  - DeSmuME runs need a ROM file name not used before: a save under the old name changes the menus.
 - **Broken CTGP courses (seen 2026-12-22, older than the skies):** ct_41, 4a, 52, 65, 7b, 7e, 84 show missing or turned
   roads. Likely cause: course models of several nodes, whose transforms `render()` ignores; `mkds_sky.parts()` already walks them.
   Also, with all five CTGP packs in one mod folder (75 tracks) several `-dbgtrack` names load a native track; one pack at a time works.
-- Limits include one CPU route, standard SASR laps, generic road friction (no offroad slowdown), static textures, no
+- Limits include one CPU route, standard SASR laps, generic road friction (no offroad slowdown), no
   separate MapObj scenery or hazards. Battle, mission, credits and duplicate D archives are outside these packs.
 - Verified all 115 packages structurally. Host software run with `-fixedrtc -nosave` and
   `build/turbine_input.txt` extended to `10400:A:9000` finished Figure-8 Circuit in 1:38.866
