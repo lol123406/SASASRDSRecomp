@@ -178,12 +178,14 @@ static void cook(void);
 static void keep_casters(ShinyTex tex);
 static void map_axes(float A[3][4]);
 /* The casters of a list by the map's axes, from the world's origin (view units): x, y across the sun, d away from it. The
- * game leaves out what is outside the picture, though its shadow may lie in it: those are taken over from the list before. */
-typedef struct { MapVtx v[4]; u32 tex, pltt; void *t; u8 count, hole; } CastPoly;
-typedef struct { u32 id, first, count; float mid[3], r; int moves; } CastObj;
-#define KEEP_STILL (2.0f / 8.0f)        /* what moves more than this from list to list is not kept */
+ * game leaves out what is outside the picture, though its shadow may lie in it: those are taken over from the list before,
+ * objects moved to where they are now (SasrGxFrame.mplace). */
+typedef struct { MapVtx v[4]; u32 tex, pltt; void *t; float pivot[3]; u8 count, hole, card /* turned to the sun, about pivot */; } CastPoly;
+typedef struct { u32 id, first, count; float mid[3], r; int prop; SasrGxMeshPlace at; /* prop: where it was drawn; id 0 = not known */ } CastObj;
 #define KEEP_OBJS  (2 * SASR_GX_MESH_OBJS)
 static struct { CastObj obj[KEEP_OBJS]; CastPoly poly[SASR_GX_MESH_POLYS]; u32 nobj, npoly; } s_cast[2];
+static SasrGxMeshPlace s_place[SASR_GX_MESH_PLACES];
+static u32 s_nplace;
 static int s_cur, s_cooked;
 static float s_half[2];                 /* the picture's size / 2 */
 static float s_rows[17];               /* and the shadow's colour; world units a near pixel may cover x half the picture's height */
@@ -277,6 +279,8 @@ void shiny_latch(const SasrGxFrame *F, float wmin, int stencil, ShinyTex tex, Sh
     }
     s.wmin = wmin; s.stencil = stencil;
     s.nobj = F->nmobj; s.npoly = F->nmpoly; s.nvtx = F->nmvtx;
+    s_nplace = F->nmplace;
+    memcpy(s_place, F->mplace, s_nplace * sizeof s_place[0]);
     memcpy(s_obj, F->mobj, s.nobj * sizeof s_obj[0]);
     memcpy(s_poly, F->mpoly, s.npoly * sizeof s_poly[0]);
     memcpy(s_mv, F->mvtx, s.nvtx * sizeof s_mv[0]);
@@ -659,7 +663,60 @@ static int outside(const CastPoly *P, u32 n)
     }
     return all != 0;
 }
-/* Of the list before: the casters this one lacks because they are outside the picture. Something missing inside it is gone. */
+static const SasrGxMeshPlace *place_of(u32 id)
+{
+    for (u32 i = 0; i < s_nplace; i++) if (s_place[i].id == id) return &s_place[i];
+    return NULL;
+}
+/* Moves an object's polygons along with it, from O->at to `to`. 0: its size was nothing. */
+static int carry(CastObj *O, CastPoly *P, const SasrGxMeshPlace *to)
+{
+    float a[4][3], b[4][3], q[3][3], step[3], lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f }, r = 0.0f;
+    if (!memcmp(&O->at, to, sizeof *to)) return 1;
+    /* Both places by the map's axes (d points away from the sun). */
+    for (int i = 0; i < 4; i++) for (int k = 0; k < 3; k++) {
+        const float *u = i < 3 ? O->at.r + 3 * i : O->at.t, *v = i < 3 ? to->r + 3 * i : to->t, s1 = k == 2 ? -1.0f : 1.0f;
+        a[i][k] = s1 * dot3(u, s.f.axes[k]); b[i][k] = s1 * dot3(v, s.f.axes[k]);
+    }
+    int turned = memcmp(O->at.r, to->r, sizeof to->r) != 0;
+    if (turned) {
+        float I[3][3], det = 0.0f, size = 0.0f;
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) {
+            int m = (j + 1) % 3, n = (j + 2) % 3, c = (i + 1) % 3, d = (i + 2) % 3;
+            I[i][j] = a[m][c] * a[n][d] - a[m][d] * a[n][c];
+            size = fmaxf(size, fabsf(a[i][j]));
+        }
+        for (int i = 0; i < 3; i++) det += a[0][i] * I[i][0];
+        if (fabsf(det) <= 1e-3f * size * size * size) return 0;
+        for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) q[i][k] = (I[i][0] * b[0][k] + I[i][1] * b[1][k] + I[i][2] * b[2][k]) / det;
+    }
+    for (int k = 0; k < 3; k++) step[k] = b[3][k] - a[3][k];
+    const float up[3] = { s.f.axes[0][1], s.f.axes[1][1], -s.f.axes[2][1] };
+    float base = 1e30f;
+    for (u32 i = 0; i < O->count; i++) {
+        float mv[3];
+        for (int v = P[i].card ? -1 : 0; v < P[i].count; v++) {
+            float *p = v < 0 ? P[i].pivot : &P[i].v[v].x, e[3];
+            if (turned && (v < 0 || !P[i].card)) {
+                for (int k = 0; k < 3; k++) e[k] = p[k] - a[3][k];
+                for (int k = 0; k < 3; k++) mv[k] = b[3][k] + e[0] * q[0][k] + e[1] * q[1][k] + e[2] * q[2][k] - p[k];
+            } else if (!turned) memcpy(mv, step, sizeof mv);
+            for (int k = 0; k < 3; k++) p[k] += mv[k];
+            if (v < 0) continue;
+            for (int k = 0; k < 3; k++) { lo[k] = fminf(lo[k], p[k]); hi[k] = fmaxf(hi[k], p[k]); }
+            base = fminf(base, dot3(up, p));
+        }
+    }
+    if (turned) for (u32 i = 0; i < O->count; i++) for (int v = 0; v < P[i].count; v++)
+        P[i].v[v].reach = fminf(1.0f, (dot3(up, &P[i].v[v].x) - base + PROP_PAD) / fmaxf(up[2] < 0.0f ? -up[2] : 0.0f, 0.2f) / MAP_LONG);
+    for (int k = 0; k < 3; k++) { O->mid[k] = 0.5f * (lo[k] + hi[k]); r += (hi[k] - lo[k]) * (hi[k] - lo[k]); }
+    O->r = 0.5f * sqrtf(r);
+    O->at = *to;
+    return 1;
+}
+
+/* Of the list before: the casters this one lacks because they are outside the picture. Something missing inside it is gone,
+ * and so is an object that the scene does not have or show any more. */
 static void keep_casters(ShinyTex tex)
 {
     const int old = s_cur;
@@ -668,9 +725,11 @@ static void keep_casters(ShinyTex tex)
     s_cur ^= 1;
     s_cast[s_cur].nobj = s_cast[s_cur].npoly = 0;
     for (u32 o = 0; o < s_cast[old].nobj; o++) {
-        const CastObj *O = &s_cast[old].obj[o];
-        int here = !O->id || O->moves || s_cast[s_cur].nobj >= KEEP_OBJS / 2;
+        CastObj *O = &s_cast[old].obj[o];
+        const SasrGxMeshPlace *to = NULL;
+        int here = !O->id || s_cast[s_cur].nobj >= KEEP_OBJS / 2;
         for (u32 k = 0; k < s.nobj && !here; k++) here = s_obj[k].id == O->id;
+        if (here || (O->prop && (!(to = place_of(O->id)) || to->model != O->at.model || !O->at.id || !carry(O, &s_cast[old].poly[O->first], to)))) continue;
         for (int c = 0; c < 2; c++) here |= fabsf(O->mid[c] / MAP_HALF + A[c][3] + s.f.at[c] / MAP_HALF) > 1.2f + O->r / MAP_HALF;
         if (here) continue;
         if (!outside(&s_cast[old].poly[O->first], O->count)) continue;
@@ -702,7 +761,9 @@ static void cook(void)
         if (s_cast[s_cur].nobj >= KEEP_OBJS) break;
         CastObj *N = &s_cast[s_cur].obj[s_cast[s_cur].nobj];
         float base = 1e30f, p[4][3], lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f }, r = 0.0f;
-        N->id = O->id; N->first = s_cast[s_cur].npoly; N->moves = 0;
+        N->id = O->id; N->first = s_cast[s_cur].npoly; N->prop = prop; N->at.id = 0;
+        const SasrGxMeshPlace *at = prop ? place_of(O->id) : NULL;
+        if (at) N->at = *at;
         if (prop) for (u32 i = O->first; i < O->first + O->count; i++)
             for (int k = 0; k < s_poly[i].count; k++) { vpos(&s_mv[s_poly[i].first + (u32)k], p[0]); base = fminf(base, dot3(s.f.up, p[0])); }
         for (u32 i = O->first; i < O->first + O->count && s_cast[s_cur].npoly < SASR_GX_MESH_POLYS; i++) {
@@ -714,8 +775,14 @@ static void cook(void)
                 up[k] = dot3(s.f.up, p[k]); low = fminf(low, up[k]);
             }
             if (O->kind == SASR_MESH_TRACK && stands(p, up, P->count) < CUT_HIGH) continue;
-            if (P->card && s_hole[i]) card_to_sun(p, P->count, P->pivot);
             CastPoly *Q = &s_cast[s_cur].poly[s_cast[s_cur].npoly++];
+            Q->card = P->card && s_hole[i];
+            if (Q->card) {
+                float v[3];
+                card_to_sun(p, P->count, P->pivot);
+                for (int c = 0; c < 3; c++) v[c] = (float)P->pivot[c] / 4096.0f;
+                Q->pivot[0] = dot3(s.f.side, v) - s.f.at[0]; Q->pivot[1] = dot3(s.f.fore, v) - s.f.at[1]; Q->pivot[2] = s.f.at[2] - dot3(s.f.sun, v);
+            }
             Q->tex = P->tex; Q->pltt = P->pltt; Q->hole = s_hole[i]; Q->t = s_hole[i] ? s_ptex[i].t : NULL; Q->count = P->count;
             float end = prop ? base - PROP_PAD : low - CUT_PAD;
             for (int k = 0; k < P->count; k++) {
@@ -731,11 +798,6 @@ static void cook(void)
         if (!N->count) continue;
         for (int c = 0; c < 3; c++) { N->mid[c] = 0.5f * (lo[c] + hi[c]); r += (hi[c] - lo[c]) * (hi[c] - lo[c]); }
         N->r = 0.5f * sqrtf(r);
-        for (u32 k = 0; prop && k < s_cast[s_cur ^ 1].nobj; k++) {
-            const CastObj *B = &s_cast[s_cur ^ 1].obj[k];
-            if (B->id != N->id) continue;
-            for (int c = 0; c < 3; c++) if (fabsf(B->mid[c] - N->mid[c]) > KEEP_STILL) N->moves = 1;
-        }
         s_cast[s_cur].nobj++;
     }
 }

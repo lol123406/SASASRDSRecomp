@@ -43,7 +43,7 @@ void sasr_gxr_command(u32 cmd, const u32 *p, u32 np);
 void sasr_gxr_projection(const s32 m[16], s32 xscale);      /* as used, widening included */
 void sasr_gxr_event(u32 ev, const void *data, u32 bytes);
 enum { GXR_KEY = 0x80, GXR_CAMERA, GXR_PROJ, GXR_TAG, GXR_MESH_BEGIN, GXR_MESH_FILTER, GXR_MESH_CASTS, GXR_MESH_END,
-       GXR_NATIVE, GXR_MARK, GXR_RETAG, GXR_REP_BEGIN, GXR_REP_END, GXR_SIDE_BEGIN, GXR_SIDE_END };
+       GXR_NATIVE, GXR_MARK, GXR_RETAG, GXR_REP_BEGIN, GXR_REP_END, GXR_SIDE_BEGIN, GXR_SIDE_END, GXR_MESH_PLACES };
 void sasr_gxr_list_begin(void);
 void sasr_gxr_list_end(const SasrGxFrame *done);
 /* gx.c: run commands into `out` from the state the recorded list began with. */

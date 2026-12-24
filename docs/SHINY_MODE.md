@@ -46,8 +46,12 @@ Host: `-shiny N` (sum of the bits), F9 steps through off, 1, 3, 7, 15 and re-rea
       line and by the far one above it (scissor, in eighths of the picture). The APK track does it per
       cluster, by the plane it lies in (`draw_reached`).
     - The game leaves out what is outside the picture although its shadow lies in it. The renderer keeps such casters from the list
-      before (`keep_casters`, by instance: `SASR_MESH_ID`), in the map's world axes; missing *inside* the picture = gone. Things that
-      move are not kept. Drawing more in the game instead changes the race (what is drawn feeds back).
+      before (`keep_casters`, by instance: `SASR_MESH_ID`), in the map's world axes; missing *inside* the picture = gone. Objects
+      are moved along to where they are now: at the end of the scene `sasr_shiny_scene_end` reads place, turn and size of every shown
+      object that casts from the scene's lists, drawn or not (`SasrGxFrame.mplace`; blended for in-between pictures), and `carry`
+      moves the polygons last seen by the difference; pictures turned to the sun only shift. Hidden or removed there = gone. Its
+      animation stands still meanwhile, and what was never in the picture has no shape to cast yet.
+      Drawing more in the game instead changes the race (what is drawn feeds back).
     - The map holds the nearest caster and the farthest end of a shadow (two passes): with the nearest one's end only, a flag high up
       took away the shadow of the roof under it, on and off as the flag came and went.
     Edges of the road under 40 units high (its slope taken off, `stands()`) do not cast. Glows and translucent polygons neither.

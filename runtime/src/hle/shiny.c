@@ -303,6 +303,44 @@ void sasr_shiny_inst_end(u32 inst)
     s_marked = sasr_gx_add_native(&n);
 }
 
+/* Where the objects that cast are, those too that the scene left out because they are not in the picture: their shadows may
+ * be. From the scene's lists (hle/fidelity.c), only read: drawing them would change the race. */
+#define SCENE_PTR     0x027E0188u
+#define SCENE_BINS    0x0004u
+#define SCENE_BINCNT  0x2004u
+#define SCENE_BINON   0x2014u
+#define BIN_MAX       512u
+#define INST_SHOWN    0x04u
+#define INST_ROT      0x24u
+#define INST_SCALE    0x28u
+#define PLACE_FAR     (SASR_SHINY_MAP_AHEAD + 2.0f * SASR_SHINY_MAP_HALF)     /* from the camera, world units */
+void sasr_shiny_scene_end(void)
+{
+    static SasrGxMeshPlace at[SASR_GX_MESH_PLACES];
+    u32 scene = rd32(SCENE_PTR), n = 0;
+    if (!(g_sasr_shiny & SASR_SHINY_TRACK) || !s_marked || !sasr_is_ram(scene)) return;
+    float M[16], cam[3];
+    sasr_hqtrack_camera(M);
+    for (int r = 0; r < 3; r++) cam[r] = -64.0f * (M[12] * M[4 * r] + M[13] * M[4 * r + 1] + M[14] * M[4 * r + 2]);
+    for (u32 b = 0; b < 4; b++) {
+        u32 cnt = rd8(scene + SCENE_BINON + b) ? rd32(scene + SCENE_BINCNT + 4u * b) : 0;
+        for (u32 i = 0; i < cnt && i < BIN_MAX && n < SASR_GX_MESH_PLACES; i++) {
+            u32 inst = rd32(scene + SCENE_BINS + 4u * (b * BIN_MAX + i));
+            if (!sasr_is_ram(inst) || !rd8(inst + INST_SHOWN)) continue;
+            u32 pos = rd32(inst + INST_OWNER), rot = rd32(inst + INST_ROT), scl = rd32(inst + INST_SCALE), d;
+            if (!sasr_is_ram(pos) || !sasr_is_ram(rot) || !sasr_is_ram(scl)) continue;
+            float w[3];
+            for (u32 k = 0; k < 3; k++) w[k] = (float)(s32)rd32(pos + 4u * k) / 4096.0f;
+            if (hypotf(w[0] - cam[0], w[2] - cam[2]) > PLACE_FAR || !(d = model_data(inst, 0)) || sasr_hqtrack_is_chunk(inst) || !casts(inst, d)) continue;
+            SasrGxMeshPlace *A = &at[n++];
+            A->id = SASR_MESH_ID(inst) >> 12; A->model = d;
+            for (u32 k = 0; k < 9; k++) A->r[k] = (float)(s32)rd32(rot + 4u * k) / 4096.0f * ((float)(s32)rd32(scl + 4u * (k / 3u)) / 4096.0f);
+            for (u32 k = 0; k < 3; k++) A->t[k] = w[k] / 8.0f;
+        }
+    }
+    sasr_gx_mesh_places(at, n);
+}
+
 int sasr_shiny_latch(const SasrGxNative *cam, SasrShinyFrame *out)
 {
     out->parts = g_sasr_shiny;
@@ -318,6 +356,7 @@ int sasr_shiny_latch(const SasrGxNative *cam, SasrShinyFrame *out)
     float a[2][3], *ax[2] = { out->side, out->fore };
     double I[3][3], det = 0.0;
     sun_axes(a[0], a[1]);
+    memcpy(out->axes, a, sizeof a); memcpy(out->axes[2], s_p.sun, sizeof out->axes[2]);
     for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) {
         int r = 4 * ((j + 1) % 3), q = 4 * ((j + 2) % 3), c = (i + 1) % 3, d = (i + 2) % 3;
         I[i][j] = (double)M[r + c] * M[q + d] - (double)M[r + d] * M[q + c];

@@ -363,6 +363,14 @@ void sasr_gx_mesh_end(const u8 *cls, int ncls)
     }
 }
 
+void sasr_gx_mesh_places(const SasrGxMeshPlace *p, u32 n)
+{
+    if (n > SASR_GX_MESH_PLACES) n = SASR_GX_MESH_PLACES;
+    REC(GXR_MESH_PLACES, p, n * (u32)sizeof *p);
+    memcpy(s_build->mplace, p, n * sizeof *p);
+    s_build->nmplace = n;
+}
+
 static u8 mesh_vertex(const s32 clip[4], s32 tex_s, s32 tex_t)
 {
     u32 k = s_mesh_slot++ & 7u;
@@ -654,7 +662,7 @@ static void begin_list(SasrGxFrame *F)
     F->nquad = 0;
     F->nproj = 0;
     F->nnative = F->npose = 0;
-    F->nmobj = F->nmpoly = F->nmvtx = 0;
+    F->nmobj = F->nmpoly = F->nmvtx = F->nmplace = 0;
     s_mesh = s_mesh_live = 0;
     s_rep = 0;
 }

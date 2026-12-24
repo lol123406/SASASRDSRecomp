@@ -44,6 +44,7 @@ typedef struct {
     float sun[3], up[3];            /* view space, unit length */
     float side[3], fore[3], at[3];  /* the shadow map's axes across the sun (view space, unit length, fixed in the world), and where the
                                        world's origin lies along side, fore and sun: view units */
+    float axes[3][3];               /* side, fore and sun in the world */
     float suncol[3], shadow[3], reflect;
 } SasrShinyFrame;
 
@@ -53,6 +54,7 @@ void sasr_shiny_reload(void);       /* re-read the files at the next scene */
 /* Scene render loop hooks (hle/fidelity.c). inst_begin returns 1 when it began a mesh: call mesh_end
  * after the draw. */
 void sasr_shiny_scene_begin(void);
+void sasr_shiny_scene_end(void);
 int sasr_shiny_inst_begin(u32 inst);
 void sasr_shiny_mesh_end(u32 inst);
 void sasr_shiny_inst_end(u32 inst);

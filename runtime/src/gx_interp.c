@@ -410,6 +410,30 @@ static void match_segments(void)
     for (u32 i = 0; i < s_cur->nseg; i++) s_part[i] = partner(s_prev, &s_cur->seg[i]);
 }
 
+/* The places of the objects that cast, on the way from the list before. */
+static void places_half(const SasrGxMeshPlace *b, u32 n)
+{
+    static SasrGxMeshPlace o[SASR_GX_MESH_PLACES];
+    const SasrGxMeshPlace *a = NULL;
+    u32 na = 0;
+    for (u32 i = 0; i < s_prev->n; i += (s_prev->w[i] >> 8) + 1)
+        if ((s_prev->w[i] & 255u) == GXR_MESH_PLACES) { na = s_prev->w[i + 1] / sizeof *a; a = (const void *)&s_prev->w[i + 2]; }
+    memcpy(o, b, n * sizeof *o);
+    for (u32 i = 0, k = 0; i < n; i++) {
+        u32 q = 0;
+        while (q < na && a[(k + q) % na].id != b[i].id) q++;        /* mostly the same order */
+        if (q == na) continue;
+        k = (k + q) % na;
+        const SasrGxMeshPlace *A = &a[k++];
+        double d = 0;
+        for (int j = 0; j < 3; j++) d += (A->t[j] - b[i].t[j]) * (A->t[j] - b[i].t[j]);
+        if (A->model != b[i].model || d > JUMP * JUMP) continue;
+        for (int j = 0; j < 3; j++) o[i].t[j] = (float)lerp(A->t[j], b[i].t[j]);
+        for (int j = 0; j < 9; j++) o[i].r[j] = (float)lerp(A->r[j], b[i].r[j]);
+    }
+    sasr_gx_mesh_places(o, n);
+}
+
 static int build_mid(SasrGxFrame *out)
 {
     static SasrGxMeshRegion reg[64];
@@ -545,6 +569,7 @@ static int build_mid(SasrGxFrame *out)
             memcpy(cls, d, bytes);
             sasr_gx_mesh_end(bytes ? cls : NULL, (int)bytes);
             break;
+        case GXR_MESH_PLACES: places_half(d, bytes / (u32)sizeof(SasrGxMeshPlace)); break;
         case GXR_NATIVE: {
             SasrGxNative n;
             memcpy(&n, d, sizeof n);

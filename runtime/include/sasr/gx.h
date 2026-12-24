@@ -146,6 +146,9 @@ typedef struct {
     u32 tex, pltt;
 } SasrGxMeshPoly;
 typedef struct { u32 first, count; u32 kind, rep, id; } SasrGxMeshObj; /* polygons; rep as SasrGxPoly.rep; id 0 = not known */
+/* Where an object that casts (PROP) is, drawn or not: model -> world / 8, row vectors (v * r + t); model = which one it is. */
+typedef struct { u32 id, model; float r[9], t[3]; } SasrGxMeshPlace;
+#define SASR_GX_MESH_PLACES 256
 
 typedef struct {
     u32 npoly, nvtx;
@@ -166,6 +169,8 @@ typedef struct {
     SasrGxVertex quad[SASR_GX_MAX_QUADS][4];    /* as sent, before clipping */
     u32 nmobj, nmpoly, nmvtx;
     SasrGxMeshObj mobj[SASR_GX_MESH_OBJS];
+    u32 nmplace;
+    SasrGxMeshPlace mplace[SASR_GX_MESH_PLACES];
     SasrGxMeshPoly mpoly[SASR_GX_MESH_POLYS];
     SasrGxMeshVertex mvtx[SASR_GX_MESH_VERTS];
 } SasrGxFrame;
@@ -220,6 +225,8 @@ void sasr_gx_mesh_filter(const SasrGxMeshRegion *reg, int n);
  * (trees, fences built into the course). Read until the end. */
 void sasr_gx_mesh_casts(const float up[3]);
 void sasr_gx_mesh_end(const u8 *cls, int ncls);
+/* The list's places, all at once. */
+void sasr_gx_mesh_places(const SasrGxMeshPlace *p, u32 n);
 
 /* The list the renderers draw: the one most recently swapped in (at VBlank after SWAP_BUFFERS). */
 const SasrGxFrame *sasr_gx_render_frame(void);
