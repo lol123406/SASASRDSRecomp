@@ -326,6 +326,8 @@ void O_01FFB00C(Cpu *c);
 #define R_PROOF_A 0x94Cu                /* one of these counts down */
 #define R_PROOF_B 0x958u
 #define SPIN_SPEED 0x8000u              /* what the game's traps pass to SpinOut */
+#define R_FLOOR 0x1CCu                  /* the ray down hit something; +0x28 = colour of the face (tc) */
+#define R_TOP_SPEED 0x6A8u              /* without a boost */
 #define R_BOOST_TIME 0x854u             /* what the game's boost pad sets, see BOOST_FRESH */
 #define BOOST_FRESH 0x800u              /* FUN_0200E708 (BoostPad update) passes this to FUN_02028B70 */
 void F_02028B70(Cpu *c);                /* pad boost (racer, &time): speed, animation, sound */
@@ -392,8 +394,13 @@ void hle_sky_place(Cpu *c)
  *   'TANM', slides, swaps;
  *   slide {offset of s, t of the batch's texture matrix, frames, keys, keys x {frame, s, t (fx32, 1/16 texels)}};
  *   swap  {offsets of the batch's TEXIMAGE and PLTT parameters, frames, keys, keys x {frame, offsets of the two to copy}}.
+ *   and after them, optional, 'TENV', count, count x {offset of a batch's texture matrix, width and height of its texture,
+ *   angle, angle per frame (2^32 = a turn), frames}: pictures of the surroundings, looked up by the surface normal as the
+ *   camera sees it (NNS_G3dFuncSbc_ENVMAP): the middle of the texture faces the camera, its edges lie at right angles.
  * One frame per logic step; stops while the race is paused. */
 #define TANM_MAGIC   0x4D4E4154u
+#define TENV_MAGIC   0x564E4554u
+#define VIEW_MATRIX  0x027E00F0u        /* NNS G3D camera matrix, 4 rows of 3 */
 #define LIST_SIZE    0x4B8u             /* tNd header: size of the display list that follows at +0x4BC */
 #define LIST_START   0x4BCu
 #define STEP_COUNT   0x021141E8u        /* logic steps run (hle/hq_track.c) */
@@ -445,6 +452,27 @@ void sasr_track_anim(u32 inst)
         wr32(list + rd32(p + 4u), rd32(list + rd32(k + 8u)));
         p += 16u + 12u * n;
     }
+    if (!sasr_is_ram(p) || rd32(p) != TENV_MAGIC) return;
+    for (u32 n = rd32(p + 4u), e = p + 8u; n--; e += 24u) {
+        u32 dst = list + rd32(e);
+        float w = (float)rd32(e + 4u) * 8.0f, h = (float)rd32(e + 8u) * 8.0f;       /* half the texture, 1/16 texels */
+        float turn = (float)(rd32(e + 12u) + rd32(e + 16u) * (tick % rd32(e + 20u))) * (6.2831853f / 4294967296.0f);
+        float cs = cosf(turn), sn = sinf(turn);
+        for (u32 r = 0; r < 3; r++) {
+            float x = (float)(s32)rd32(VIEW_MATRIX + 12u * r), y = -(float)(s32)rd32(VIEW_MATRIX + 12u * r + 4u);
+            wr32(dst + 12u * r, (u32)(s32)((x * cs + y * sn) * w));
+            wr32(dst + 12u * r + 4u, (u32)(s32)((y * cs - x * sn) * h));
+        }
+    }
+}
+
+/* The ground under a racer: 0 = road, 1 to 4 = what slows karts down. The game has only one kind; the converter marks the others in
+ * the lowest bits of a face's colour (mkds_convert.py, SLOW). */
+static u32 ground_kind(u32 r)
+{
+    u32 colour = rd32(r + R_FLOOR + 0x28u) & 0xFFFFu;
+    if (!rd8(r + R_FLOOR) || (colour & ~0x0421u) != 0x4210u) return 0;
+    return (colour & 1u) | (colour >> 4 & 2u) | (colour >> 8 & 4u);
 }
 
 /* SASR_LOG_RACER=N (host): the human racer every N handling updates: drift, airborne, launch state. */
@@ -454,17 +482,17 @@ static void log_racer(u32 r, u32 state)
     if (every < 0) { const char *e = getenv("SASR_LOG_RACER"); every = e ? atoi(e) : 0; if (every < 0) { all = 1; every = -every; } }
     if (!every) return;
     if (all && rd32(r + 0x834u) != 0) {     /* negative: also every AI racer, each update */
-        SLOG_I("ai %08X: pos %.0f %.0f %.0f speed %.2f ground %d air %d fall %d nav %d launch %d", (unsigned)r,
+        SLOG_I("ai %08X: pos %.0f %.0f %.0f speed %.2f ground %d air %d fall %d nav %d launch %d kind %u", (unsigned)r,
                (s32)rd32(r + 4u) / 4096.0, (s32)rd32(r + 8u) / 4096.0, (s32)rd32(r + 12u) / 4096.0,
                (s32)rd32(r + 0x8C4u) / 4096.0, rd8(r + 0x120u), (int)rd32(r + 0x664u), rd8(r + 0x138u),
-               (int)rd32(r + 0xB50u), (int)state);
+               (int)rd32(r + 0xB50u), (int)state, ground_kind(r));
         return;
     }
     if (rd32(r + 0x834u) != 0 || n++ % every) return;
-    SLOG_I("racer %d: pos %.0f %.0f %.0f speed %.2f ground %d air %d fall %d drift %d timer %d nav %d launch %d", n - 1,
+    SLOG_I("racer %d: pos %.0f %.0f %.0f speed %.2f ground %d air %d fall %d drift %d timer %d nav %d launch %d kind %u", n - 1,
            (s32)rd32(r + 4u) / 4096.0, (s32)rd32(r + 8u) / 4096.0, (s32)rd32(r + 12u) / 4096.0,
            (s32)rd32(r + 0x8C4u) / 4096.0, rd8(r + 0x120u), (int)rd32(r + 0x664u), rd8(r + 0x138u),
-           rd8(r + 0x85Au), (int)rd32(r + 0x860u), (int)rd32(r + 0xB50u), (int)state);
+           rd8(r + 0x85Au), (int)rd32(r + 0x860u), (int)rd32(r + 0xB50u), (int)state, ground_kind(r));
     if (rd32(r + R_BOOST_TIME)) SLOG_I("racer %d: boost %d", n - 1, (int)rd32(r + R_BOOST_TIME));
 }
 
@@ -569,6 +597,24 @@ static Ride *ride_panels(Cpu *c, u32 r)
     return 0;
 }
 
+/* Ground beside the road. As in MKDS (RefreshKartSurface, UpdateKartSpeedLimit) the top speed falls by 5% a step down
+ * to the ground's share of it and is back at once on the road; a kart in the air keeps what it had, and a boost or star drives over
+ * it at full speed. */
+static float slow_ground(u32 r)
+{
+    static const float share[8] = { 1, 0.8f, 0.5f, 0.25f, 0.9f, 1, 1, 1 };      /* the standard kart's */
+    static struct { u32 racer; float goal, now; } seen[16];
+    static u32 next;                    /* racers move in memory from race to race: a new one takes the oldest place */
+    int a = 0;
+    while (a < 16 && seen[a].racer != r) a++;
+    if (a == 16) { a = (int)(next++ % 16u); seen[a].racer = r; seen[a].goal = seen[a].now = 1; }
+    u32 star = rd32(r + R_STAR);
+    if (star == 1 || star == 2 || (s32)rd32(r + R_PROOF_B) > 0) seen[a].goal = 1;
+    else if (rd8(r + R_GROUND)) seen[a].goal = share[ground_kind(r)];
+    seen[a].now = fmaxf(seen[a].goal, seen[a].now * 0.951f);
+    return seen[a].now;
+}
+
 /* Map objects in a racer's way. Spins it out as the game's own traps do (FUN_02035530 -> STRacer::SpinOut, FUN_02028634);
  * walls and bumpers are left to the caller: (nx, nz) = the way out. */
 static int touch_objects(Cpu *c, u32 r, float *nx, float *nz)
@@ -670,7 +716,10 @@ void hle_racer_handling(Cpu *c)
         /* Pack tracks carry the donor's gravity, else every crest of theirs becomes a flight into the next bend. */
         u32 own = rd32(r + R_GRAVITY);
         if (!rd8(r + 0x120u) && !rd8(r + R_STICKY)) wr32(r + R_GRAVITY, (u32)(s32)((float)(s32)own * s_xp[xp].gravity));
+        u32 top = rd32(r + R_TOP_SPEED);
+        wr32(r + R_TOP_SPEED, (u32)(s32)((float)(s32)top * slow_ground(r)));
         O_01FFB00C(c);
+        wr32(r + R_TOP_SPEED, top);
         wr32(r + R_GRAVITY, own);
         if (wall == SASR_TOUCH_SOLID || wall == SASR_TOUCH_BUMP) {
             float vx = (float)(s32)rd32(r + R_VEL), vz = (float)(s32)rd32(r + R_VEL + 8u), to = vx * nx + vz * nz;

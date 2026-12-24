@@ -8,6 +8,7 @@ import math
 import struct
 
 MAGIC = 0x4D4E4154          # 'TANM'
+ENV_MAGIC = 0x564E4554      # 'TENV'
 LONGEST = 1 << 18           # 1/16 texels; the table holds 20.12 numbers
 
 
@@ -53,6 +54,20 @@ def _keys(points):
     return out
 
 
+def _spin(d, base, ch, frames):
+    """The rotation of a texture -> (angle, angle per frame, frames), in turns."""
+    if ch[4] >> 29 & 1:
+        s, c = struct.unpack('<2h', struct.pack('<I', ch[5]))
+        return math.atan2(s, c) / math.tau, 0.0, 1
+    if ch[4] >> 30:
+        raise ValueError('rotation every other frame')
+    a = [math.atan2(*struct.unpack_from('<2h', d, base + ch[5] + 4 * f)) / math.tau for f in range(frames)]
+    steps = [(q - p + 0.5) % 1 - 0.5 for p, q in zip(a, a[1:])]
+    if max(steps) - min(steps) > 0.001:
+        raise ValueError('uneven rotation')
+    return a[0], sum(steps) / len(steps), frames
+
+
 def slides(path, model):
     """nsbta -> {material index: (frames, [(frame, s, t)])}, in 1/16 texels."""
     if not path.exists():
@@ -65,6 +80,9 @@ def slides(path, model):
             continue
         mt = model.mats[names.index(name)]
         ch = struct.unpack_from('<10I', d, e)
+        if mt.teximage >> 30 == 2:              # a picture of the surroundings: may turn (a CTGP course)
+            mt.spin = _spin(d, base, ch, frames)
+            continue
         if not (ch[0] & ch[2] & ch[4] & 1 << 29) or ch[5] != 0x10000000:
             print(f'{path.parent.name}: {name}: turning or resizing texture stays still')    # some CTGP courses
             continue
@@ -159,9 +177,9 @@ def attach(anims, mats):
         mats[i]['swap'] = frames, [(f, mats[j]) for f, j in keys]
 
 
-def write_table(slides, swaps):
+def write_table(slides, swaps, envs=()):
     """slides: [(offset of the matrix's s, t in the list, frames, keys)]; swaps: [(offsets of the texture and palette
-    parameters, frames, [(frame, offsets of the parameters to copy)])] -> bytes to put behind the display list."""
+    parameters, frames, [(frame, offsets of the parameters to copy)])]; envs: [(offset of the matrix, material)] -> bytes to put behind the display list."""
     out = bytearray(struct.pack('<3I', MAGIC, len(slides), len(swaps)))
     for dst, frames, keys in slides:
         out += struct.pack('<3I', dst, frames, len(keys))
@@ -171,6 +189,12 @@ def write_table(slides, swaps):
         out += struct.pack('<4I', tex, pal, frames, len(keys))
         for f, (t, p) in keys:
             out += struct.pack('<3I', f, t, p)
+    if envs:
+        out += struct.pack('<2I', ENV_MAGIC, len(envs))
+        for dst, mat in envs:
+            angle, step, frames = mat['env']
+            turn = lambda v: round(v * 2**32) & 0xFFFFFFFF
+            out += struct.pack('<6I', dst, mat['w'], mat['h'], turn(angle), turn(step), frames)
     return bytes(out)
 
 

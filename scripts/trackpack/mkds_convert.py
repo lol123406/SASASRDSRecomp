@@ -34,6 +34,9 @@ JUMP_PAD = 18
 # ramp's edge the launcher sits (it takes racers higher than 10 below it). MKDS units.
 RAMP_JUMPS = {'4C': (75, 79, 80), '5E': (39, 41, 50)}
 NOT_FLOOR = (*WALL, *FALL, 14)
+# Ground that slows karts down (MKDS mSurfaceSpeedLimitFactors 0.8, 0.5, 0.25, 0.9): kind -> class 1 to 4, which the port reads from
+# the lowest bits of the face's colour (track_registry.c, slow_ground).
+SLOW = {2: 1, 3: 2, 5: 3, 6: 4}
 # Mario Kart pulls karts down by 0x2B9/0x1000 = 0.17 a step at a top speed of about 7.5 units (kartphysicalparam.bin,
 # InitKart in the decomp). SASR: 0.18 at about 15, on tracks scaled by --scale. Same jumps = same speed^2 / gravity.
 MK_GRAVITY = 0.17
@@ -138,7 +141,7 @@ def route(s):
     return [start] + line[i:] + line[:i]
 
 
-def navigation(s, floors, scale, loops=()):
+def navigation(s, floors, scale, loops=(), road=None):
     line = route(s)
     gates = [tuple(x / FX for x in struct.unpack_from('<4i', s[b'CPOI'], i))
              for i in range(0, len(s[b'CPOI']), 36)]
@@ -175,10 +178,10 @@ def navigation(s, floors, scale, loops=()):
             last_up = up
             width = min(widths, key=lambda w: math.dist(w[0], (x,z)))[1] if widths else 300
             samples.append((mul((x,y,z), scale), up, min(900, max(240, round(width * scale)))))
-    road = lane_widths(samples, floors, scale)
+    room = lane_widths(samples, floors, road or floors, scale)
     nav, dist = [], 0
     for i, (p, up, width) in enumerate(samples):
-        width = min(width, road[i])
+        width = min(width, room[i])
         side = norm(cross(sub(samples[(i+1) % len(samples)][0], p), up))
         if i:
             dist += math.dist(p, samples[i-1][0])
@@ -186,17 +189,21 @@ def navigation(s, floors, scale, loops=()):
     return m.tc_build.corner_flags(nav), [v[0] for v in samples]
 
 
-def lane_widths(samples, floors, scale, step=15, least=160):
+def lane_widths(samples, floors, road, scale, step=15, least=160):
     """Room for the AI around each nav point, SASR units: twice the way to the nearer road edge. The game spreads
-    racers over the nav width, which in its own tracks is the road's; MKDS checkpoints reach far past the edges."""
+    racers over the nav width, which in its own tracks is the road's; MKDS checkpoints reach far past the edges.
+    road: the floors without the ground that slows karts down; where the route itself leads over that, all of them count."""
     out = []
     for i, (p, up, _) in enumerate(samples):
         x, y, z = mul(p, 1/scale)
         q = samples[(i+1) % len(samples)][0]
         dx, dz = q[0] - p[0], q[2] - p[2]
         n = math.hypot(dx, dz) or 1
-        near = [t for t, _ in floors if min(v[0] for v in t) < x + 300 and max(v[0] for v in t) > x - 300
-                and min(v[2] for v in t) < z + 300 and max(v[2] for v in t) > z - 300]
+        around = lambda faces: [t for t, _ in faces if min(v[0] for v in t) < x + 300 and max(v[0] for v in t) > x - 300
+                                and min(v[2] for v in t) < z + 300 and max(v[2] for v in t) > z - 300]
+        near = around(road)
+        if not any((g := m.height_at(t, x, z)) is not None and abs(g - y) < 45 for t in near):
+            near = around(floors)
         room = []
         for side in (1, -1):
             d, h = 0, y
@@ -513,14 +520,17 @@ def render(folder, scale, out, name, pkg, props, first_floor):
     if None in mats:
         raise ValueError('missing texture')
     mkds_anim.attach(anims, mats)
+    for mt, mat in zip(model.mats, mats):
+        if mt.teximage >> 30 == 2:              # texture by the surface normal; map objects that have it (7D) keep it plain
+            mat['env'] = getattr(mt, 'spin', (0.0, 0.0, 1))
     batches = []
     for mi, me, axes, at in mkds_sky.parts(model):
         mat = mats[mi]
         turn = lambda v: tuple(sum(v[r] * axes[r][c] for r in range(3)) for c in range(3))
         prims = m.mesh_prims(model.meshes[me].dl, model.up_scale * 16 * scale, mat['tscale'], mat['dif'], mat['amb'],
-                             lambda n: -dot(m.LIGHT, m.norm(turn(n))))
+                             lambda n: -dot(m.LIGHT, m.norm(turn(n))), 'env' in mat)
         if axes != [(1, 0, 0), (0, 1, 0), (0, 0, 1)] or any(at):       # many CTGP models are turned, scaled or moved by a node
-            prims = [(typ, [(add(turn(p), mul(at, 16 * scale)), st, c) for p, st, c in vs]) for typ, vs in prims]
+            prims = [(typ, [(add(turn(p), mul(at, 16 * scale)), m.norm(turn(st)) if 'env' in mat else st, c) for p, st, c in vs]) for typ, vs in prims]
         if prims:
             batches.append((mat, prims))
     chunks = [batches[i:i+60] for i in range(0, len(batches), 60)]
@@ -594,7 +604,8 @@ def convert(job):
     if rom == 'ctgp':
         faces = clear_roofs(faces, floors)
     faces += safety_net(floors)
-    nav, points = navigation(s, floors, scale, [(t, n) for t, n, k in faces if k == LOOP])
+    nav, points = navigation(s, floors, scale, [(t, n) for t, n, k in faces if k == LOOP],
+                             [(t, n) for t, n, k in faces if k not in NOT_FLOOR and n[1] > 0.3 and SLOW.get(k, 4) == 4])
     line = [mul(p, 1/scale) for p in points]
     faces = pits(faces, line)
     faces += mkds_objects.walls(props, DONORS)
@@ -610,9 +621,11 @@ def convert(job):
         if k == mkds_objects.MOVING:
             continue
         surf = 0x2FE if k in FALL else 0x1FE if k in WALL or (k == EDGE and n[1] < 0.5) else 0
+        slow = SLOW.get(k, 0)
+        colour = 0x4210 | (slow & 1) | (slow & 2) << 4 | (slow & 4) << 8
         for part in split(t, BIGGEST):
             tri = [tuple(round(v*scale*FX) for v in p) for p in part]
-            tris.append((*tri, surf, 0x4210, tuple(round(v*FX) for v in n)))
+            tris.append((*tri, surf, colour, tuple(round(v*FX) for v in n)))
     first_floor, moving = len(tris), {}         # floors of moving objects, which the port keeps in place (track_objects.c)
     for _, t, reach in mkds_objects.moving(props):
         moving[len(tris)] = tuple(v * scale * FX for v in reach)

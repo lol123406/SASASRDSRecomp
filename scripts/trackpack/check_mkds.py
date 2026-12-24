@@ -36,6 +36,13 @@ def check_anim(dl, table, name):
         assert all(params[t] == 0x2A and params[p] == 0x2B for t, p in [(tex, pal)] + [k[1:] for k in keys]), name
         assert keys[0][0] == 0 and all(a[0] < b[0] for a, b in zip(keys, keys[1:])) and keys[-1][0] < frames, name
         pos += 16 + 12 * n
+    if pos < len(table):
+        magic, envs = struct.unpack_from('<2I', table, pos)
+        assert magic == mk.mkds_anim.ENV_MAGIC and envs, name
+        for k in range(envs):
+            dst, w, h, _, _, frames = struct.unpack_from('<6I', table, pos + 8 + 24 * k)
+            assert params[dst] == 0x17 and w in (8, 16, 32, 64, 128, 256) and h in (8, 16, 32, 64, 128, 256) and frames, name
+        pos += 8 + 24 * envs
     assert pos == len(table), name
 
 

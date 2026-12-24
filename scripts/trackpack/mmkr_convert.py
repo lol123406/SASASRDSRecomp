@@ -353,9 +353,9 @@ def material_texscale(d_raw, mat):
 LIGHT = norm((0.35, -1.0, 0.45))
 
 
-def mesh_prims(dl, up_scale, tscale, dif, amb, lit=lambda nrm: -dot(LIGHT, nrm)):
+def mesh_prims(dl, up_scale, tscale, dif, amb, lit=lambda nrm: -dot(LIGHT, nrm), env=False):
     """A mesh's display list -> primitives [(type, [(pos, (s, t), rgb555)])] in model space.
-    lit: share of the diffuse colour that a normal gets."""
+    lit: share of the diffuse colour that a normal gets. env: the normal in the place of (s, t)."""
     prims, cur = [], None
     tc, nrm, col = (0, 0), (0.0, 1.0, 0.0), None
     x = y = z = 0
@@ -395,7 +395,7 @@ def mesh_prims(dl, up_scale, tscale, dif, amb, lit=lambda nrm: -dot(LIGHT, nrm))
             if cur is None:
                 cur = (0, [])
                 prims.append(cur)
-            cur[1].append(((x * up_scale / FX, y * up_scale / FX, z * up_scale / FX), tc, vcol))
+            cur[1].append(((x * up_scale / FX, y * up_scale / FX, z * up_scale / FX), nrm if env else tc, vcol))
         # matrix / other state commands are ignored (single-node static models)
     return [p for p in prims if p[1]]
 
@@ -421,7 +421,7 @@ def write_tnd(batches, scale_shift=None, room=0, starts=None, bounds=None):
     shift = scale_shift if scale_shift is not None else max(0, math.ceil(math.log2(max(1.0, amax * FX / 32000))))
     q = lambda c: max(-32768, min(32767, round(c * FX / (1 << shift))))
     cmds, marks, firsts = [(0, [])] * (4 * room), [], []        # marks: (material, index of TEXIMAGE cmd, index of DIF_AMB cmd)
-    slides, swaps = [], []                      # animated textures (mkds_anim.py)
+    slides, swaps, envs = [], [], []            # animated textures (mkds_anim.py), environment pictures
     # a swapped texture's parameters come from an empty batch of its own, so the game fills them in like any other's
     spare = {(alt['tex'], alt['pal']): alt for mat, _ in batches for _, alt in mat.get('swap', (0, ()))[1]}
     for mat, prims in batches + [(alt, []) for alt in spare.values()]:
@@ -429,7 +429,7 @@ def write_tnd(batches, scale_shift=None, room=0, starts=None, bounds=None):
             cmds += [(0, [])] * (-len(cmds) % 4)
             firsts.append(len(cmds))
         i_tex = len(cmds)
-        cmds += [(0x2A, [mat['dl_teximage'] | (1 << 30 if 'slide' in mat and prims else 0)]), (0x2B, [0]), (0x29, [mat['poly_attr']]), (0x30, [0x0000FFFF]),
+        cmds += [(0x2A, [mat['dl_teximage'] | (1 << 31 if 'env' in mat else 1 << 30 if 'slide' in mat and prims else 0)]), (0x2B, [0]), (0x29, [mat['poly_attr']]), (0x30, [0x0000FFFF]),
                  (0x31, [0])]
         marks.append((mat, i_tex))
         if not prims:
@@ -439,9 +439,24 @@ def write_tnd(batches, scale_shift=None, room=0, starts=None, bounds=None):
         if 'slide' in mat and prims:            # texture coordinates through a matrix that the port moves
             slides.append((len(cmds) + 2, mat['slide']))
             cmds += [(0x10, [3]), (0x11, []), (0x17, [FX, 0, 0, 0, FX, 0, 0, 0, FX, 0, 0, 0]), (0x10, [2])]
+        if 'env' in mat and prims:              # texture by the normal in the camera's space, through a matrix that the port sets
+            envs.append((len(cmds) + 2, mat))
+            cmds += [(0x10, [3]), (0x11, []), (0x17, [0] * 12), (0x10, [2]), (0x22, [mat['w'] * 8 | mat['h'] * 8 << 16])]
         flip = mat.get('flip', 0)                   # a mirrored texture repeats every second copy
         tw, th = mat['w'] * (32 if flip & 1 else 16), mat['h'] * (32 if flip & 2 else 16)
         for typ, vs in prims:
+            if 'env' in mat:
+                cmds.append((0x40, [typ]))
+                last = None
+                for pos, nrm, col in vs:
+                    n = [max(-511, min(511, round(c * 512))) & 0x3FF for c in nrm]
+                    if (n, col) != last:
+                        cmds += [(0x21, [n[0] | n[1] << 10 | n[2] << 20]), (0x20, [col])]
+                    last = n, col
+                    x, y, z = (q(c) & 0xFFFF for c in pos)
+                    cmds.append((0x23, [x | y << 16, z]))
+                cmds.append((0x41, []))
+                continue
             # keep texcoords inside s16 by moving the primitive a whole number of texture repeats (if it repeats)
             off = mat.get('toff', 0.0) * 16
             ss, ts = [v[1][0] for v in vs], [v[1][1] + off for v in vs]
@@ -458,17 +473,17 @@ def write_tnd(batches, scale_shift=None, room=0, starts=None, bounds=None):
                 x, y, z = (q(c) & 0xFFFF for c in pos)
                 cmds.append((0x23, [x | y << 16, z]))
             cmds.append((0x41, []))
-        if 'slide' in mat and prims:
+        if ('slide' in mat or 'env' in mat) and prims:
             cmds += [(0x10, [3]), (0x12, [1]), (0x10, [2])]
     dl, offs = gxdl.encode(cmds)
     if starts is not None:
         starts += [offs[i][0] for i in firsts] + [len(dl)]
     table = b''
-    if slides or swaps:
+    if slides or swaps or envs:
         params = lambda i: (offs[i][1], offs[i + 1][1])
         table = mkds_anim.write_table([(offs[i][1] + 36, *a) for i, a in slides],
                                       [(params(i), n, [(f, params(spare[alt['tex'], alt['pal']])) for f, alt in keys])
-                                       for i, (n, keys) in swaps])
+                                       for i, (n, keys) in swaps], [(offs[i][1], a) for i, a in envs])
     # header
     bshift = shift
     while max(max(abs(c) for c in mn), max(mx[k] - mn[k] for k in range(3))) * FX / (1 << bshift) > 32767:

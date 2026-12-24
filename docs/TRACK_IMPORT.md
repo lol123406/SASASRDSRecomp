@@ -279,12 +279,23 @@ built-in menus: regenerate.)
     `BIGGEST` 2500 -> 1500 fixes it, all packs, 8 % more triangles.
   - *Pyrenean Harbour (67)*: its route heights are wrong; `navigation` follows the road instead when most points are off it.
   - *Beta Nokonoko (4C), 5E*: racers go under the steep boost ramp before the hole; jumps scripted (`RAMP_JUMPS`).
-  - Open: Environment Map Cave (52: textures follow the surface normal, drawn plain). AI racers often fall off courses without walls
-    (SNES Rainbow Road 56, Goomba Lake 58), as on the retail Rainbow Road.
+  - AI racers often fall off courses without walls (SNES Rainbow Road 56, Goomba Lake 58), as on the retail Rainbow Road: they push
+    each other off. The game's own behaviour (user, 2026-12-23): leave it.
+- **Environment maps (2026-12-23):** Environment Map Cave (52) and shiny parts of 37, 40, 48, 4A, 51, 57, 5F look their texture up by the
+  surface normal in the camera's space (TEXIMAGE bits 30-31 = 2; NNS_G3dFuncSbc_ENVMAP: middle of the picture = facing the camera).
+  The list keeps the normals (`env` in `write_tnd`), a table 'TENV' after 'TANM' names the texture matrices, `sasr_track_anim` fills them
+  from the camera matrix each frame. The picture may turn (`mkds_anim._spin`: 52's river). An older app ignores the table and draws those
+  parts in one colour. Map objects with such a texture (7D) stay plain.
+- **Ground that slows karts (2026-12-23):** MKDS kinds 2, 3, 5, 6 = 0.8, 0.5, 0.25, 0.9 of the top speed (kartphysicalparam.bin, standard
+  kart). SASR has no such ground: all its floors are one kind. The converter puts the class in the lowest bit of each channel of the face's
+  colour in `tc` (`SLOW`); the game copies that colour to racer +0x1F4 (`ground_kind`), and `slow_ground` scales the top speed (+0x6A8)
+  for the handling call. As in MKDS the limit falls 5 % a step, is back at once on the road, and boosts and stars drive over it. For all racers.
+  `lane_widths` counts only road, so the AI does not drive on the grass. The racer log (`SASR_LOG_RACER`) shows `kind`.
+  Not done: less grip on kinds 1 and 6 (ice), dust and sounds of the ground.
 - **Map objects shook as the camera turned (user, 2026-12-23), fixed in the app:** the game scales the world by 1/8 before a chunk draws, so
   objects were placed with 9 bits of the camera's direction (up to 8 units off in Sky Garden). `seen()` in track_objects.c loads the finished
   matrix with all 12 bits. No new packs needed.
-- Limits include one CPU route, standard SASR laps, generic road friction (no offroad slowdown). Battle, mission, credits and duplicate D archives are outside these packs.
+- Limits include one CPU route, standard SASR laps. Battle, mission, credits and duplicate D archives are outside these packs.
 - Verified all 115 packages structurally. Host software run with `-fixedrtc -nosave` and
   `build/turbine_input.txt` extended to `10400:A:9000` finished Figure-8 Circuit in 1:38.866
   and reached lap 3 on CTGP 37 by frame 14500. Contact sheets are in `build/mkds_nitro.png`
