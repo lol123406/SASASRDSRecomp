@@ -98,6 +98,11 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
 #define GL_ONE_MINUS_DST_COLOR 0x0307
 #define GL_LINEAR_MIPMAP_NEAREST 0x2701
 #define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
+#define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
+#define GL_MAX_SAMPLES 0x8D57            /* the same in core, _EXT and _NV */
+#define GL_READ_FRAMEBUFFER 0x8CA8
+#define GL_DRAW_FRAMEBUFFER 0x8CA9
+#define GL_RGBA8 0x8058
 
 /* X(return type, name, parameter list) */
 #define SASR_GL_FUNCS(X) \
@@ -123,6 +128,8 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(GLuint, glCreateShader, (GLenum)) \
     X(void, glDeleteTextures, (GLsizei, const GLuint *)) \
     X(void, glDeleteBuffers, (GLsizei, const GLuint *)) \
+    X(void, glDeleteFramebuffers, (GLsizei, const GLuint *)) \
+    X(void, glDeleteRenderbuffers, (GLsizei, const GLuint *)) \
     X(void, glCullFace, (GLenum)) \
     X(void, glFrontFace, (GLenum)) \
     X(void, glDrawElements, (GLenum, GLsizei, GLenum, const void *)) \
@@ -145,6 +152,7 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
     X(void, glGetProgramiv, (GLuint, GLenum, GLint *)) \
     X(void, glGetShaderInfoLog, (GLuint, GLsizei, GLsizei *, GLchar *)) \
     X(void, glGetShaderiv, (GLuint, GLenum, GLint *)) \
+    X(void, glGetIntegerv, (GLenum, GLint *)) \
     X(const GLubyte *, glGetString, (GLenum)) \
     X(GLint, glGetUniformLocation, (GLuint, const GLchar *)) \
     X(void, glLinkProgram, (GLuint)) \
@@ -174,6 +182,12 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
 #define SASR_GL_DECL(ret, name, args) typedef ret (SASR_GLAPI *PFN_##name) args; extern PFN_##name p_##name;
 SASR_GL_FUNCS(SASR_GL_DECL)
 #undef SASR_GL_DECL
+
+/* Optional: multisampling (gl_renderer.c msaa_init picks the names by extension; NULL without it). */
+extern void (SASR_GLAPI *p_glRenderbufferStorageMultisample)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
+extern void (SASR_GLAPI *p_glFramebufferTexture2DMultisample)(GLenum, GLenum, GLenum, GLuint, GLint, GLsizei);
+extern void (SASR_GLAPI *p_glBlitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+extern void (SASR_GLAPI *p_glDiscardFramebuffer)(GLenum, GLsizei, const GLenum *);
 
 typedef void *(*SasrGlGetProc)(const char *name);
 /* Loads every function; returns 0 and names the first missing one on failure. */

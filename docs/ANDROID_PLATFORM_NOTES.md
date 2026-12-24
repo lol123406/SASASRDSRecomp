@@ -77,6 +77,9 @@ Each section names its source doc, so details can be checked there before relyin
 *(MC3 gpu-profiles.md, learnings.md; MCLA ANDROID_PORT_PLAN.md; Sa2 ARCHITECTURE.md)*
 - ES 3.2, fragment highp, 32-bit indices, `GL_EXT_shader_framebuffer_fetch`. The unchanged armeabi-v7a GLES2 APK runs on Mali-G57 and Adreno 740.
 - Adreno reserves `layout` as an identifier in GLSL ES 1.00.
+- MSAA: `GL_EXT_multisampled_render_to_texture` on Adreno and Mali (up to 4x, resolved in tile memory). After changing a renderbuffer's sample count attach it again: the Adreno 740 otherwise
+  reports 0x8D56 (incomplete multisample). Tegra 4: only `GL_NV_framebuffer_multisample` + `_blit`, and its GPU has no room for it at 720p; its anisotropic limit is 8x.
+- `adb install -g` fails on the Shield (Android 4.4: "Unknown option: -g"): install there without it, and check the result line.
 - Choose feature defaults per **GPU family from GL_VENDOR/GL_RENDERER**, never by device name. Keep a `debug.<proj>.*` system-property override per feature. Families: tegra / mali / adreno / powervr / generic.
 - A separate GL submission thread gained +24% (Shield), +19% (Adreno 740) and +54% (Mali-G57) in MC3.
 - A fenced upload pool was a big Adreno win (Adreno 830 35 → 60 lists/s).

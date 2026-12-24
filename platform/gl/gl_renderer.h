@@ -32,6 +32,9 @@ void sasr_glr_frame(int out_w, int out_h);
 extern int g_sasr_glr_want120;
 /* 30 fps in races, logic and input still 60 Hz (sasr/frame_tick.h): the wish; the renderer sets g_sasr_half_rate. */
 extern int g_sasr_glr_want30;
+/* Races: samples per pixel of the 3D picture (0 = off, 2, 4) and the most texture samples along a slanted
+ * surface (0 = off, 2..16). Wishes: the renderer takes what the GPU can do, from the next list on. */
+extern int g_sasr_glr_msaa, g_sasr_glr_aniso;
 extern int g_sasr_glr_late;     /* atomic: the game is behind its clock: no pictures in between until it has caught up */
 extern float g_sasr_glr_display_hz;         /* set by the platform; 0 = unknown */
 int sasr_glr_interp_on(void);               /* wanted and possible (also outside races) */

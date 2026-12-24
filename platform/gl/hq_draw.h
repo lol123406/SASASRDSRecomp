@@ -35,6 +35,7 @@ float hqd_near_w(const float proj[16]);
 int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight *L);
 /* Uploads a model's textures into tex[ntex] (names made here), wrap[ntex] = what hqd_bind needs; returns
  * the texels. hqd_bind binds one with its wrap mode (SasrFoPrim.wrap). */
+extern int g_hqd_aniso;         /* anisotropic filter of the textures, 0..4 = off, 2x .. 16x */
 u32 hqd_textures(const SasrForestModel *m, GLuint *tex, u8 *wrap);
 void hqd_bind(const GLuint *tex, u8 *set, int i, u32 wrap);
 /* Drops the GL objects (context loss) or the model (track left). */

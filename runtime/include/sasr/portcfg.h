@@ -33,6 +33,8 @@ enum {
     SASR_VID_BLOOM,         /* what is bright in races glows (bloom_draw.h): 0 off, 1 on */
     SASR_VID_FPS,           /* pictures in races: 0 30 fps (steps and input stay 60 Hz, sasr/frame_tick.h), 1 60 fps,
                              * 2 120 fps on displays of about 120 Hz (sasr/gx_interp.h) */
+    SASR_VID_MSAA,          /* races: smooth polygon edges: 0 off, 1 2x, 2 4x (as far as the GPU goes) */
+    SASR_VID_ANISO,         /* races: anisotropic texture filter: 0 off, 1 2x, 2 4x, 3 8x, 4 16x */
     SASR_VID_COUNT
 };
 

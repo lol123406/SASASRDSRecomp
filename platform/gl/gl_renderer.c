@@ -65,6 +65,11 @@
 #define SASR_GL_DEF(ret, name, args) PFN_##name p_##name;
 SASR_GL_FUNCS(SASR_GL_DEF)
 #undef SASR_GL_DEF
+void (SASR_GLAPI *p_glRenderbufferStorageMultisample)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
+void (SASR_GLAPI *p_glFramebufferTexture2DMultisample)(GLenum, GLenum, GLenum, GLuint, GLint, GLsizei);
+void (SASR_GLAPI *p_glBlitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+void (SASR_GLAPI *p_glDiscardFramebuffer)(GLenum, GLsizei, const GLenum *);
+static SasrGlGetProc s_getproc;
 
 int sasr_gl_load(SasrGlGetProc getproc, const char **missing)
 {
@@ -73,6 +78,7 @@ int sasr_gl_load(SasrGlGetProc getproc, const char **missing)
     if (!p_##name) { if (missing) *missing = #name; return 0; }
     SASR_GL_FUNCS(SASR_GL_LOAD)
 #undef SASR_GL_LOAD
+    s_getproc = getproc;
     return 1;
 }
 
@@ -96,10 +102,23 @@ static const char *k_pre_es_fs =
     "  v_l = min(L * 0.25, 1.9);\n" \
     "}\n" \
     "#endif\n"
+/* UVB variants (multisampling, anisotropic filter): v_ub = the texels the polygon covers, first and last
+ * centre. Samples outside a polygon's edge and the filter's reach would otherwise read what lies next to
+ * its part of the texture, or on the far side of a repeated one: thin lines along the edges. */
+#define FS_UV \
+    "#ifdef UVB\n" \
+    "varying HP vec4 v_ub;\n" \
+    "#define UV clamp(v_uv, v_ub.xy, v_ub.zw)\n" \
+    "#else\n" \
+    "#define UV v_uv\n" \
+    "#endif\n"
 static const char *k_vs_3d =
     "invariant gl_Position;\n"
     "attribute vec4 a_pos; attribute vec4 a_col; attribute vec2 a_uv;\n"
     "varying lowp vec4 v_col; varying HP vec2 v_uv;\n"
+    "#ifdef UVB\n"
+    "attribute vec4 a_ub; varying HP vec4 v_ub;\n"
+    "#endif\n"
     "#ifdef FOG\n"
     "uniform HP vec4 u_fog; varying HP float v_fd;\n"
     "#endif\n"
@@ -111,6 +130,9 @@ static const char *k_vs_3d =
     "attribute vec3 a_nrm; uniform HP vec4 u_view;\n"
     "#endif\n"
     "void main() { gl_Position = a_pos; v_col = a_col; v_uv = a_uv;\n"
+    "#ifdef UVB\n"
+    "  v_ub = a_ub;\n"
+    "#endif\n"
     "#ifdef LIT\n"
     "  v_vp = vec3(a_pos.x * u_view.x + a_pos.w * u_view.y, a_pos.y * u_view.z + a_pos.w * u_view.w, -a_pos.w); v_n = a_nrm;\n"
     "#endif\n"
@@ -233,6 +255,7 @@ static const char *k_fs_light =
 static const char *k_fs_3d =
     "varying lowp vec4 v_col; varying HP vec2 v_uv;\n"
     "uniform sampler2D u_tex; uniform sampler2D u_toon; uniform vec4 u_cfg; uniform vec4 u_br;\n"
+    FS_UV
     FS_FOG_DECL
     FS_LIT_DECL
     "void main() {\n"
@@ -243,7 +266,7 @@ static const char *k_fs_3d =
     "  }\n"
     "  vec4 c = v;\n"
     "  if (u_cfg.x > 0.5) {\n"
-    "    vec4 t = texture2D(u_tex, v_uv);\n"
+    "    vec4 t = texture2D(u_tex, UV);\n"
     "    if (u_cfg.y > 0.5 && u_cfg.y < 1.5) c = vec4(mix(v.rgb, t.rgb, t.a), v.a); else c = t * v;\n"
     "  }\n"
     "  c.rgb = min(c.rgb + hi, vec3(1.0));\n"
@@ -261,10 +284,11 @@ static const char *k_fs_3d =
 static const char *k_fs_3d_std =
     "varying lowp vec4 v_col; varying HP vec2 v_uv;\n"
     "uniform sampler2D u_tex; uniform vec4 u_cfg; uniform vec4 u_br;\n"
+    FS_UV
     FS_FOG_DECL
     FS_LIT_DECL
     "void main() {\n"
-    "  vec4 t = texture2D(u_tex, v_uv);\n"
+    "  vec4 t = texture2D(u_tex, UV);\n"
     "  vec4 c = mix(t * v_col, vec4(mix(v_col.rgb, t.rgb, t.a), v_col.a), u_cfg.y);\n"
     "  if (c.a < max(u_cfg.z, u_cfg.w)) discard;\n"
     FS_LIT
@@ -417,14 +441,18 @@ static int s_p3_cur = -1;
 typedef struct { GLint fog, fogc, fogm; int key; } Fog3;
 static Prog3 s_p3f[2];
 static Fog3 s_f3[2];
+static Prog3 s_p3u[2][2];           /* the UVB variants: [fog][program] */
+static Fog3 s_f3u[2];
+static int s_uvb_ok, s_uvb_live;    /* 0 not built, 1 ready, -1 failed; used by the pass being drawn */
 static int s_fog_live;
 /* Scene lighting variants [variant][fog][program], built on first use. */
 enum { LV_PIXEL, LV_BUFFER, LV_SAMPLE, LV_COUNT };
 typedef struct { GLint view, lpos, lcol, amb, keep, mask; float mask_v; } Lit3;
-static Prog3 s_p3l[LV_COUNT][2][2];
-static Fog3 s_f3l[LV_COUNT][2];
-static Lit3 s_l3u[LV_COUNT][2][2];
-static int s_lit_ok[LV_COUNT];     /* 0 not built, 1 ready, -1 failed */
+static Prog3 s_p3l[2 * LV_COUNT][2][2];   /* + LV_COUNT: UVB (the light buffer goes without) */
+static Fog3 s_f3l[2 * LV_COUNT][2];
+static Lit3 s_l3u[2 * LV_COUNT][2][2];
+#define LV(var) ((var) + (s_uvb_live && (var) != LV_BUFFER ? LV_COUNT : 0))
+static int s_lit_ok[2 * LV_COUNT];     /* 0 not built, 1 ready, -1 failed */
 static int s_lit_live;             /* lit batches of the pass being drawn use the variants ... */
 static int s_lit_var;              /* ... of this kind */
 static float s_br_up, s_br_down;
@@ -463,6 +491,7 @@ static int s_cur3d;                                 /* target with this frame's 
 static int s_pic[SASR_INTERP_MAX], s_npic, s_ipic;
 static int s_real3d = 1;                            /* s_cur3d holds a list of the game, not one in between */
 int g_sasr_glr_want120, g_sasr_glr_want30, g_sasr_glr_late;
+int g_sasr_glr_msaa, g_sasr_glr_aniso;
 static int s_direct;                                /* 30 fps: the list just built is this picture's, not the next one's */
 float g_sasr_glr_display_hz;
 int sasr_glr_interp_on(void) { return g_sasr_glr_want120 && g_sasr_glr_display_hz >= 100.0f; }
@@ -569,11 +598,61 @@ typedef struct TexEnt {
     GLuint id;
     u16 w, h;
     u8 used, solid;         /* solid: no see-through texel */
+    u8 cut;                 /* some, and every texel is fully see-through or fully opaque */
+    u8 aniso, mips;         /* s_aniso its filter is set for; has a mipmap chain of its contents */
 } TexEnt;
 static TexEnt s_tc[TEXCACHE_SIZE];
 static int s_tc_count;
 static u32 s_tc_epoch;             /* bumped on a flush: snapshots holding entry pointers go stale */
 static u32 s_decode[1024 * 1024];
+
+/* Anisotropic filter (g_sasr_glr_aniso), races only: 0 off, 1..4 = 2x..16x. DS textures have no mipmaps
+ * and are read at the nearest texel; with the filter on, what is farther away than one texel per pixel
+ * is read from a mipmap chain made here (close up the texels stay as they are). */
+static int s_aniso, s_aniso_max;
+static u32 s_mip[1024 * 1024 / 2];
+
+/* Uploads levels 1.. of the w x h picture in s_decode. Colours are averaged by their opacity; see-through
+ * texels then take the colour around them, as the filter mixes them in at the edges. */
+static void tex_mips(int w, int h, int fill)
+{
+    const u32 *src = s_decode;
+    u32 *lv[12], *dst = s_mip;
+    int lw[12], lh[12], n = 0;
+    lv[0] = s_decode; lw[0] = w; lh[0] = h;
+    while (w > 1 || h > 1) {
+        int nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1, dx = w > 1, dy = h > 1 ? w : 0;
+        for (int y = 0; y < nh; y++) {
+            const u32 *s = src + (size_t)(h > 1 ? 2 * y : y) * (size_t)w;
+            for (int x = 0; x < nw; x++, s += 1 + dx) {
+                u32 p[4] = { s[0], s[dx], s[dy], s[dx + dy] }, a = 0, r = 0, g = 0, b = 0;
+                if ((p[0] & p[1] & p[2] & p[3]) >> 24 == 255u) {
+                    /* opaque: a plain average, two channels at a time */
+                    u32 rb = 0x00020002u, ga = 0x00020002u;
+                    for (int k = 0; k < 4; k++) { rb += p[k] & 0xFF00FFu; ga += (p[k] >> 8) & 0xFF00FFu; }
+                    dst[y * nw + x] = ((rb >> 2) & 0xFF00FFu) | (((ga >> 2) & 0xFF00FFu) << 8);
+                    continue;
+                }
+                for (int k = 0; k < 4; k++) {
+                    u32 q = p[k] >> 24;
+                    a += q; r += (p[k] & 255u) * q; g += ((p[k] >> 8) & 255u) * q; b += ((p[k] >> 16) & 255u) * q;
+                }
+                dst[y * nw + x] = a ? (r / a) | ((g / a) << 8) | ((b / a) << 16) | (((a + 2u) >> 2) << 24) : 0u;
+            }
+        }
+        n++;
+        lv[n] = dst; lw[n] = nw; lh[n] = nh;
+        src = dst; dst += (size_t)nw * (size_t)nh; w = nw; h = nh;
+    }
+    for (int l = n - 1; fill && l >= 0; l--) {
+        int sx = lw[l] > 1, sy = lh[l] > 1;
+        for (int y = 0; y < lh[l]; y++) for (int x = 0; x < lw[l]; x++) {
+            u32 *t = &lv[l][y * lw[l] + x];
+            if (!(*t >> 24)) *t = lv[l + 1][(y >> sy) * lw[l + 1] + (x >> sx)] & 0xFFFFFFu;
+        }
+    }
+    for (int l = 1; l <= n; l++) p_glTexImage2D(GL_TEXTURE_2D, l, GL_RGBA, lw[l], lh[l], 0, GL_RGBA, GL_UNSIGNED_BYTE, lv[l]);
+}
 
 static void tc_flush(void)
 {
@@ -623,22 +702,32 @@ static TexEnt *tc_get(u32 tex, u32 pltt)
         e->wrap = 0;
         s_tc_count++;
     }
-    if (fresh || e->checked != s_frame_counter) {
+    int remip = s_aniso && !e->mips;        /* first use with the filter on */
+    if (e->aniso != s_aniso) {
+        e->aniso = (u8)s_aniso;
+        p_glBindTexture(GL_TEXTURE_2D, e->id);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, s_aniso ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 1 << s_aniso);
+    }
+    if (fresh || remip || e->checked != s_frame_counter) {
         e->checked = s_frame_counter;
         u32 g = tex_gen(tex, pltt);
-        if (fresh || g != e->gen) {
+        if (fresh || remip || g != e->gen) {
             /* A write generation change is only a hint (16 KB pages; the game also rewrites
              * unchanged textures): decode and upload only when the bytes really differ. */
             e->gen = g;
             u64 h = sasr_tex_hash(addr, pltt);
-            if (!fresh && h == e->hash) { s_st.hashed++; return e; }
+            if (!fresh && !remip && h == e->hash) { s_st.hashed++; return e; }
             e->hash = h;
             s_st.dec++; s_st.texels += (u32)e->w * e->h;
             sasr_tex_decode_rgba(addr, pltt, s_decode);
-            u32 all = 0xFF000000u;
-            for (u32 i = 0, n = (u32)e->w * e->h; i < n; i++) all &= s_decode[i];
+            u32 all = 0xFF000000u, half = 0;
+            for (u32 i = 0, n = (u32)e->w * e->h; i < n; i++) { u32 a = s_decode[i] >> 24; all &= s_decode[i]; half |= (a + 1u) & 0xFEu; }
             e->solid = all == 0xFF000000u;
+            e->cut = !e->solid && !half;
             p_glBindTexture(GL_TEXTURE_2D, e->id);
+            e->mips = s_aniso != 0;
+            if (e->mips) tex_mips(e->w, e->h, !e->solid);       /* also fills s_decode's see-through texels */
             p_glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, e->w, e->h, GL_RGBA, GL_UNSIGNED_BYTE, s_decode);
         }
     }
@@ -660,8 +749,8 @@ static void draw_batch(const Batch *B, float textured, float mode, float aref);
 static u32 s_dbg_wrapchg;   /* debug: texture wrap parameter changes in the current list */
 static void p3_use(int k, int lit)
 {
-    Prog3 *P = lit ? &s_p3l[s_lit_var][s_fog_live][k] : s_fog_live ? &s_p3f[k] : &s_p3[k];
-    int key = k + (s_fog_live ? 2 : 0) + (lit ? 4 : 0);
+    Prog3 *P = lit ? &s_p3l[LV(s_lit_var)][s_fog_live][k] : s_uvb_live ? &s_p3u[s_fog_live][k] : s_fog_live ? &s_p3f[k] : &s_p3[k];
+    int key = k + (s_fog_live ? 2 : 0) + (lit ? 4 : 0) + (s_uvb_live ? 8 : 0);
     if (s_p3_cur != key) { p_glUseProgram(P->p); s_p3_cur = key; u3_cfg = P->cfg; }
     if (P->br_up != s_br_up || P->br_down != s_br_down) {
         P->br_up = s_br_up; P->br_down = s_br_down;
@@ -690,7 +779,7 @@ static GLuint s_tex_fog;
 /* The per-batch fog uniforms of fog program k (the batch's polygons' fog bit; alpha for opaque). */
 static void fog_batch(int k, int lit, const Batch *B)
 {
-    Fog3 *U = lit ? &s_f3l[s_lit_var][k] : &s_f3[k];
+    Fog3 *U = lit ? &s_f3l[LV(s_lit_var)][k] : s_uvb_live ? &s_f3u[k] : &s_f3[k];
     int key = (int)(B->fog ? 1u : 0u) | (int)(B->trans ? 0u : 2u);
     if (U->key == key) return;
     U->key = key;
@@ -725,6 +814,10 @@ static void fog_begin(void)
         p_glUseProgram(s_p3f[k].p);
         p_glUniform4f(s_f3[k].fogc, s_fog.col[0], s_fog.col[1], s_fog.col[2], s_fog.col[3]);
         s_f3[k].key = -1;
+        if (!s_uvb_live) continue;
+        p_glUseProgram(s_p3u[1][k].p);
+        p_glUniform4f(s_f3u[k].fogc, s_fog.col[0], s_fog.col[1], s_fog.col[2], s_fog.col[3]);
+        s_f3u[k].key = -1;
     }
     s_p3_cur = -1;
 }
@@ -740,21 +833,62 @@ static void light_normals(void);
 
 static struct { GLuint fbo, tex, depth, copy, prog; int w, h, used_w, used_h, fetch; GLint amb, keep, pics; } s_lb;   /* LOW */
 
-static int lit_build(int var)
+/* A linked 3D program's uniform places and fixed values. */
+static void prog3_setup(Prog3 *P, Fog3 *U)
 {
-    static const char *const at[] = { "a_pos", "a_col", "a_uv", "a_nrm" };
+    P->cfg = p_glGetUniformLocation(P->p, "u_cfg");
+    P->br = p_glGetUniformLocation(P->p, "u_br");
+    P->br_up = P->br_down = 0.0f;
+    p_glUseProgram(P->p);
+    p_glUniform1i(p_glGetUniformLocation(P->p, "u_tex"), 0);
+    p_glUniform1i(p_glGetUniformLocation(P->p, "u_toon"), 1);   /* (-1 in P3_STD: ignored) */
+    p_glUniform1i(p_glGetUniformLocation(P->p, "u_fogt"), 2);
+    p_glUniform4f(P->br, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (!U) return;
+    U->fog = p_glGetUniformLocation(P->p, "u_fog");
+    U->fogc = p_glGetUniformLocation(P->p, "u_fogc");
+    U->fogm = p_glGetUniformLocation(P->p, "u_fogm");
+    U->key = -1;
+}
+
+static int uvb_ready(void)
+{
+    static const char *const at[] = { "a_pos", "a_col", "a_uv", "a_nrm", "a_ub" };
+    static char vs[4096], fs[8192];
+    if (s_uvb_ok) return s_uvb_ok > 0;
+    s_uvb_ok = 1;
+    for (int i = 0; i < 4 && s_uvb_ok > 0; i++) {
+        int fog = i >> 1, k = i & 1;
+        const char *def = fog ? "#define UVB\n#define FOG\n" : "#define UVB\n";
+        GLint ok = 0;
+        snprintf(vs, sizeof vs, "%s%s", def, k_vs_3d);
+        snprintf(fs, sizeof fs, "%s%s", def, k == P3_TOON ? k_fs_3d : k_fs_3d_std);
+        s_p3u[fog][k].p = link(vs, fs, at, 5);
+        p_glGetProgramiv(s_p3u[fog][k].p, GL_LINK_STATUS, &ok);
+        if (ok) prog3_setup(&s_p3u[fog][k], fog ? &s_f3u[k] : NULL);
+        else { SLOG_W("GL: texture edge programs failed: lines along edges with MSAA / AF"); s_uvb_ok = -1; }
+    }
+    s_p3_cur = -1;
+    return s_uvb_ok > 0;
+}
+
+static int lit_build(int slot)
+{
+    static const char *const at[] = { "a_pos", "a_col", "a_uv", "a_nrm", "a_ub" };
+    int var = slot % LV_COUNT;
+    const char *ub = slot >= LV_COUNT ? "#define UVB\n" : "";
     static char vs[4096], fs[12288];
     char def[96];
     for (int fog = 0; fog < 2; fog++) {
-        if (var == LV_SAMPLE) snprintf(def, sizeof def, "#define LSAMP\n#define NL %d\n%s", SASR_LIGHT_MAX, fog ? "#define FOG\n" : "");
-        else snprintf(def, sizeof def, "#define LIT %d\n%s%s", SASR_LIGHT_MAX, var == LV_BUFFER ? "#define LBUF\n" : "", fog ? "#define FOG\n" : "");
+        if (var == LV_SAMPLE) snprintf(def, sizeof def, "%s#define LSAMP\n#define NL %d\n%s", ub, SASR_LIGHT_MAX, fog ? "#define FOG\n" : "");
+        else snprintf(def, sizeof def, "%s#define LIT %d\n%s%s", ub, SASR_LIGHT_MAX, var == LV_BUFFER ? "#define LBUF\n" : "", fog ? "#define FOG\n" : "");
         for (int k = 0; k < 2; k++) {
-            Prog3 *P = &s_p3l[var][fog][k];
-            Lit3 *U = &s_l3u[var][fog][k];
+            Prog3 *P = &s_p3l[slot][fog][k];
+            Lit3 *U = &s_l3u[slot][fog][k];
             GLint ok = 0;
             snprintf(vs, sizeof vs, "%s%s", def, k_vs_3d);
             snprintf(fs, sizeof fs, "%s%s", def, k != P3_TOON ? k_fs_3d_std : var == LV_BUFFER ? k_fs_lb_solid : k_fs_3d);
-            P->p = link(vs, fs, at, 4);
+            P->p = link(vs, fs, at, 5);
             p_glGetProgramiv(P->p, GL_LINK_STATUS, &ok);
             if (!ok) { SLOG_W("GL: scene lighting programs failed: no lighting"); return -1; }
             P->cfg = p_glGetUniformLocation(P->p, "u_cfg");
@@ -773,9 +907,9 @@ static int lit_build(int var)
             p_glUniform1i(p_glGetUniformLocation(P->p, "u_fogt"), 2);
             p_glUniform4f(P->br, 0.0f, 0.0f, 0.0f, 0.0f);
             if (fog) {
-                s_f3l[var][k].fog = p_glGetUniformLocation(P->p, "u_fog");
-                s_f3l[var][k].fogc = p_glGetUniformLocation(P->p, "u_fogc");
-                s_f3l[var][k].fogm = p_glGetUniformLocation(P->p, "u_fogm");
+                s_f3l[slot][k].fog = p_glGetUniformLocation(P->p, "u_fog");
+                s_f3l[slot][k].fogc = p_glGetUniformLocation(P->p, "u_fogc");
+                s_f3l[slot][k].fogm = p_glGetUniformLocation(P->p, "u_fogm");
             }
         }
     }
@@ -794,6 +928,7 @@ static int lit_level(void) { return !s_light.on ? 0 : s_bench_lv >= 0 ? s_bench_
 
 static int lit_ready(int var)
 {
+    var = LV(var);
     if (!s_lit_ok[var]) { s_lit_ok[var] = lit_build(var); s_p3_cur = -1; }
     return s_lit_ok[var] > 0;
 }
@@ -824,16 +959,16 @@ static void lit_begin(int var, u32 nv, int vbo)
     lit_normals_attrib(vbo);        /* LV_SAMPLE: uploaded for the light buffer */
     const SasrLightFrame *F = &s_light.f;
     for (int k = 0; k < 2; k++) {
-        const Lit3 *U = &s_l3u[var][s_fog_live][k];
-        p_glUseProgram(s_p3l[var][s_fog_live][k].p);
+        const Lit3 *U = &s_l3u[LV(var)][s_fog_live][k];
+        p_glUseProgram(s_p3l[LV(var)][s_fog_live][k].p);
         p_glUniform4f(U->amb, F->ambient[0], F->ambient[1], F->ambient[2], F->steps);
         p_glUniform3f(U->keep, F->keep[0], F->keep[1], F->keep[2]);
         p_glUniform4f(U->view, s_light.view[0], s_light.view[1], s_light.view[2], s_light.view[3]);
         p_glUniform4fv(U->lpos, SASR_LIGHT_MAX, &F->pos[0][0]);
         p_glUniform3fv(U->lcol, SASR_LIGHT_MAX, &F->col[0][0]);
         if (s_fog_live) {
-            p_glUniform4f(s_f3l[var][k].fogc, s_fog.col[0], s_fog.col[1], s_fog.col[2], s_fog.col[3]);
-            s_f3l[var][k].key = -1;
+            p_glUniform4f(s_f3l[LV(var)][k].fogc, s_fog.col[0], s_fog.col[1], s_fog.col[2], s_fog.col[3]);
+            s_f3l[LV(var)][k].key = -1;
         }
     }
 }
@@ -922,6 +1057,8 @@ static void p3_batch(const Batch *B, u32 mode, float aref)
     if (B->tex) {
         p_glBindTexture(GL_TEXTURE_2D, B->tex->id);
         tex_wrap(B->tex, B->wrap);
+        /* Filtered cut-outs: the edge is where half of what is mixed is see-through. */
+        if (B->tex->aniso && B->tex->cut && !B->trans && aref < 0.5f) aref = 0.5f;
     }
     if (mode >= 2 || (g_sasr_glr_exp & 512)) {
         p3_use(P3_TOON, lit);
@@ -963,6 +1100,27 @@ static void draw_batch(const Batch *B, float textured, float mode, float aref)
 
 static GlVtx s_vtx[MAX_GL_VTX];
 static Batch s_batch[SASR_GX_MAX_POLYS];
+
+/* Per vertex: its polygon's v_ub (attribute 4), made by build_3d when the list needs it (s_l3.uvb). */
+static float s_ub[MAX_GL_VTX][4];
+static GLuint s_vbo_ub[N_VBO];
+static void poly_uv_bounds(u32 first, u32 end, const TexEnt *te)
+{
+    float b[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+    if (te) {
+        float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f }, size[2] = { te->w, te->h };
+        for (u32 i = first; i < end; i++) {
+            lo[0] = fminf(lo[0], s_vtx[i].s); hi[0] = fmaxf(hi[0], s_vtx[i].s);
+            lo[1] = fminf(lo[1], s_vtx[i].t); hi[1] = fmaxf(hi[1], s_vtx[i].t);
+        }
+        for (int k = 0; k < 2; k++) {
+            float a = floorf(lo[k] * size[k] + 0.03f) + 0.5f, z = ceilf(hi[k] * size[k] - 0.03f) - 0.5f;
+            if (z < a) a = z = (lo[k] + hi[k]) * 0.5f * size[k];
+            b[k] = a / size[k]; b[k + 2] = z / size[k];
+        }
+    }
+    for (u32 i = first; i < end; i++) memcpy(s_ub[i], b, sizeof b);
+}
 
 /* Debug (exp bit 1024): every 60 lists, log the covered area of the 3D batches in target pixels
  * (sum of triangle areas = overdraw), opaque vs translucent, and the largest batches. */
@@ -1044,8 +1202,152 @@ static void target_depth(Target3D *T)
     }
 }
 
+/* Multisampling (g_sasr_glr_msaa). MS_TILE: the 3D targets themselves are drawn with several samples
+ * that never leave the tile memory (EXT_multisampled_render_to_texture: Adreno, Mali). MS_BLIT: one
+ * multisampled framebuffer, s_ms, resolved into the target (Tegra 4's NV extensions, ES 3, desktop). */
+enum { MS_NONE, MS_TILE, MS_BLIT };
+static int s_ms_kind, s_ms_max, s_msaa;     /* s_msaa: samples in use, 0 = off */
+static struct { GLuint fbo, col, depth, stencil; } s_ms;
+
+static void msaa_init(void)
+{
+    const char *ext = (const char *)p_glGetString(GL_EXTENSIONS), *ver = (const char *)p_glGetString(GL_VERSION);
+    const char *rb = NULL, *blit = NULL;
+    GLint n = 0;
+    if (!ext) ext = "";
+    s_ms_kind = MS_NONE; s_ms_max = 0; s_msaa = 0;
+    memset(&s_ms, 0, sizeof s_ms);
+    p_glDiscardFramebuffer = NULL;
+    if (s_cfg.gles && strstr(ext, "GL_EXT_multisampled_render_to_texture")) {
+        s_ms_kind = MS_TILE;
+        rb = "glRenderbufferStorageMultisampleEXT";
+        *(void **)&p_glFramebufferTexture2DMultisample = s_getproc("glFramebufferTexture2DMultisampleEXT");
+    } else if (s_cfg.gles && strstr(ext, "GL_NV_framebuffer_multisample") && strstr(ext, "GL_NV_framebuffer_blit")) {
+        s_ms_kind = MS_BLIT; rb = "glRenderbufferStorageMultisampleNV"; blit = "glBlitFramebufferNV";
+    } else if (s_cfg.gles ? ver && strstr(ver, "OpenGL ES 3") != NULL : strstr(ext, "GL_ARB_framebuffer_object") != NULL) {
+        s_ms_kind = MS_BLIT; rb = "glRenderbufferStorageMultisample"; blit = "glBlitFramebuffer";
+    }
+    if (rb) *(void **)&p_glRenderbufferStorageMultisample = s_getproc(rb);
+    if (blit) *(void **)&p_glBlitFramebuffer = s_getproc(blit);
+    if (s_ms_kind && (!p_glRenderbufferStorageMultisample || (s_ms_kind == MS_TILE ? !p_glFramebufferTexture2DMultisample : !p_glBlitFramebuffer)))
+        s_ms_kind = MS_NONE;
+    if (s_cfg.gles && strstr(ext, "GL_EXT_discard_framebuffer")) *(void **)&p_glDiscardFramebuffer = s_getproc("glDiscardFramebufferEXT");
+    if (s_ms_kind) { p_glGetIntegerv(GL_MAX_SAMPLES, &n); s_ms_max = n; }
+    s_aniso_max = 0;
+    if (strstr(ext, "GL_EXT_texture_filter_anisotropic")) {
+        n = 0;
+        p_glGetIntegerv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &n);
+        while (s_aniso_max < 4 && (2 << s_aniso_max) <= n) s_aniso_max++;
+    }
+    while (p_glGetError()) { }
+    SLOG_I("GL: MSAA up to %dx (%s), anisotropic filter up to %dx", s_ms_max,
+           s_ms_kind == MS_TILE ? "in tile memory" : s_ms_kind == MS_BLIT ? "resolved by blit" : "none", 1 << s_aniso_max);
+}
+
+static void ms_storage(GLuint rb, GLenum fmt)
+{
+    p_glBindRenderbuffer(GL_RENDERBUFFER, rb);
+    if (s_msaa) p_glRenderbufferStorageMultisample(GL_RENDERBUFFER, s_msaa, fmt, s_w3d, s_h3d);
+    else p_glRenderbufferStorage(GL_RENDERBUFFER, fmt, s_w3d, s_h3d);
+}
+
+/* The current sample count's storage: the 3D targets' attachments (MS_TILE) or s_ms. The targets keep
+ * their pictures. Returns 0 when the GPU refuses. */
+static int msaa_storage(void)
+{
+    GLenum dfmt = s_stencil == 1 ? GL_DEPTH24_STENCIL8 : s_cfg.depth24 ? GL_DEPTH_COMPONENT24 : GL_DEPTH_COMPONENT16;
+    int ok = 1;
+    while (p_glGetError()) { }
+    if (s_ms_kind == MS_TILE) {
+        for (int i = 0; i < N_T3D; i++) {
+            Target3D *T = &s_t3d[i];
+            p_glBindFramebuffer(GL_FRAMEBUFFER, T->fbo);
+            while (p_glGetError()) { }
+            if (s_msaa) p_glFramebufferTexture2DMultisample(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, T->tex, 0, s_msaa);
+            else p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, T->tex, 0);
+            ms_storage(T->depth, dfmt);
+            if (s_stencil == 2) ms_storage(T->stencil, GL_STENCIL_INDEX8);
+            /* Attached again: Adreno otherwise goes on with the sample count it had before. */
+            p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, T->depth);
+            if (s_stencil) p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, s_stencil == 1 ? T->depth : T->stencil);
+            GLenum st = p_glCheckFramebufferStatus(GL_FRAMEBUFFER);
+            if (st != GL_FRAMEBUFFER_COMPLETE) { SLOG_W("GL: %dx target %d: status %04X", s_msaa, i, st); ok = 0; }
+        }
+    } else if (s_ms_kind == MS_BLIT) {
+        if (s_ms.fbo) {
+            /* Made anew each time: no driver has to resize attachments. */
+            p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            p_glDeleteFramebuffers(1, &s_ms.fbo);
+            p_glDeleteRenderbuffers(3, &s_ms.col);
+            memset(&s_ms, 0, sizeof s_ms);
+        }
+        if (!s_msaa) return 1;
+        p_glGenFramebuffers(1, &s_ms.fbo);
+        p_glGenRenderbuffers(3, &s_ms.col);
+        ms_storage(s_ms.col, GL_RGBA8);
+        ms_storage(s_ms.depth, dfmt);
+        if (s_stencil == 2) ms_storage(s_ms.stencil, GL_STENCIL_INDEX8);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, s_ms.fbo);
+        p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, s_ms.col);
+        p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s_ms.depth);
+        if (s_stencil) p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, s_stencil == 1 ? s_ms.depth : s_ms.stencil);
+        ok = p_glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    }
+    GLenum err = p_glGetError();
+    if (err) SLOG_W("GL: %dx storage: error %04X", s_msaa, err);
+    return ok && !err;
+}
+
+/* Before a list is drawn into a target: the player's sample count. */
+static void msaa_update(void)
+{
+    int want = g_sasr_glr_msaa < 2 ? 0 : g_sasr_glr_msaa < 4 ? 2 : 4;
+    while (want > s_ms_max) want = want > 2 ? want / 2 : 0;
+    if (want == s_msaa) return;
+    s_msaa = want;
+    int ok = msaa_storage();
+    if (!ok && s_ms_kind == MS_TILE && s_getproc && strstr((const char *)p_glGetString(GL_VERSION), "OpenGL ES 3")) {
+        /* Not in tile memory: plain targets again, and the ES 3 way. */
+        int n = s_msaa;
+        s_msaa = 0; msaa_storage();
+        s_ms_kind = MS_BLIT; s_msaa = n;
+        *(void **)&p_glRenderbufferStorageMultisample = s_getproc("glRenderbufferStorageMultisample");
+        *(void **)&p_glBlitFramebuffer = s_getproc("glBlitFramebuffer");
+        ok = p_glRenderbufferStorageMultisample && p_glBlitFramebuffer && msaa_storage();
+    }
+    if (!ok) {
+        SLOG_W("GL: MSAA %dx refused: off", s_msaa);
+        s_msaa = 0; s_ms_max = 0;
+        msaa_storage();
+    }
+    SLOG_I("GL: MSAA %dx (%s)", s_msaa, s_ms_kind == MS_TILE ? "tile memory" : "blit");
+}
+
+static GLuint scene_fbo(const Target3D *T) { return s_msaa && s_ms_kind == MS_BLIT ? s_ms.fbo : T->fbo; }
+
+/* The picture so far into the target's texture (nothing to do where the driver does it). */
+static void scene_resolve(const Target3D *T)
+{
+    if (!s_msaa || s_ms_kind != MS_BLIT) return;
+    p_glBindFramebuffer(GL_READ_FRAMEBUFFER, s_ms.fbo);
+    p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, T->fbo);
+    p_glBlitFramebuffer(0, 0, T->used_w, s_h3d, 0, 0, T->used_w, s_h3d, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_ms.fbo);
+}
+
+/* The list is drawn: resolve; the samples' depth is not needed again (saves writing it to memory). */
+static void scene_end(const Target3D *T)
+{
+    if (!s_msaa) return;
+    scene_resolve(T);
+    static const GLenum at[3] = { GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT, GL_COLOR_ATTACHMENT0 };
+    if (p_glDiscardFramebuffer) p_glDiscardFramebuffer(GL_FRAMEBUFFER, s_ms_kind == MS_BLIT ? 3 : 2, at);
+}
+
 static int alloc_3d_targets(int w)
 {
+    int samples = s_msaa;
+    s_msaa = 0;                         /* plain storage first */
     s_w3d = w; s_h3d = s_base_h;
     for (int i = 0; i < N_T3D; i++) {
         Target3D *T = &s_t3d[i];
@@ -1073,6 +1375,7 @@ static int alloc_3d_targets(int w)
                    s_stencil == 1 ? "packed" : "separate");
             p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
             s_stencil = 0;
+            s_msaa = samples;
             return alloc_3d_targets(w);
         }
         if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { SLOG_E("GL: 3D framebuffer incomplete"); return 0; }
@@ -1080,6 +1383,8 @@ static int alloc_3d_targets(int w)
         p_glClear(GL_COLOR_BUFFER_BIT);
     }
     for (int b = 0; b < 4; b++) s_bank_t3d[b] = -1;
+    s_msaa = samples;
+    if (s_msaa && !msaa_storage()) { s_msaa = 0; s_ms_max = 0; msaa_storage(); }
     SLOG_I("GL: %d 3D targets %dx%d, stencil %s", N_T3D, s_w3d, s_h3d, s_stencil == 1 ? "packed" : s_stencil == 2 ? "separate" : "none");
     return 1;
 }
@@ -1229,7 +1534,7 @@ static int decal_receivers(Decal *D, int npr, const float bx[4])
  * game is stopped (vertices, batches, UI records into s_vtx / s_batch / s_rec); draw_3d issues the
  * GL work from that while the game runs on. */
 static struct {
-    int pending, racers /* APK racers in it (hq_racer_draw.h) */; u32 nv, npoly; int nb, npr, want_w, bloom_at /* bloom goes before this batch, the first of the 2D over the scene; -1 = none */; u32 disp3d, clear, fog_clear; float aref;
+    int pending, uvb /* s_ub is filled */, racers /* APK racers in it (hq_racer_draw.h) */; u32 nv, npoly; int nb, npr, want_w, bloom_at /* bloom goes before this batch, the first of the 2D over the scene; -1 = none */; u32 disp3d, clear, fog_clear; float aref;
     /* HQ track (sasr/hq_track.h): the list's SASR_GXN_TRACK native draw and its model (one
      * reference, taken here with the game stopped); its GXP_REPLACED polygons are left out. */
     SasrForestModel *hq_model; SasrGxNative hq; float hq_wmin;
@@ -1353,6 +1658,10 @@ static void build_3d(const SasrGxFrame *F)
     s_ndecal = 0; s_ndrange = 0;
     u32 disp3d = IO16(0x060);
     int textures_on = disp3d & 1u;
+    s_l3.uvb = s_layout == SASR_LAYOUT_RACE && (g_sasr_glr_msaa > 1 || g_sasr_glr_aniso > 1);
+    s_aniso = 0;
+    if (s_layout == SASR_LAYOUT_RACE) while (s_aniso < s_aniso_max && (2 << s_aniso) <= g_sasr_glr_aniso) s_aniso++;
+    g_hqd_aniso = s_aniso;
     /* Draw order. */
     int nord = 0, nt = 0;
     for (u32 i = 0; i < F->npoly; i++) if (!(F->poly[i].flags & GXP_TRANSLUCENT)) s_order[nord++] = (u16)i;
@@ -1516,6 +1825,7 @@ static void build_3d(const SasrGxFrame *F)
         for (int i = 1; i + 1 < P->count; i++) { s_vtx[nv++] = pv[0]; s_vtx[nv++] = pv[i]; s_vtx[nv++] = pv[i + 1]; }
         if (cur.lit) { s_lrange[s_nlrange][0] = cur.first; s_lrange[s_nlrange++][1] = nv; }
         cur.count = nv - cur.first;
+        if (s_l3.uvb) poly_uv_bounds(cur.first, nv, te);
         {
             /* DS screen-pixel bounding box (y down) and w, for the UI layout rules. */
             PolyRec *R = &s_rec[npr];
@@ -1591,6 +1901,16 @@ static void list_attribs(void)
     p_glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GlVtx), (const void *)offsetof(GlVtx, x));
     p_glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GlVtx), (const void *)offsetof(GlVtx, r));
     p_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GlVtx), (const void *)offsetof(GlVtx, s));
+    if (!s_uvb_live) return;
+    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_ub[list_vbo()]);
+    p_glEnableVertexAttribArray(4);
+    p_glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, sizeof s_ub[0], (const void *)0);
+}
+/* Before a pass with its own vertices: the list's attributes 3 and 4 off (list_attribs, lit_normals_attrib: on again). */
+static void list_extras_off(void)
+{
+    if (s_lit_live) p_glDisableVertexAttribArray(3);
+    if (s_uvb_live) p_glDisableVertexAttribArray(4);
 }
 static void list_upload(u32 nv)
 {
@@ -1675,8 +1995,9 @@ static int light_buffer(u32 nv, int nb, int used_w, float aref, SasrForestModel 
 static void draw_quad(float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1);
 
 /* LOW, after the opaque scene: lights the picture in the bound target. */
-static void light_apply(int used_w)
+static void light_apply(const Target3D *T)
 {
+    int used_w = T->used_w;
     const SasrLightFrame *F = &s_light.f;
     p_glUseProgram(s_lb.prog);
     p_glUniform4f(s_lb.amb, F->ambient[0], F->ambient[1], F->ambient[2], F->steps);
@@ -1685,8 +2006,12 @@ static void light_apply(int used_w)
     if (!s_lb.fetch) p_glUniform4f(s_lb.pics, (float)used_w / (float)s_w3d / lu, 1.0f / lv, 0.0f, 0.0f);
     if (!s_lb.fetch) {
         p_glBindTexture(GL_TEXTURE_2D, s_lb.copy);
+        scene_resolve(T);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, T->fbo);
         p_glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, used_w, s_h3d);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, scene_fbo(T));
     }
+    if (s_uvb_live) p_glDisableVertexAttribArray(4);
     p_glDisable(GL_DEPTH_TEST);
     p_glDepthMask(GL_FALSE);
     p_glDisable(GL_BLEND);
@@ -1800,6 +2125,7 @@ static void draw_3d(void)
      * it is neither cleared nor drawn. (A frame that falls back to another layout shows the next
      * list drawn normally.) */
     if (s_layout == SASR_LAYOUT_UI && T->snap.valid) { s_st.ms[T_DRAW3D] += now_ms() - t_built; return; }
+    msaa_update();
     /* Shiny mode reflects the last picture: read before its target is cleared. */
     int shiny = nb && shiny_on();
     if (shiny) { shiny_env(shown->tex, (float)shown->used_w / (float)s_w3d); shiny_map(); }
@@ -1807,7 +2133,7 @@ static void draw_3d(void)
     double t_lb = s_bench_time ? now_ms() : 0.0;
     if (level == SASR_LIGHT_LOW && !light_buffer(nv, nb, T->used_w, aref, s_l3.hq_model)) level = 0;
     if (s_bench_time) { p_glFinish(); s_bench_part[0] += now_ms() - t_lb; }
-    p_glBindFramebuffer(GL_FRAMEBUFFER, T->fbo);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, scene_fbo(T));
     p_glViewport(0, 0, T->used_w, s_h3d);
     u32 cc = s_l3.clear;
     p_glClearColor((float)(cc & 31u) / 31.0f, (float)((cc >> 5) & 31u) / 31.0f, (float)((cc >> 10) & 31u) / 31.0f,
@@ -1818,7 +2144,7 @@ static void draw_3d(void)
     SasrForestModel *hq = s_l3.hq_model;
     s_l3.hq_model = NULL;
     int apk = hq || s_l3.racers;
-    if (!nb && !apk) { s_st.ms[T_DRAW3D] += now_ms() - t_built; return; }
+    if (!nb && !apk) { scene_end(T); s_st.ms[T_DRAW3D] += now_ms() - t_built; return; }
     int hq_trans_done = !apk;
     if (apk) {
         /* HQ track and racers: the opaque parts first, the blended parts before the list's translucent ones. */
@@ -1832,8 +2158,16 @@ static void draw_3d(void)
 
     s_st.frames3d++; s_st.polys += s_l3.npoly; s_st.batches += (u32)nb;
     upload_toon();
+    s_uvb_live = s_l3.uvb && uvb_ready();
+    if (s_uvb_live) {
+        /* In the ring slot the vertices have, or are about to get. */
+        int slot = level == SASR_LIGHT_LOW ? list_vbo() : s_vbo_next;
+        if (!s_vbo_ub[0]) p_glGenBuffers(N_VBO, s_vbo_ub);
+        p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_ub[slot]);
+        p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * sizeof s_ub[0]), s_ub, GL_STREAM_DRAW);
+    }
     if (level != SASR_LIGHT_LOW) list_upload(nv);
-    else if (apk) list_attribs();                   /* uploaded for the light buffer; the HQ models have their own attributes */
+    else if (apk || s_uvb_live) list_attribs();                   /* uploaded for the light buffer; the HQ models have their own attributes */
     p3_begin(0.0f, 0.0f);
     fog_begin();
     if (level == SASR_LIGHT_HIGH) lit_begin(LV_PIXEL, nv, list_vbo());
@@ -1848,7 +2182,7 @@ static void draw_3d(void)
         if (shade && opaque_done) {
             /* Shiny mode: the opaque scene is complete, its shadows; light and glass go over them. */
             shade = 0;
-            if (s_lit_live) p_glDisableVertexAttribArray(3);
+            list_extras_off();
             shiny_shadows(T->used_w, s_h3d, shadow_receivers);
             shiny_restore();
         }
@@ -1856,16 +2190,17 @@ static void draw_3d(void)
             /* The opaque scene is complete: light it, then the translucent polygons on top. */
             relit = 1;
             if (s_bench_time) { p_glFinish(); t_lb = now_ms(); }
-            light_apply(T->used_w);
+            light_apply(T);
             if (s_bench_time) { p_glFinish(); s_bench_part[1] += now_ms() - t_lb; }
             lit_begin(LV_SAMPLE, nv, list_vbo());
         }
         if (!hq_trans_done && opaque_done) {
             hq_trans_done = 1;
             if (s_stencil_live) { p_glDisable(GL_STENCIL_TEST); s_stencil_live = 0; }
+            list_extras_off();
             int hq_drew = hq_pass(hq != NULL, 1, level == SASR_LIGHT_HIGH ? HQD_LIT_PIXEL : level == SASR_LIGHT_LOW ? HQD_LIT_SAMPLE : HQD_LIT_NONE);
             blend_3d();                 /* hqd_draw leaves the default blend function */
-            if (hq_drew) {
+            if (hq_drew || s_uvb_live) {
                 s_p3_cur = -1;
                 list_attribs();
                 if (s_lit_live) lit_normals_attrib(list_vbo());     /* hqd_draw used attribute 3 */
@@ -1873,17 +2208,18 @@ static void draw_3d(void)
         }
         if (shine && opaque_done) {
             shine = 0;
-            if (s_lit_live) p_glDisableVertexAttribArray(3);
+            list_extras_off();
             shiny_shine();
             shiny_restore();
         }
         if (b == s_l3.bloom_at) {
             if (s_stencil_live) { p_glDisable(GL_STENCIL_TEST); s_stencil_live = 0; }
-            if (s_lit_live) p_glDisableVertexAttribArray(3);
+            list_extras_off();
             /* Half as strong by daylight, where most of the picture is bright, full on dark scenes. */
             const float *amb = s_light.f.ambient;
             float top = level ? fmaxf(amb[0], fmaxf(amb[1], amb[2])) : 1.0f;
-            bloom_draw(T->fbo, T->tex, T->used_w, s_w3d, s_h3d, 1.0f - 0.55f * fmaxf(0.0f, fminf(1.0f, (top - 0.65f) / 0.35f)));
+            scene_resolve(T);
+            bloom_draw(scene_fbo(T), T->tex, T->used_w, s_w3d, s_h3d, 1.0f - 0.55f * fmaxf(0.0f, fminf(1.0f, (top - 0.65f) / 0.35f)));
             shiny_restore();
         }
         if (b == nb) break;
@@ -1908,7 +2244,9 @@ static void draw_3d(void)
     p_glDepthMask(GL_TRUE);
     p_glDisableVertexAttribArray(0); p_glDisableVertexAttribArray(1); p_glDisableVertexAttribArray(2);
     if (level) p_glDisableVertexAttribArray(3);
-    s_lit_live = 0;
+    if (s_uvb_live) p_glDisableVertexAttribArray(4);
+    s_lit_live = s_uvb_live = 0;
+    scene_end(T);
     if (g_sasr_glr_exp & 1024) log_batch_area(nb, (float)T->used_w, (float)s_h3d);
     if (g_sasr_glr_exp & 1) p_glFinish();
     s_st.ms[T_DRAW3D] += now_ms() - t_built;
@@ -3146,6 +3484,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
         const char *ext = (const char *)p_glGetString(GL_EXTENSIONS);
         s_stencil = !s_cfg.gles || (ext && strstr(ext, "GL_OES_packed_depth_stencil")) ? 1 : 2;
     }
+    msaa_init();
     s_base_h = s_cfg.lines > 0 ? s_cfg.lines : 192 * s_cfg.scale;
     s_base_w = (s_base_h * 4 + 2) / 3;
     SLOG_I("GL: %s / %s, 3D %dx%d (widened to the output aspect in the race)", (const char *)p_glGetString(GL_VERSION),
@@ -3165,7 +3504,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
         p_glUniform4f(P->br, 0.0f, 0.0f, 0.0f, 0.0f);
     }
     u3_br = s_p3[P3_TOON].br;
-    memset(s_lit_ok, 0, sizeof s_lit_ok); memset(&s_lb, 0, sizeof s_lb); s_vbo_nrm[0] = 0;     /* scene lighting: rebuilt on first use */
+    memset(s_lit_ok, 0, sizeof s_lit_ok); memset(&s_lb, 0, sizeof s_lb); s_vbo_nrm[0] = 0; s_vbo_ub[0] = 0; s_uvb_ok = 0;     /* scene lighting: rebuilt on first use */
     {
         /* Fog variants: the same sources with FOG defined. */
         static char vs[4096], fs0[8192], fs1[8192];

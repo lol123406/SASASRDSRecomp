@@ -1,6 +1,11 @@
 # AGENT_LOG: current state (keep short; move stale items to AGENT_LOG_ADDENDUM.md)
 
 ## Snapshot (2026-12-17; latest work 2026-12-20: on-screen touch controls (MENU OVERHAUL H); 2026-12-20: beta APK 0.2.0-beta2 (touch controls + touch menus); 2026-12-19: beta APK 0.2.0-beta1 + games/sasr folder + crash/device logs (Android app layer below), official APK HQ assets = APK music (Next up 5), high fidelity scene mode (Next up 0))
+- **MSAA + ANISOTROPIC FILTER (2026-12-24, user request): MSAA OFF/2X/4X, ANISO FILTER OFF..16X in VIDEO SETTINGS, races only, default off.** `video.msaa` / `video.aniso`,
+  host `-msaa N` / `-aniso N`, Android `debug.sasr.msaa` / `.aniso` (samples). Off = pixel-identical, state hashes the same. gl_renderer.c: `msaa_*`, `scene_resolve`, `tex_mips` (DS textures get
+  mipmaps only while AF is on), UVB program variants (`v_ub`: reads stay inside each polygon's texels, else thin lines along edges). The video setting ids are now full (16): new ones need another range.
+  Turbine Loop, DS models: Thor + RG Slide keep 59.83 steps/s at 120 pictures with 4x + 16x; RG with all effects too drops to about 95 pictures/s. Shield: AF free (its GPU stops at 8x),
+  MSAA 2x 56 fps, 4x 44 fps. Installed on Shield, Thor, RG Slide; NOT on the Odin (game was in use). User check pending. Not smoothed: menus, edges inside cut-out textures (trees, fences).
 - **30 FPS OPTION (2026-12-24, user request): FRAME RATE 30 / 60 / 120 in VIDEO SETTINGS.** Races draw every second step, logic and input stay
   60 Hz (docs/FRAME_INTERPOLATION.md "30 fps"). Race state identical to 60 fps on host. Shield Turbine Loop: 12 + 2.5 ms of work per
   33 ms picture (60 fps: 11.5 of 16.7). Thor/Odin/RG: 59.83 steps/s, each picture 4 refreshes (`present_at_step`). Old settings files (`video.fps120`) are read. User check of the feel pending.

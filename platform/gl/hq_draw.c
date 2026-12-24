@@ -82,7 +82,7 @@ static const char *s_lit_vs, *s_lit_decl, *s_lit_body;
 static GLuint s_white, s_nbo;
 static SasrForestModel *s_model;
 static GLuint s_vbo, s_ibo, *s_tex;
-static u8 *s_tex_wrap;       /* per texture: the SasrFoPrim.wrap set in GL + 0x10, 0 = unset, 0xFF = fixed (NPOT) */
+static u8 *s_tex_wrap;       /* per texture: what is set in GL (TEX_SET), 0 = unset, 0xFF = fixed (NPOT) */
 static int s_ntex;
 static int s_abs;            /* indices rebased to the whole buffer (model < 65536 vertices) */
 
@@ -349,6 +349,10 @@ static int normals(SasrForestModel *m)
     return 1;
 }
 
+/* Per texture, what is set in GL: 0x10, the wrap bits, the filter in the top three; 0 = nothing yet. */
+int g_hqd_aniso;
+#define TEX_SET(wrap) ((u8)(0x10u | (wrap) | ((u32)g_hqd_aniso << 5)))
+
 u32 hqd_textures(const SasrForestModel *m, GLuint *tex, u8 *wrap)
 {
     if (m->ntex) p_glGenTextures(m->ntex, tex);
@@ -385,8 +389,9 @@ u32 hqd_textures(const SasrForestModel *m, GLuint *tex, u8 *wrap)
 void hqd_bind(const GLuint *tex, u8 *set, int i, u32 wrap)
 {
     p_glBindTexture(GL_TEXTURE_2D, tex[i]);
-    u8 want = (u8)(0x10u | wrap);
+    u8 want = TEX_SET(wrap);
     if (set[i] == 0xFF || set[i] == want) return;
+    if ((set[i] ^ want) >> 5) p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 1 << g_hqd_aniso);
     static const GLint mode[4] = { GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT, GL_REPEAT };
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, mode[wrap & 3u]);
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, mode[(wrap >> 2) & 3u]);
@@ -683,7 +688,7 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight 
         /* The light buffer needs textures only for their holes. */
         if (var < HQD_SHADOW && P->tex >= 0 && P->tex < s_ntex && !(g_sasr_glr_exp & 0x80000) && (v != HQD_LIT_BUFFER || P->mode == SASR_FO_ALPHATEST)) {
             tex = s_tex[P->tex];
-            if (tex != bound || (s_tex_wrap[P->tex] != 0xFF && s_tex_wrap[P->tex] != (0x10u | P->wrap))) hqd_bind(s_tex, s_tex_wrap, P->tex, P->wrap);
+            if (tex != bound || (s_tex_wrap[P->tex] != 0xFF && s_tex_wrap[P->tex] != TEX_SET(P->wrap))) hqd_bind(s_tex, s_tex_wrap, P->tex, P->wrap);
             bound = tex;
         }
         if (tex != bound) { p_glBindTexture(GL_TEXTURE_2D, tex); bound = tex; }
