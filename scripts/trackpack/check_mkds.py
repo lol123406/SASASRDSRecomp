@@ -36,13 +36,20 @@ def check_anim(dl, table, name):
         assert all(params[t] == 0x2A and params[p] == 0x2B for t, p in [(tex, pal)] + [k[1:] for k in keys]), name
         assert keys[0][0] == 0 and all(a[0] < b[0] for a, b in zip(keys, keys[1:])) and keys[-1][0] < frames, name
         pos += 16 + 12 * n
-    if pos < len(table):
-        magic, envs = struct.unpack_from('<2I', table, pos)
-        assert magic == mk.mkds_anim.ENV_MAGIC and envs, name
+    if table[pos:pos + 4] == struct.pack('<I', mk.mkds_anim.ENV_MAGIC):
+        envs = struct.unpack_from('<I', table, pos + 4)[0]
+        assert envs, name
         for k in range(envs):
             dst, w, h, _, _, frames = struct.unpack_from('<6I', table, pos + 8 + 24 * k)
             assert params[dst] == 0x17 and w in (8, 16, 32, 64, 128, 256) and h in (8, 16, 32, 64, 128, 256) and frames, name
         pos += 8 + 24 * envs
+    if table[pos:pos + 4] == struct.pack('<I', mk.mkds_anim.TURN_MAGIC):
+        turns, pos = struct.unpack_from('<I', table, pos + 4)[0], pos + 8
+        assert turns, name
+        for _ in range(turns):
+            dst, frames = struct.unpack_from('<2I', table, pos)
+            assert params[dst] == 0x17 and frames, name
+            pos += 8 + 24 * frames
     assert pos == len(table), name
 
 
@@ -65,8 +72,8 @@ def check_objects(data, name):
         at = 16 + 8 * npiece + mo.OBJECT * i
         behaviour, piece = struct.unpack_from('<2I', table, at)
         track, phase, hit, *_, owner = struct.unpack_from('<3I4iI', table, at + 80)
-        assert behaviour <= mo.DUST and (piece < npiece or piece == 0xFFFF) and owner <= i, name
-        assert hit & 15 <= mo.BOX and (hit >> 4 & 15) <= mo.CRUSH and hit >> 8 <= mo.GONE, name
+        assert behaviour <= mo.BOXES and (piece < npiece or piece == 0xFFFF) and owner <= i, name
+        assert hit & 15 <= mo.BOX and (hit >> 4 & 15) <= mo.CRUSH and hit >> 8 <= mo.WOBBLE, name
         used += pieces[piece][1] - pieces[piece][0] + 60 if piece < npiece else 0
         ride, *_, first, n, corners = struct.unpack_from('<I3i3I', table, at + 120)
         assert ride <= mo.PLATE and (not n or tracks <= corners <= len(table) - 36 * n), name

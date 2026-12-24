@@ -1,14 +1,15 @@
 """Mario Kart DS animated course textures (course_model*.nsbta / .nsbtp).
 
-nsbta slides a material's texture (all of MKDS's courses: a looping translation, constant scale, no rotation), nsbtp swaps its
-texture. Both advance one frame per 60 Hz step. They become entries of a table behind the display list (write_table),
-which the port plays when the list is drawn (track_registry.c, anim_play)."""
+nsbta slides a material's texture (all of MKDS's courses: a looping translation, constant scale, no rotation; some CTGP courses
+also turn or flip one), nsbtp swaps its texture. Both advance one frame per 60 Hz step. They become entries of a table
+behind the display list (write_table), which the port plays when the list is drawn (track_registry.c, anim_play)."""
 import copy
 import math
 import struct
 
 MAGIC = 0x4D4E4154          # 'TANM'
 ENV_MAGIC = 0x564E4554      # 'TENV'
+TURN_MAGIC = 0x4E525554     # 'TURN'
 LONGEST = 1 << 18           # 1/16 texels; the table holds 20.12 numbers
 
 
@@ -27,8 +28,11 @@ def _value(d, base, info, v, frame):
     """GetTexSRTAnmVectorVal_ (0x02015AA0): a constant, or samples every 1, 2 or 4 frames; past `last` one per frame."""
     if info & 1 << 29:
         return struct.unpack('<i', struct.pack('<I', v))[0] / 4096
-    at = lambda i: struct.unpack_from('<h', d, base + v + 2 * i)[0] if info & 1 << 28 else \
-        struct.unpack_from('<i', d, base + v + 4 * i)[0]
+    return _sample(lambda i: struct.unpack_from('<h', d, base + v + 2 * i)[0] if info & 1 << 28 else
+                   struct.unpack_from('<i', d, base + v + 4 * i)[0], info, frame)
+
+
+def _sample(at, info, frame):
     step, last = {0: 1, 1: 2, 2: 4}[info >> 30], info & 0xFFFF
     i, r = divmod(frame, step)
     if step > 1 and frame > last:
@@ -68,8 +72,23 @@ def _spin(d, base, ch, frames):
     return a[0], sum(steps) / len(steps), frames
 
 
+def _turns(d, base, ch, frames, w, h):
+    """A texture that turns or changes its size -> its matrix per frame: (s from s, t from s, s from t, t from t, s, t), the last
+    two in 1/16 texels. Maya's, turning about the middle: 0x01FF9828; sine and cosine are read as GetTexSRTAnmSinCosVal_ does."""
+    out = []
+    for f in range(frames):
+        if ch[4] & 1 << 29:
+            sn, cs = (v / 4096 for v in struct.unpack('<2h', struct.pack('<I', ch[5])))
+        else:
+            sn, cs = (_sample(lambda i: struct.unpack_from('<h', d, base + ch[5] + 4 * i + k)[0], ch[4], f) for k in (0, 2))
+        ss, st, ts, tt = (_value(d, base, ch[k], ch[k + 1], f) for k in (0, 2, 6, 8))
+        out.append((ss * cs, -st * sn * h / w, ss * sn * w / h, st * cs,
+                    8 * w * (ss - ss * sn - ss * cs) - 16 * w * ss * ts, 8 * h * (st * sn - st * cs - st + 2) + 16 * h * st * tt))
+    return out
+
+
 def slides(path, model):
-    """nsbta -> {material index: (frames, [(frame, s, t)])}, in 1/16 texels."""
+    """nsbta -> {material index: (frames, [(frame, s, t)])}, in 1/16 texels. Turning textures: the material's `turns`."""
     if not path.exists():
         return {}
     d = path.read_bytes()
@@ -84,7 +103,8 @@ def slides(path, model):
             mt.spin = _spin(d, base, ch, frames)
             continue
         if not (ch[0] & ch[2] & ch[4] & 1 << 29) or ch[5] != 0x10000000:
-            print(f'{path.parent.name}: {name}: turning or resizing texture stays still')    # some CTGP courses
+            mt.turns = _turns(d, base, ch, frames, mt.width, mt.height)     # some CTGP courses
+            mt.tscale, mt.toff = (1.0, 1.0), 0.0            # all of it is in the matrix
             continue
         size = [_value(d, base, ch[k], ch[k+1], 0) for k in (0, 2)]
         if any(abs(a - b) > 0.01 for a, b in zip(size, mt.tscale)):     # the animation's scale replaces the material's
@@ -177,9 +197,10 @@ def attach(anims, mats):
         mats[i]['swap'] = frames, [(f, mats[j]) for f, j in keys]
 
 
-def write_table(slides, swaps, envs=()):
+def write_table(slides, swaps, envs=(), turns=()):
     """slides: [(offset of the matrix's s, t in the list, frames, keys)]; swaps: [(offsets of the texture and palette
-    parameters, frames, [(frame, offsets of the parameters to copy)])]; envs: [(offset of the matrix, material)] -> bytes to put behind the display list."""
+    parameters, frames, [(frame, offsets of the parameters to copy)])]; envs: [(offset of the matrix, material)];
+    turns: [(offset of the matrix, [matrix per frame])] -> bytes to put behind the display list."""
     out = bytearray(struct.pack('<3I', MAGIC, len(slides), len(swaps)))
     for dst, frames, keys in slides:
         out += struct.pack('<3I', dst, frames, len(keys))
@@ -195,6 +216,12 @@ def write_table(slides, swaps, envs=()):
             angle, step, frames = mat['env']
             turn = lambda v: round(v * 2**32) & 0xFFFFFFFF
             out += struct.pack('<6I', dst, mat['w'], mat['h'], turn(angle), turn(step), frames)
+    if turns:
+        out += struct.pack('<2I', TURN_MAGIC, len(turns))
+        for dst, frames in turns:
+            out += struct.pack('<2I', dst, len(frames))
+            for f in frames:
+                out += struct.pack('<6i', *(round(v * 4096) for v in f))
     return bytes(out)
 
 

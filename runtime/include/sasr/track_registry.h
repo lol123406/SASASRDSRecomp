@@ -58,6 +58,9 @@ void sasr_track_objects(uint32_t file, uint32_t tick);
 enum { SASR_TOUCH_NONE, SASR_TOUCH_SPIN, SASR_TOUCH_SOLID, SASR_TOUCH_BUMP };
 void sasr_track_dust(uint32_t racer, uint32_t effect, uint32_t tick);   /* every update on ground that throws it up */
 int sasr_track_objects_touch(uint32_t racer, uint32_t tick, int proof, float *nx, float *nz);
+/* Item boxes that follow a path: as the game sets one up at a place (fx32, world), and before each of its updates. */
+void sasr_track_box_set(uint32_t box, const int32_t *at);
+void sasr_track_box_move(uint32_t box, uint32_t tick);
 /* The camera stays where it was while the player's kart sinks: puts the kept eye and target there; 0: it is free. */
 int sasr_track_camera_held(int32_t *eye, int32_t *target);
 /* How far a moving platform takes a racer that stands on it this step (world units); 0: it stands on none. */

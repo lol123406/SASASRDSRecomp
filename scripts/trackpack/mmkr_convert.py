@@ -421,7 +421,7 @@ def write_tnd(batches, scale_shift=None, room=0, starts=None, bounds=None):
     shift = scale_shift if scale_shift is not None else max(0, math.ceil(math.log2(max(1.0, amax * FX / 32000))))
     q = lambda c: max(-32768, min(32767, round(c * FX / (1 << shift))))
     cmds, marks, firsts = [(0, [])] * (4 * room), [], []        # marks: (material, index of TEXIMAGE cmd, index of DIF_AMB cmd)
-    slides, swaps, envs = [], [], []            # animated textures (mkds_anim.py), environment pictures
+    slides, swaps, envs, turns = [], [], [], []         # animated textures (mkds_anim.py), environment pictures
     # a swapped texture's parameters come from an empty batch of its own, so the game fills them in like any other's
     spare = {(alt['tex'], alt['pal']): alt for mat, _ in batches for _, alt in mat.get('swap', (0, ()))[1]}
     for mat, prims in batches + [(alt, []) for alt in spare.values()]:
@@ -429,15 +429,18 @@ def write_tnd(batches, scale_shift=None, room=0, starts=None, bounds=None):
             cmds += [(0, [])] * (-len(cmds) % 4)
             firsts.append(len(cmds))
         i_tex = len(cmds)
-        cmds += [(0x2A, [mat['dl_teximage'] | (1 << 31 if 'env' in mat else 1 << 30 if 'slide' in mat and prims else 0)]), (0x2B, [0]), (0x29, [mat['poly_attr']]), (0x30, [0x0000FFFF]),
+        cmds += [(0x2A, [mat['dl_teximage'] | (1 << 31 if 'env' in mat else 1 << 30 if ('slide' in mat or 'turns' in mat) and prims else 0)]), (0x2B, [0]), (0x29, [mat['poly_attr']]), (0x30, [0x0000FFFF]),
                  (0x31, [0])]
         marks.append((mat, i_tex))
         if not prims:
             spare[mat['tex'], mat['pal']] = i_tex
         elif 'swap' in mat:
             swaps.append((i_tex, mat['swap']))
-        if 'slide' in mat and prims:            # texture coordinates through a matrix that the port moves
-            slides.append((len(cmds) + 2, mat['slide']))
+        if ('slide' in mat or 'turns' in mat) and prims:        # texture coordinates through a matrix that the port moves
+            if 'turns' in mat:
+                turns.append((len(cmds) + 2, mat['turns']))
+            else:
+                slides.append((len(cmds) + 2, mat['slide']))
             cmds += [(0x10, [3]), (0x11, []), (0x17, [FX, 0, 0, 0, FX, 0, 0, 0, FX, 0, 0, 0]), (0x10, [2])]
         if 'env' in mat and prims:              # texture by the normal in the camera's space, through a matrix that the port sets
             envs.append((len(cmds) + 2, mat))
@@ -460,8 +463,8 @@ def write_tnd(batches, scale_shift=None, room=0, starts=None, bounds=None):
             # keep texcoords inside s16 by moving the primitive a whole number of texture repeats (if it repeats)
             off = mat.get('toff', 0.0) * 16
             ss, ts = [v[1][0] for v in vs], [v[1][1] + off for v in vs]
-            ds = -round((min(ss) + max(ss)) / 2 / tw) * tw if mat['dl_teximage'] & 1 << 16 else 0
-            dt = -round((min(ts) + max(ts)) / 2 / th) * th if mat['dl_teximage'] & 1 << 17 else 0
+            ds = -round((min(ss) + max(ss)) / 2 / tw) * tw if mat['dl_teximage'] & 1 << 16 and 'turns' not in mat else 0
+            dt = -round((min(ts) + max(ts)) / 2 / th) * th if mat['dl_teximage'] & 1 << 17 and 'turns' not in mat else 0
             cmds.append((0x40, [typ]))
             last_col = None
             for pos, (s, t), col in vs:
@@ -473,17 +476,18 @@ def write_tnd(batches, scale_shift=None, room=0, starts=None, bounds=None):
                 x, y, z = (q(c) & 0xFFFF for c in pos)
                 cmds.append((0x23, [x | y << 16, z]))
             cmds.append((0x41, []))
-        if ('slide' in mat or 'env' in mat) and prims:
+        if ('slide' in mat or 'env' in mat or 'turns' in mat) and prims:
             cmds += [(0x10, [3]), (0x12, [1]), (0x10, [2])]
     dl, offs = gxdl.encode(cmds)
     if starts is not None:
         starts += [offs[i][0] for i in firsts] + [len(dl)]
     table = b''
-    if slides or swaps or envs:
+    if slides or swaps or envs or turns:
         params = lambda i: (offs[i][1], offs[i + 1][1])
         table = mkds_anim.write_table([(offs[i][1] + 36, *a) for i, a in slides],
                                       [(params(i), n, [(f, params(spare[alt['tex'], alt['pal']])) for f, alt in keys])
-                                       for i, (n, keys) in swaps], [(offs[i][1], a) for i, a in envs])
+                                       for i, (n, keys) in swaps], [(offs[i][1], a) for i, a in envs],
+                                      [(offs[i][1], a) for i, a in turns])
     # header
     bshift = shift
     while max(max(abs(c) for c in mn), max(mx[k] - mn[k] for k in range(3))) * FX / (1 << bshift) > 32767:
@@ -757,6 +761,8 @@ def materials(model, texs, pals, colours, solid=False):
         mats.append(dict(tex=nm, pal=nm[:12] + '_pl', w=t.w, h=t.h, poly_attr=poly,
                          dl_teximage=mt.teximage & 0x00030000, flip=flip, dif=dif, amb=amb,
                          tscale=getattr(mt, 'tscale', (1.0, 1.0)), toff=getattr(mt, 'toff', 0.0)))
+        if hasattr(mt, 'turns'):                # a texture that turns (mkds_anim.py)
+            mats[-1]['turns'] = mt.turns
     return mats, bank_tex, bank_pal
 
 

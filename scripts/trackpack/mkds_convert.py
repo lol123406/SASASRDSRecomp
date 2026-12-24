@@ -387,9 +387,10 @@ def under_water(faces, water, by=60):
     return out
 
 
-def pits(faces, line, depth=60, area=20000):
+def pits(faces, line, routes=(), depth=60, area=20000):
     """Floors with no way back to the route (the canal under Delfino Square's bridge) become fall surfaces: connected
-    pieces that the route never touches and that lie wholly below it. MKDS units."""
+    pieces that no route touches (routes: points of the side ones, as the lower road of Bowser Castle) and that lie
+    wholly below the main one. MKDS units."""
     ids = [i for i, (t, n, k) in enumerate(faces) if k not in NOT_FLOOR and n[1] > 0.3]
     parent = {i: i for i in ids}
 
@@ -418,7 +419,7 @@ def pits(faces, line, depth=60, area=20000):
         near = min(line, key=lambda p: math.dist(p[::2], centre[::2]))
         if (max(v[1] for t in tris for v in t) < near[1] - depth
                 and sum(abs(cross(sub(t[1], t[0]), sub(t[2], t[0]))[1]) / 2 for t in tris) > area
-                and not any((h := m.height_at(t, p[0], p[2])) is not None and abs(h - p[1]) < 60 for t in tris for p in line)):
+                and not any((h := m.height_at(t, p[0], p[2])) is not None and abs(h - p[1]) < 60 for t in tris for p in (*line, *routes))):
             for i in piece:
                 out[i] = (*faces[i][:2], FALL[0])
     return out
@@ -447,15 +448,17 @@ def flat_area(poly):
 def uncross(faces, ramps=False, depth=45, least=2):
     """Trim floors that cross: MKDS lets the two slopes of a dip run on below each other and stands on the upper one;
     here a racer would follow the lower one through the ground. No kart fits under depth. MKDS units.
-    ramps: also flat ground that goes on below the foot of a slope, as in many CTGP courses: racers would drive through the ramp. (The
+    ramps: also ground that goes on below the foot of a slope, as in many CTGP courses: racers would drive through the ramp. (The
     retail courses have it only under small jumps, which work as they are.)"""
     ids = [i for i, (t, n, k) in enumerate(faces) if k not in NOT_FLOOR and n[1] > 0.3]
     box = {i: [f(v[a] for v in faces[i][0]) for a in range(3) for f in (min, max)] for i in ids}
-    out, trimmed = [], 0
-    for i, face in enumerate(faces):
-        pieces = [list(face[0])]
+    out, trimmed, todo = [], 0, list(enumerate(faces))[::-1]
+    while todo:
+        i, face = todo.pop()
+        pieces, before = [list(face[0])], trimmed
+        a = [f(v[k] for v in face[0]) for k in range(3) for f in (min, max)]
         for j in ids if i in box else ():
-            a, b = box[i], box[j]
+            b = box[j]
             if (i == j or a[0] >= b[1] or a[1] <= b[0] or a[4] >= b[5] or a[5] <= b[4]
                     or a[2] > b[3] + depth or a[3] < b[2] - depth):
                 continue
@@ -470,23 +473,32 @@ def uncross(faces, ramps=False, depth=45, least=2):
             if len(shared) < 3 or flat_area(shared) < 20:
                 continue
             heights = [above(p) for p in shared]
-            ramp = ramps and max(heights) <= least and face[1][1] > 0.995 and n[1] < 0.99 and b[3] - b[2] > 12
+            flat = face[1][1] > 0.995
+            ramp = ramps and (flat or max(heights) > -12) and n[1] < 0.9995 and b[3] - b[2] > 2
             if ramp:                    # its foot only: what lies deeper is another road
                 if not min(heights) < -least or max(heights) < -depth:
                     continue
-            elif not -depth < min(heights) < -least or (max(heights) <= least and face[1][1] > 0.995):
+            elif not -depth < min(heights) < -least or (max(heights) <= least and flat):
                 continue
             trimmed += 1
             kept = []
             for poly in pieces:
+                whole, rests = poly, []
                 for side in (*sides, above, *([lambda p: -depth - above(p)] if ramp else [])):
                     poly, rest = cut(poly, side)
                     if len(rest) > 2 and flat_area(rest) > 0.5:
-                        kept.append(rest)
+                        rests.append(rest)
                     if len(poly) < 3:
                         break
+                kept += rests if len(poly) > 2 and flat_area(poly) > 0.5 or not ramps else [whole]     # not under it: stays in one piece
             pieces = kept
-        if pieces == [list(face[0])] or len(pieces) > 100:      # a beach full of small dunes would shatter: left whole
+        if len(pieces) > 100 and ramps and max(math.dist(p, q) for p, q in zip(face[0], face[0][1:] + face[0][:1])) > 300:
+            trimmed = before                    # one floor under a whole building (Coconut Mall): halved until it works
+            k = max(range(3), key=lambda k: math.dist(face[0][k], face[0][(k+1) % 3]))
+            p, q, r = (face[0][(k+e) % 3] for e in range(3))
+            mid = mul(add(p, q), 0.5)
+            todo += [(i, ((mid, q, r), *face[1:])), (i, ((p, mid, r), *face[1:]))]
+        elif pieces == [list(face[0])] or len(pieces) > 100:    # a beach full of small dunes would shatter: left whole
             out.append(face)
         else:
             out += [((q[0], b, c), *face[1:]) for q in pieces for b, c in zip(q[1:], q[2:]) if flat_area([q[0], b, c]) > 0.5]
@@ -573,7 +585,7 @@ def render(folder, scale, out, name, pkg, props, first_floor):
     return colours, [t for _, prims in batches for t in mkds_cams.triangles(prims)]
 
 
-def entities(s, scale, nav, jumps, cameras, fog=None):
+def entities(s, scale, nav, jumps, cameras, fog=None, boxes=()):
     H = lambda text: m.track_en.sthash(text.encode())
     base, _ = m.track_en.parse((Path(m.xp_pack.FILES) / 'Tracks' / BASE / 'en').read_bytes())
     ents = [next(e for e in base if e['type'] == H('LevelProperties'))]
@@ -587,6 +599,8 @@ def entities(s, scale, nav, jumps, cameras, fog=None):
     for i in range(0, len(s[b'OBJI']), 60):
         if struct.unpack_from('<H', s[b'OBJI'], i+36)[0] == 0x65:
             spawn('Pickup', mul(xyz(s[b'OBJI'], i), scale))
+    for p in boxes:                         # those that move start here
+        spawn('Pickup', mul(p, scale))
     items = len(ents)-1
     for i, (start, end) in enumerate(jumps, 1):
         spawn('JumpLauncher', mul(start, scale), [(JUMP_TARGET, 6, f'JumpTarget{i}')])
@@ -628,7 +642,7 @@ def convert(job):
     nav, points = navigation(s, floors, scale, [(t, n) for t, n, k in faces if k == LOOP],
                              [(t, n) for t, n, k in faces if k not in NOT_FLOOR and n[1] > 0.3 and k not in OFFROAD])
     line = [mul(p, 1/scale) for p in points]
-    faces = pits(faces, line)
+    faces = pits(faces, line, [xyz(s[b'EPOI'], i) for i in range(0, len(s[b'EPOI']), 24)])
     faces += mkds_objects.walls(props, DONORS)
     level = next((p[1] for k, p, *_ in mkds_objects.rows(s) if k in (5, 0xE, 0xF)), None)
     if level is not None:
@@ -636,7 +650,8 @@ def convert(job):
     leaps = pad_jumps(faces, line, floors)
     if rom == 'ctgp' and source in RAMP_JUMPS:
         ramp, landing, under = RAMP_JUMPS[source]
-        leaps.append((add(line[ramp], (0, -under, 0)), add(line[landing], (0, 10, 0))))
+        lip = max(v[1] for f, n, k in faces if k == 7 and n[1] > 0.3 for v in f if math.dist(v[::2], line[ramp][::2]) < 250)
+        leaps.append((add(line[ramp], (0, -under, 0)), add(line[landing], (0, 15 + line[ramp][1] - under - lip, 0))))   # flies from the lip
     tris, grounds = [], [(1, 1, 0, 0)]
     for t, n, k in faces:
         if k == mkds_objects.MOVING:
@@ -670,7 +685,8 @@ def convert(job):
     fog = mkds_sky.fog(s, scale)
     sky = mkds_sky.write(folder, scale, out, name, colour, bool(fog))
     pkg += sky[0] if sky else m.write_sky(out, name, colour or 0x7F0F)
-    en, items = entities(s, scale, nav, cannons(s, kcl, line, floors) + leaps, cameras, fog)
+    en, items = entities(s, scale, nav, cannons(s, kcl, line, floors) + leaps, cameras, fog,
+                         [p.axes[0] for p in props if p.behaviour == mkds_objects.BOXES])
     (out / 'en').write_bytes(en)
     road = mkds_map.shape(folder.with_name(folder.name.replace('.carc.d', 'Tex.carc.d')))
     shape = turn = None

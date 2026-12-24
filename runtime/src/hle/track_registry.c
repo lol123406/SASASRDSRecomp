@@ -306,6 +306,8 @@ void hle_track_name_array_init(Cpu *c) { scan(); c->r[1] += (u32)s_nxp; O_020342
 
 int sasr_track_expansion_selected(void);
 void O_01FFB00C(Cpu *c);
+void O_02018E30(Cpu *c);
+void O_02019090(Cpu *c);
 
 /* Racer handling. A racer launched by a JumpLauncher (state +0xAD0: 1 registered, 2 flying) steers at its
  * target (+0xAD4 xyz) plus a quarter of the horizontal distance left, which lofts the flight. Fine for the
@@ -401,9 +403,12 @@ void hle_sky_place(Cpu *c)
  *   and after them, optional, 'TENV', count, count x {offset of a batch's texture matrix, width and height of its texture,
  *   angle, angle per frame (2^32 = a turn), frames}: pictures of the surroundings, looked up by the surface normal as the
  *   camera sees it (NNS_G3dFuncSbc_ENVMAP): the middle of the texture faces the camera, its edges lie at right angles.
+ *   last, optional, 'TURN', count, count x {offset of a batch's texture matrix, frames, frames x {rows 0 and 1 (s, t each),
+ *   row 3 (s, t)}}: textures that turn or change their size.
  * One frame per logic step; stops while the race is paused. */
 #define TANM_MAGIC   0x4D4E4154u
 #define TENV_MAGIC   0x564E4554u
+#define TURN_MAGIC   0x4E525554u
 #define VIEW_MATRIX  0x027E00F0u        /* NNS G3D camera matrix, 4 rows of 3 */
 #define LIST_SIZE    0x4B8u             /* tNd header: size of the display list that follows at +0x4BC */
 #define LIST_START   0x4BCu
@@ -431,6 +436,21 @@ static u32 anim_key(u32 keys, u32 n, u32 f)
     return keys + 12u * lo;
 }
 
+static void anim_surroundings(u32 list, u32 p, u32 n, u32 tick)
+{
+    for (u32 e = p; n--; e += 24u) {
+        u32 dst = list + rd32(e);
+        float w = (float)rd32(e + 4u) * 8.0f, h = (float)rd32(e + 8u) * 8.0f;       /* half the texture, 1/16 texels */
+        float turn = (float)(rd32(e + 12u) + rd32(e + 16u) * (tick % rd32(e + 20u))) * (6.2831853f / 4294967296.0f);
+        float cs = cosf(turn), sn = sinf(turn);
+        for (u32 r = 0; r < 3; r++) {
+            float x = (float)(s32)rd32(VIEW_MATRIX + 12u * r), y = -(float)(s32)rd32(VIEW_MATRIX + 12u * r + 4u);
+            wr32(dst + 12u * r, (u32)(s32)((x * cs + y * sn) * w));
+            wr32(dst + 12u * r + 4u, (u32)(s32)((y * cs - x * sn) * h));
+        }
+    }
+}
+
 void sasr_track_anim(u32 inst)
 {
     if (selected_expansion() < 0) return;
@@ -456,17 +476,18 @@ void sasr_track_anim(u32 inst)
         wr32(list + rd32(p + 4u), rd32(list + rd32(k + 8u)));
         p += 16u + 12u * n;
     }
-    if (!sasr_is_ram(p) || rd32(p) != TENV_MAGIC) return;
-    for (u32 n = rd32(p + 4u), e = p + 8u; n--; e += 24u) {
-        u32 dst = list + rd32(e);
-        float w = (float)rd32(e + 4u) * 8.0f, h = (float)rd32(e + 8u) * 8.0f;       /* half the texture, 1/16 texels */
-        float turn = (float)(rd32(e + 12u) + rd32(e + 16u) * (tick % rd32(e + 20u))) * (6.2831853f / 4294967296.0f);
-        float cs = cosf(turn), sn = sinf(turn);
-        for (u32 r = 0; r < 3; r++) {
-            float x = (float)(s32)rd32(VIEW_MATRIX + 12u * r), y = -(float)(s32)rd32(VIEW_MATRIX + 12u * r + 4u);
-            wr32(dst + 12u * r, (u32)(s32)((x * cs + y * sn) * w));
-            wr32(dst + 12u * r + 4u, (u32)(s32)((y * cs - x * sn) * h));
-        }
+    if (sasr_is_ram(p) && rd32(p) == TENV_MAGIC) {
+        u32 n = rd32(p + 4u);
+        anim_surroundings(list, p + 8u, n, tick);
+        p += 8u + 24u * n;
+    }
+    if (!sasr_is_ram(p) || rd32(p) != TURN_MAGIC) return;
+    u32 turns = rd32(p + 4u);
+    for (p += 8u; turns--; ) {
+        static const u8 at[6] = { 0, 4, 12, 16, 36, 40 };
+        u32 dst = list + rd32(p), frames = rd32(p + 4u), m = p + 8u + 24u * (tick % frames);
+        for (u32 k = 0; k < 6; k++) wr32(dst + at[k], rd32(m + 4u * k));
+        p += 8u + 24u * frames;
     }
 }
 
@@ -711,6 +732,21 @@ static void cannon_fly(u32 r, u32 vel, const s32 *aim, float *pitch)
     float cs = cosf(*pitch), sn = sinf(*pitch), x = d[0] / flat, z = d[2] / flat;
     float m[9] = { z, 0, -x, -x * sn, cs, -z * sn, x * cs, sn, z * cs };
     for (u32 k = 0; k < 9; k++) wr32(r + R_AXES + 4u * k, (u32)(s32)(m[k] * 4096.0f));
+}
+
+/* Item box: setup (box, place, comes back) and update. */
+void hle_item_box_setup(Cpu *c)
+{
+    s32 at[3];
+    for (u32 k = 0; k < 3; k++) at[k] = (s32)rd32(c->r[1] + 4u * k);
+    sasr_track_box_set(c->r[0], at);
+    O_02018E30(c);
+}
+
+void hle_item_box_update(Cpu *c)
+{
+    if (selected_expansion() >= 0) sasr_track_box_move(c->r[0], anim_clock());
+    O_02019090(c);
 }
 
 void hle_racer_handling(Cpu *c)

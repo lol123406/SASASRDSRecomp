@@ -55,6 +55,8 @@
 0x02031D88  hle_sky_place               # STRacing::SkyDomePreRender: skies of pack tracks stand still in the world
 # --- Scripted launches of pack tracks (runtime/src/hle/track_registry.c): cannons fly straight
 0x01FFB00C  hle_racer_handling          # racer handling update (racer, velocity out, matrix out)
+0x02018E30  hle_item_box_setup          # item box setup (box, place, comes back): which one follows a path
+0x02019090  hle_item_box_update         # item box update
 
 # --- Analog controls (runtime/src/hle/analog.c, sasr/analog.h): the human racer's steering and gas
 #     from the sticks/triggers, the right stick turns the race camera; every other call runs unchanged.

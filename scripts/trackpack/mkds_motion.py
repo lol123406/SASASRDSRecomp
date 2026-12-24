@@ -137,6 +137,11 @@ class WithSpeeds(Follower):
     def __init__(self, path, unit_speed, share):
         self.per, self.default = unit_speed / 100, unit_speed * share / 100
         super().__init__(path, self.default)
+        self.begin()
+
+    def begin(self, entry=0):
+        """SetupGroupFollowerWithSpeeds."""
+        self.setup(entry)
         self.a, self.b = self.of(self.origin), self.of(self.target)
         self.speed = self.a
 
@@ -150,6 +155,27 @@ class WithSpeeds(Follower):
         t = self.t if self.forward else 1 - self.t
         self.speed = self.a * (1 - t) + self.b * t
         return crossed
+
+
+@functools.lru_cache(maxsize=None)
+def box(path, percent):
+    """UpdateGroupItemBox -> (places of one round, None where the box is out of reach, {entry: step it is there})."""
+    f = WithSpeeds(path, 3.0, percent)
+    out, at, last = [], {0: 0}, len(path.points) - 1
+    while len(out) < 40000:
+        ends = not path.wraps and f.segment == path.count - 1 and f.forward
+        if f.advance():
+            if f.origin.kind:               # from here back to the start
+                f.begin()
+            if f.forward and not f.segment and (len(out) > 1 or path.count > 1):
+                break
+            if f.forward:
+                at.setdefault(f.segment, len(out))
+            elif ends:
+                at.setdefault(last, len(out))
+        x, y, z = f.curve
+        out.append(None if f.origin.flag and f.target.flag else (x, y + 16, z))
+    return tuple(out), at
 
 
 def turn(yaw, to, share):
@@ -774,7 +800,7 @@ def bats(shots, seed, whole, lanes, ahead, spread, slow, up, lean, delay, coast,
             continue
         state, left, rock, gain, left_side = 0, delay + r.randrange(max(delay // 16, 1)), r.uniform(0, 0x1FE0), 0, r.random() < 0.5
         k = 0
-        while t + k < whole and y < dive:
+        while t + k < whole and (state < 3 or y < dive):
             rock, gain = rock + gain, gain + 0x3C
             if rock >= 0x1FE0:
                 rock, gain, left_side = 0x1FE0, 0x3C - gain, not left_side

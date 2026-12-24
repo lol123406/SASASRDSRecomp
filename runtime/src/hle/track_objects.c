@@ -33,16 +33,17 @@
 #define OBJ_WORDS   44u
 #define MOST        160u
 
-enum { STILL, CARD, WATER, SWAY, FACE, PART, TRAIL, DUST };      /* PART hangs on the object whose hits it shares, TRAIL is left behind by it:
+enum { STILL, CARD, WATER, SWAY, FACE, PART, TRAIL, DUST, BOXES };      /* PART hangs on the object whose hits it shares, TRAIL is left behind by it:
  * parameters life (steps), head start, rise (fx20 per step squared), size from, to (fx12), pictures over its life; DUST: what the wheels throw up: effect,
- * pictures, half of the life it is for (0: all) */
+ * pictures, half of the life it is for (0: all); BOXES moves the item box that the game put at its first axis (fx32, world); its poses' height: how far
+ * the ground is below, in units of BOX_DROP */
 enum { SPHERE = 1, POST, BOX };
 enum { SPIN = 1, SOLID, BUMP, CRUSH };
 enum { DISC = 1, LOG, PLATE };
 enum { NEAR = 1, HAUNT, CHOMP, LINK, DIVE, SUN, SHOT };  /* motion starts as the player comes near; follows the player; chases it; its
  * chain; starts where a racer falls into the water; waits for racers on its way (parameters: the steps at which); starts as the sun
  * reaches a step */
-enum { KNOCKED = 1, FLAT, BROKEN, HEAD, GONE };
+enum { KNOCKED = 1, FLAT, BROKEN, HEAD, GONE, WOBBLE };
 
 #define UNIT 1.6f                       /* world units per MKDS unit */
 #define TURN (6.2831853f / 65536.0f)
@@ -55,6 +56,7 @@ enum { KNOCKED = 1, FLAT, BROKEN, HEAD, GONE };
 #define HIT_X  68u                      /* last parameters: loading the track clears them */
 #define HIT_Z  72u
 #define BEGAN  64u                      /* NEAR: the step the motion started (0: waits); HAUNT: how far it has faded in */
+#define WOBBLES 25u                     /* steps a bumper wobbles for */
 #define SEEN   60u                      /* HAUNT: the camera's direction when it appeared */
 
 /* The camera's right hand on the ground plane: cards turn about their vertical only (MKDS 0x020E6CBC). */
@@ -152,6 +154,12 @@ static int after_hit(u32 o, u32 who, u32 tick, Pose *p)
 {
     u32 at = rd32(who + HIT_AT), fate = rd32(o + 88u) >> 8, back = rd32(o + 56u), k = tick - at;
     if (!at || !fate || (back && k >= back + 64u)) return 1;
+    if (fate == WOBBLE) {               /* CollideKartWithBound */
+        float a = k < WOBBLES ? (0.25f - 0.01f * (float)k) * sinf((float)k * 0.3926991f) : 0;
+        p->wide *= 1.0f - a;
+        p->high *= 1.0f + a;
+        return 1;
+    }
     float f = (float)k, whole = back && k >= back ? (float)(k - back) / 64.0f : 1.0f;
     if (fate == HEAD) {
         float low = (float)(s32)rd32(o + 60u) / 4096.0f, fall = 0.125f * UNIT * f * f;
@@ -314,7 +322,7 @@ static void heat(u32 tick)
     s_hot_tick = tick;
     u32 t = s_file + LIST_START + rd32(s_file + TOBJ_MARK + 4u), n = rd32(t + 12u), o = t + 16u + 8u * rd32(t + 8u);
     for (; n-- && s_nhot < MOST; o += 4u * OBJ_WORDS) {
-        if (rd32(o) == PART) continue;
+        if (rd32(o) == PART || rd32(o) == BOXES) continue;
         u32 hit = rd32(o + 88u), at = rd32(o + HIT_AT), back = rd32(o + 56u);
         move_floor(t, o, tick);
         if (rd32(o + 120u) && s_nride < 32u) {
@@ -323,7 +331,7 @@ static void heat(u32 tick)
             for (u32 i = 0; i < 3; i++) q->size[i] = (float)(s32)rd32(o + 124u + 4u * i) / 4096.0f;
             s_nride += (u32)(frame_at(t, o, tick - 1u, &q->was) && frame_at(t, o, tick, &q->is));
         }
-        if (!(hit & 15u) || (at && hit >> 8 && (!back || tick - at < back + 64u))) continue;
+        if (!(hit & 15u) || (at && hit >> 8 && hit >> 8 != WOBBLE && (!back || tick - at < back + 64u))) continue;
         Pose p, q;
         if (!pose_at(t, o, tick, &p)) continue;
         Hot *h = &s_hot[s_nhot++];
@@ -472,7 +480,10 @@ int sasr_track_objects_touch(u32 r, u32 tick, int proof, float *nx, float *nz)
         if (proof != 1) sasr_track_sounds_touch((h->o - s_first) / (4u * OBJ_WORDS), r, tick, proof == 2);
         u32 does = h->does;
         if (does == CRUSH) does = h->down && dy < 0 && 5 * (dx * dx + dz * dz) < 4 * dy * dy ? SPIN : SOLID;
-        if (rd32(h->o + 88u) >> 8 && (does != SOLID || v > 3 * UNIT * 4096.0f || proof)) {      /* gives way */
+        if (rd32(h->o + 88u) >> 8 == WOBBLE) {
+            u32 at = rd32(h->o + HIT_AT);
+            if (!at || tick - at >= WOBBLES) wr32(h->o + HIT_AT, tick ? tick : 1u);
+        } else if (rd32(h->o + 88u) >> 8 && (does != SOLID || v > 3 * UNIT * 4096.0f || proof)) {      /* gives way */
             wr32(h->o + HIT_AT, tick ? tick : 1u);
             wr32(h->o + HIT_X, v > 0 ? (u32)(s32)(vx / v * 4096.0f) : 0);
             wr32(h->o + HIT_Z, v > 0 ? (u32)(s32)(vz / v * 4096.0f) : 0);
@@ -758,6 +769,56 @@ static int put(u32 file, u32 list, u32 pieces, u32 piece, u32 room, const s32 *m
     return 1;
 }
 
+/* The game's item boxes (setup 0x02018E30, update 0x02019090) that follow a path. */
+#define BOX_BASE 0x74u                  /* where it is, without its bobbing: what a racer has to come near */
+#define BOX_SPOT 0x4Cu                  /* scene instance of the mark on the ground below: place +0x10, axes +0x28 */
+#define BOX_GONE 0x84u                  /* steps until it is back */
+#define BOX_DROP (64.0f * UNIT)
+static struct { u32 obj; s32 at[3]; } s_box[64];
+static u32 s_nbox;
+
+/* The game sets up a box: at = the place its track names, which it puts on the ground. */
+void sasr_track_box_set(u32 obj, const s32 *at)
+{
+    u32 i = 0;
+    while (i < s_nbox && s_box[i].obj != obj && memcmp(s_box[i].at, at, sizeof s_box[i].at)) i++;
+    if (i == 64u) { memmove(s_box, s_box + 1, 63u * sizeof s_box[0]); i = 63u; }
+    if (i == s_nbox) s_nbox++;
+    s_box[i].obj = obj;
+    memcpy(s_box[i].at, at, sizeof s_box[i].at);
+}
+
+/* Before a box's update. */
+void sasr_track_box_move(u32 obj, u32 tick)
+{
+    if (!ready(tick)) return;
+    u32 i = 0, o = s_first, end = s_first + 4u * OBJ_WORDS * s_objects;
+    while (i < s_nbox && s_box[i].obj != obj) i++;
+    if (i == s_nbox) return;
+    for (; o < end; o += 4u * OBJ_WORDS) if (rd32(o) == BOXES && (s32)rd32(o + 20u) == s_box[i].at[0] && (s32)rd32(o + 24u) == s_box[i].at[1] && (s32)rd32(o + 28u) == s_box[i].at[2]) break;
+    if (o == end) return;
+    Pose p;
+    s32 m[9] = { 4096, 0, 0, 0, 4096, 0, 0, 0, 4096 }, at[3];
+    int there = pose_at(s_table, o, tick, &p);
+    if (there) { at[0] = (s32)(p.x * 4096.0f); at[1] = (s32)(p.y * 4096.0f); at[2] = (s32)(p.z * 4096.0f); }
+    else { at[0] = s_box[i].at[0]; at[1] = s_box[i].at[1] - (20000 << 12); at[2] = s_box[i].at[2]; }       /* out of reach and sight */
+    s32 gone = (s32)rd32(obj + BOX_GONE);
+    if (gone == 59 && getenv("SASR_LOG_HITS")) SLOG_I("objects: moving item box %u taken at %.0f %.0f %.0f", i, at[0] / 4096.0, at[1] / 4096.0, at[2] / 4096.0);
+    for (u32 k = 0; k < 3; k++) {
+        if (gone) wr32(obj + 4u + 4u * k, rd32(obj + 4u + 4u * k) + (u32)(at[k] - (s32)rd32(obj + BOX_BASE + 4u * k)));   /* it shows before it is back */
+        wr32(obj + BOX_BASE + 4u * k, (u32)at[k]);
+    }
+    u32 spot = rd32(obj + BOX_SPOT);
+    if (!sasr_is_ram(spot)) return;
+    if (there) {
+        at[1] -= (s32)(p.high * BOX_DROP * 4096.0f);
+        p.wide = p.high = p.deep = 1.0f;
+        turned(&p, m);
+    }
+    for (u32 k = 0; k < 3; k++) wr32(spot + 16u + 4u * k, (u32)at[k]);
+    for (u32 k = 0; k < 9; k++) wr32(spot + 40u + 4u * k, (u32)m[k]);
+}
+
 void sasr_track_objects(u32 file, u32 tick)
 {
     if (rd32(file + TOBJ_MARK) != TOBJ_MAGIC) return;
@@ -778,6 +839,7 @@ void sasr_track_objects(u32 file, u32 tick)
     for (u32 i = 0; i < 9; i++) face[i] = (float)(s32)rd32(VIEW_MATRIX + 12u * (i % 3u) + 4u * (i / 3u)) / 4096.0f;
     for (u32 n = 0, o = first; n < nobj; n++, o += 4u * OBJ_WORDS) {
         u32 kind = rd32(o), piece = rd32(o + 4u);
+        if (kind == BOXES) continue;
         s32 m[12], p[6];                /* rows x, y, z, then the position */
         for (u32 i = 0; i < 9; i++) m[i] = (s32)rd32(o + 20u + 4u * i);
         for (u32 i = 0; i < 3; i++) m[9 + i] = (s32)rd32(o + 8u + 4u * i);

@@ -173,7 +173,10 @@ built-in menus: regenerate.)
     (`inst_draw_tagged`, fidelity.c); it stops with the pause. Swapped textures get an empty batch each, so the game's remap
     fills in their VRAM parameters.
   - Checked: tracks without animations are pixel-identical to the old pack; cloud drift equals the real game's (Luigi Circuit).
-    Not seen on camera: Frappe Snowland's water, Sky Garden's jump pads. CTGP: 11 turning/resizing textures stay still.
+    Not seen on camera: Frappe Snowland's water, Sky Garden's jump pads.
+  - Turning, flipping textures (2026-12-24, host-verified; 9 in CTGP 3D, 4A, 51, 60, 61, 7C, 84: windmill, fans, propellers, moon, a walking Koopa, lava,
+    a leaping fish): `_turns` bakes the whole matrix (Maya, 0x01FF9828: turns about the middle of the texture) per frame into a table 'TURN' after
+    'TENV'; their vertices keep MKDS's own texture coordinates. An older app ignores the table and leaves them still.
   - `tw_sea` (Delfino Square) and `hyu_ike1` (Banshee Boardwalk) are in the files but not in the course models. The seas there are map objects.
   - DeSmuME runs need a ROM file name not used before: a save under the old name changes the menus.
 - **Map objects, first part: scenery and water (2026-12-22, host-verified; app and packs must be updated together):**
@@ -274,11 +277,23 @@ built-in menus: regenerate.)
   - *Songs* (`mkds_music.py`): CTGP's own 32 are sequences 76-107 of its sdat; course n (>= 0x37) -> sequence byte at arm9 image offset 0x1715D9 + n.
     Levels measured like the retail songs. Every pack writes the same ssr.sdat (96 sequences, limit 128).
   - *Ramps*: many CTGP courses run flat road on under a slope; `uncross(ramps=True)` cuts it there (racers drove through the ramp).
+    2026-12-24: also under gentle slopes, sloping floors and ramps whose foot sinks into the road, down to 45 units below (user: Coconut Mall 6C
+    could not be finished; 78 and 4C had the same). One floor lying under a whole building is halved if it would break into over 100 pieces.
   - *Fall planes over a road* (Animal Crossing 66 / 6F / 70 / 71): `clear_roofs` takes those parts away.
   - *Large faces*: the game misses floors where a large sloped face lies below (Hyrule Circuit 6B: racers fell through the landing).
     `BIGGEST` 2500 -> 1500 fixes it, all packs, 8 % more triangles.
   - *Pyrenean Harbour (67)*: its route heights are wrong; `navigation` follows the road instead when most points are off it.
-  - *Beta Nokonoko (4C), 5E*: racers go under the steep boost ramp before the hole; jumps scripted (`RAMP_JUMPS`).
+  - *Beta Nokonoko (4C), 5E*: racers go under the steep boost ramp before the hole; jumps scripted (`RAMP_JUMPS`). The flight starts at the ramp's lip, so the
+    target is lowered by the lip's height above the launcher (without it: 80 units too high and 330 too far at Mushroom Gorge).
+  - *Moving item boxes* (kind 0xC9, 78 on 15 courses; 2026-12-24): real `Pickup` entities. The converter gives each a start of its own on level ground and an object
+    `BOXES` with that place in its axes and the way as its motion (`mkds_motion.box`, UpdateGroupItemBox). `hle_item_box_setup` (0x02018E30) notes which box starts
+    where, `hle_item_box_update` (0x02019090) writes base +0x74 and the ground mark (instance at +0x4C: place +0x10, axes +0x28) before the game's own update,
+    which does the pick-up, bobbing and return. New overrides: run `recomp/recomp.py` before building.
+  - *Bumpers* (0x1A8, `cream` 0x1B4 on 7E and 49, 0x1B5): bump and wobble (fate `WOBBLE`), stand along the ground's normal; four of Waluigi Pinball's go round on a path.
+    Left out: the cream splat on the player's screen.
+  - *Once-through of all 107 (2026-12-24)*, found and fixed: the pinball stood 40 units too low (its radius), bats of 46 / 69 vanished at once (height limit only holds as
+    they climb away), no ground shadows for cars, rocks, pendulums and the big fish, `pits` killed Bowser Castle's lower road (side routes count now).
+    Not in MKDS either: 0x139 (seagulls, Yoshi Circuit); 0x2, 0x8, 0xA are Lakitu and sounds. Goombas on 4F are half in the ground there too.
   - AI racers often fall off courses without walls (SNES Rainbow Road 56, Goomba Lake 58), as on the retail Rainbow Road: they push
     each other off. The game's own behaviour (user, 2026-12-23): leave it.
 - **Environment maps (2026-12-23):** Environment Map Cave (52) and shiny parts of 37, 40, 48, 4A, 51, 57, 5F look their texture up by the

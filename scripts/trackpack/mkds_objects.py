@@ -22,12 +22,13 @@ from mmkr_convert import FX, mul
 
 MAGIC = 0x34424F54          # 'TOB4'
 MARK = 0x41C                # tNd header: magic, offset of the table in the list (last material entry, never used)
-STILL, CARD, WATER, SWAY, FACE, PART, TRAIL, DUST = range(8)   # track_objects.c; FACE turns to the camera on every axis, PART hangs on its
-# owner, TRAIL is left behind by it, DUST is any number of particles off the wheels (parameters: effect, pictures, half of the life)
+STILL, CARD, WATER, SWAY, FACE, PART, TRAIL, DUST, BOXES = range(9)   # track_objects.c; FACE turns to the camera on every axis, PART hangs on its
+# owner, TRAIL is left behind by it, DUST is any number of particles off the wheels (parameters: effect, pictures, half of the life),
+# BOXES moves the game's own item box that starts at its first axis
 DUST_MOST = 48              # particles at once
 SPHERE, POST, BOX = 1, 2, 3             # hit shapes: radius; radius and half height; half sizes along the object's axes
 SPIN, SOLID, BUMP, CRUSH = 1, 2, 3, 4   # what they do to a racer; CRUSH spins those below it and stops the others
-KNOCKED, FLAT, BROKEN, HEAD, GONE = 1, 2, 3, 4, 5       # what becomes of the object, for Hit.back steps (0: for good)
+KNOCKED, FLAT, BROKEN, HEAD, GONE, WOBBLE = range(1, 7)  # what becomes of the object, for Hit.back steps (0: for good)
 Hit = namedtuple('Hit', 'shape does fate back size lift aside ahead', defaults=(0, 0))
 # size, lift (centre above the position), aside and ahead (centre along the object's own x and z): MKDS units
 DISC, LOG, PLATE = 1, 2, 3              # what carries racers: (radius), (radius, y from, to), (half width, z from, to), its own axes
@@ -120,6 +121,10 @@ def collect(folder, s, donors, faces=(), falls=()):
                     out.append(Prop(kind, f'{name}_water{part}', WATER, (pos[0], (high + low) / 2, pos[2]), flat, 0,
                                     (radius, (high - low) / 2, angle, frames, up, down)))
         else:
+            if kind == 0xC9 and 0 <= path < len(ways):
+                out += moving_box(kind, ways[path], param, ground, [p.axes[0] for p in out if p.behaviour == BOXES]
+                                  + [q for k, q, *_ in rows(s) if k == 0x65])
+                continue
             made = [p for p in hazard(kind, pos, rot, size, ways[path] if 0 <= path < len(ways) else None, param, n,
                                       sizes(donors).get(kind, (0, (0, 0, 0))), ways, ground) if not p.file or p.file in mkds_sparks.SPARKS or has(p.file)]
             heard = {f: next(p for p in made if p.file == f) for f in {p.file for p in made}}
@@ -127,6 +132,43 @@ def collect(folder, s, donors, faces=(), falls=()):
     out += splashes(folder, s, falls)
     out = [q for p in out for q in rig(p, folder)]
     return out + [q for p in out for q in shadow(p, ground, s)]
+
+
+DROP = 64       # the ground's distance below a moving box, per unit of its pose's height
+
+
+def moving_box(kind, path, param, ground, taken):
+    """An item box that follows a path. The game puts its own box on the ground below a start of our choice, by which the port then
+    knows it: apart from the others (taken)."""
+    places, at = mo.box(path, param[0])
+    step = min(6, len(places))
+    poses, starts, floor = [None] * len(places), [], None
+    for i in range(0, len(places), step):
+        if not places[i]:
+            continue
+        x, y, z = places[i]
+        got = ground(x, y + 10, z)
+        if got and y - got[0] < 300:
+            floor = got
+            if y - got[0] < 60:
+                starts.append((x, got[0] + 3, z, got[1][1] > 0.9))
+        h, n = floor if got and y - got[0] < 300 else (y - 300, (0, 1, 0))
+        tilt = n[1] < 0.999
+        poses[i] = mo.pose(x, y, z, math.degrees(math.atan2(n[0], n[2])) if tilt else 0, math.degrees(math.acos(min(n[1], 1))) if tilt else 0,
+                           high=(y - h) / DROP)
+    if not starts:
+        raise ValueError('a moving item box without ground')
+    apart = lambda p: min((math.dist(p[:3], q) for q in taken), default=100)
+    start = max(starts, key=lambda p: (p[3], min(apart(p), 80)))[:3]        # level ground first
+    while start in taken:
+        start = (start[0], start[1] + 0.5, start[2])
+    return [Prop(kind, '', BOXES, (0, 0, 0), [start, (0, 0, 0), (0, 0, 0)], 0, poses=poses, first=-at.get(param[4], 0), step=step)]
+
+
+def upright(n, size):
+    """Rows of the matrix that stands a thing on ground with this normal."""
+    side = mo.unit(cross(n, (0, 0, 1)))[0]
+    return [mul(v, k) for v, k in zip((side, n, cross(side, n)), size)]
 
 
 def dust(effects, far):
@@ -207,11 +249,27 @@ class Ground:
 
 # kind -> (file, width of the shadow (0: twice the hit shape), opacity); func_020e53ac's callers
 SHADOWS = {0x1A3: ('move_tree', 0x54666 / FX, 14), 0x199: ('choropu', 0, 16), 0x19B: ('pukupuku', 0, 16), 0x1B0: ('IronBall', 80, 28),
-           0x193: ('dossun', 60, 16), 0x198: ('mkd_ef_bubble', 0, 13)}
+           0x193: ('dossun', 60, 16), 0x198: ('mkd_ef_bubble', 0, 13),
+           0x192: ('rock', 56, 16), 0x1B1: ('rock2', 56, 16), 0x13C: ('bakubaku', 200, 16)}
 
 
 def shadow(p, ground, s):
     """The dark spot on the ground below something that jumps or moves."""
+    spot = lambda dark, poses, axes: p._replace(file=f'obj_shadow@{dark}', behaviour=STILL, axes=axes, variant=0, params=(), poses=poses, hit=None,
+                                                owner=0, flip=0, sounds=())
+    if p.hit and (p.kind in VEHICLES or p.kind == 0xCF):        # as long and wide as they are: below them on their way, below the bob
+        poses, last = [], None
+        for i, k in enumerate(p.poses):
+            if p.kind in VEHICLES:
+                last = mo.pose(k[0], k[1] + 1.6, k[2], *k[3:])
+            elif not i % p.step:
+                x, y, z = (a + b for a, b in zip(p.pos, k))
+                got = ground(x, y, z)
+                last = got and mo.pose(k[0], got[0] + 1.6 - p.pos[1], k[2])
+            poses.append(last)
+        if any(poses):
+            yield spot(16, poses, [mul(a, 2.7 * v / 10 / math.hypot(*a)) for a, v in zip(p.axes, (p.hit.size[0], 5, p.hit.size[2]))])
+        return
     file, wide, dark = SHADOWS.get(p.kind, (None, 0, 0))
     if not file or not p.poses or not (p.file == file or p.kind == 0x1A3 and p.behaviour == CARD):
         return
@@ -233,8 +291,7 @@ def shadow(p, ground, s):
         poses.append(mo.pose(x - p.pos[0], h + 1.6 - p.pos[1], z - p.pos[2], math.degrees(math.atan2(n[0], n[2])) if n[1] < 0.999 else 0,
                              math.degrees(math.acos(min(n[1], 1))) if n[1] < 0.999 else 0, wide=share) if share > 0.02 else None)
     if any(poses):
-        yield p._replace(file=f'obj_shadow@{dark}', behaviour=STILL, axes=mo_scale(wide / 10), variant=0, params=(), poses=poses, hit=None,
-                         owner=0, sets=None, flip=0, sounds=())
+        yield spot(dark, poses, mo_scale(wide / 10))
 
 
 def skeleton(folder, file):
@@ -388,11 +445,20 @@ def hazard(kind, pos, rot, size, path, param, n, group, ways, ground=lambda *p: 
     if kind in (0x1B0, 0x1B3) and (path or kind == 0x1B3):
         big = 4                         # data_02167974
         poses, first = mo.ball(path, param, [], n) if path else (None, 0)
-        return [prop('IronBall', FACE, zero if path else (pos[0], pos[1] + 40, pos[2]), mo_scale(big), poses=poses, first=first, step=3,
+        return [prop('IronBall', FACE, (0, 40, 0) if path else (pos[0], pos[1] + 40, pos[2]), mo_scale(big), poses=poses, first=first, step=3,
                      hit=Hit(SPHERE, SPIN, 0, 0, (40, 0, 0), 0) if path else None)]
     if kind == 0x1A8:
-        return [prop('bound', STILL, pos, turned(rot, size), poses=[mo.pose(texture=k // 15) for k in range(30)], step=15,
-                     hit=Hit(POST, BUMP, 0, 0, (10 * size[0], 10 * size[1], 0), 10 * size[1]))]
+        got = ground(pos[0], pos[1] + 20, pos[2])       # pictures: 0 at rest, one a step of bound.nsbtp on the way along a path
+        poses = [mo.pose(texture=0)] * 2
+        if path:
+            f, poses = mo.Follower(path, 3), []
+            while not (f.advance() and not f.segment and f.forward):
+                poses.append(mo.pose(*f.curve, texture=1 + (len(poses) % 60) // 15))
+        return [prop('bound', STILL, zero if path else pos, upright(got[1] if got else (0, 1, 0), size), poses=poses, step=5 if path else 1,
+                     hit=Hit(POST, BUMP, WOBBLE, 0, (10 * size[0], 10 * size[1], 0), 10 * size[1]))]
+    if kind in (0x1B4, 0x1B5):
+        return [prop('cream' if kind == 0x1B4 else 'berry', STILL, pos, turned(rot, size),
+                     hit=Hit(POST, BUMP, WOBBLE, 0, (10 * size[0], 10 * size[1], 0), 10 * size[1]))]
     if kind == 0x1AF:
         axes = turned(rot, (1, 1, 1))
         return [prop('fireball2', FACE, pos, poses=p, first=f, step=max(2, len(p) // 40), hit=Hit(SPHERE, SPIN, 0, 0, (15, 0, 0), 0))
