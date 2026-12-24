@@ -135,7 +135,10 @@ typedef struct {
     u32 *tex_off;            /* resource offset of each texture (forest-relative, this forest only) */
     int tex_base;            /* first texture of this forest */
     int tree;
+    int only_tree;           /* racers: the tree to keep, with its skeleton; -1 = all, static */
+    Arr skin;
     u16 cur_branch;
+    u32 cur_mesh;            /* mesh of the primitive being flattened (bone table) */
 } Ctx;
 
 static int find_tex(Ctx *c, u32 res)
@@ -158,32 +161,90 @@ u32 sasr_sthash(const char *s)
     return h;
 }
 
+static void unit_s8(const float v[3], s8 o[4])
+{
+    float l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    for (int k = 0; k < 3; k++) o[k] = (s8)lrintf(l > 0.0f ? v[k] * 127.0f / l : k == 1 ? 127.0f : 0.0f);
+    o[3] = 0;
+}
+
+/* Bones and normals of a racer's primitive. Skinned streams (flag 0x200) keep positions, normals,
+ * 4 weights and 4 bone indices per vertex in the sif, in the tree's default pose (checked on all 13
+ * racers: the inverse bind matrices are the inverse default pose); the bones' branches are in the
+ * mesh (+0x18 count, +0x1C u32 table). Others hang on their branch. Fills p (count x 3) if skinned. */
+static int add_skin(Ctx *c, u32 so, u32 count, u32 fl, const Aff *W, float *p, const u8 *vd, u32 stride)
+{
+    Rd *r = &c->r;
+    SasrFoSkin *S = arr_add(&c->skin, count);
+    if (!S) { r->bad = 1; return 0; }
+    if (!(fl & 0x200)) {
+        for (u32 i = 0; i < count; i++) {
+            float n[3] = { 0, 0, 0 }, w[3];
+            if (fl & 2) memcpy(n, vd + i * stride + 12, 12);
+            for (int k = 0; k < 3; k++) w[k] = W->m[k][0] * n[0] + W->m[k][1] * n[1] + W->m[k][2] * n[2];
+            unit_s8(w, S[i].n);
+            memset(S[i].b, 0, 4); memset(S[i].w, 0, 4);
+            S[i].b[0] = (u8)c->cur_branch; S[i].w[0] = 255;
+        }
+        return 1;
+    }
+    u32 po = r32(r, so + 0x14), wo = r32(r, so + 0x18), bo = r32(r, so + 0x1C), ps = (fl & 2) ? 0x20u : 0x10u;
+    u32 nb = r32(r, c->cur_mesh + 0x18), bt = r32(r, c->cur_mesh + 0x1C);
+    r32(r, po + (count - 1) * ps + ps - 4); r32(r, wo + (count - 1) * 16 + 12); r32(r, bo + (count - 1) * 4);
+    if (r->bad || !po || !wo || !bo || !bt) { r->bad = 1; return 0; }
+    for (u32 i = 0; i < count; i++) {
+        float n[3] = { 0, 0, 0 }, w[4], sum = 0.0f;
+        for (u32 k = 0; k < 3; k++) { p[3 * i + k] = rf(r, po + i * ps + 4 * k); if (fl & 2) n[k] = rf(r, po + i * ps + 16 + 4 * k); }
+        unit_s8(n, S[i].n);
+        for (u32 k = 0; k < 4; k++) { w[k] = rf(r, wo + 16 * i + 4 * k); if (!(w[k] > 0.0f)) w[k] = 0.0f; sum += w[k]; }
+        int left = 255, top = 0;
+        for (int k = 0; k < 4; k++) {
+            u32 b = r->d[r->b + bo + 4 * i + (u32)k];
+            S[i].b[k] = 0;
+            if (w[k] > 0.0f) {
+                u32 br = b < nb ? r32(r, bt + 4 * b) : ~0u;
+                if (br > 255u) { r->bad = 1; return 0; }
+                S[i].b[k] = (u8)br;
+            }
+            S[i].w[k] = sum > 0.0f ? (u8)lrintf(w[k] / sum * 255.0f) : k ? 0 : 255;
+            left -= S[i].w[k];
+            if (S[i].w[k] > S[i].w[top]) top = k;
+        }
+        S[i].w[top] = (u8)(S[i].w[top] + left);
+    }
+    return 1;
+}
+
 static void add_prim(Ctx *c, u32 po, u32 mi, const Aff *W, s16 lod, u8 entry, const char *branch)
 {
     Rd *r = &c->r;
     u32 mat = r32(r, po + 0x88), nidx = r32(r, po + 0x8C), io = r32(r, po + 0x90), so = r32(r, po + 0x98);
     if (r->bad || !so || nidx < 3) return;
     u32 stride = r16(r, so + 8), count = r32(r, so + 0xC), data = r32(r, so + 0x10), fl = r32(r, so + 0x2C);
-    if (fl & 0x200) { c->M->nskipped++; return; }          /* skinned: not yet */
-    if (stride < 12 || !count || count > 65536) { r->bad = 1; return; }
-    const u8 *vd = gptr(r, data, (count - 1) * stride + 12);
+    int skinned = (fl & 0x200) != 0, rig = c->only_tree >= 0;
+    if (skinned && !rig) { c->M->nskipped++; return; }
+    u32 head = skinned ? 0 : 12 + ((fl & 2) ? 12 : 0);      /* position and normal; skinned streams keep them in the sif */
+    if (!stride || stride < head || !count || count > 65536) { r->bad = 1; return; }
+    const u8 *vd = gptr(r, data, count * stride);
     const u8 *id = gptr(r, io, nidx * 2);
     if (r->bad) return;
-    u32 coff = 12 + ((fl & 2) ? 12 : 0), uvoff = coff + ((fl & 8) ? 4 : 0);
+    u32 coff = head, uvoff = coff + ((fl & 8) ? 4 : 0);
     if (((fl & 8) && coff + 4 > stride) || ((fl & 0x10) && uvoff + 8 > stride)) { r->bad = 1; return; }
     u32 vfirst = c->vtx.n;
     SasrFoVtx *v = arr_add(&c->vtx, count);
     u16 *ix = arr_add(&c->idx, nidx);
     SasrFoPrim *P = arr_add(&c->prim, 1);
     if (!v || !ix || !P) { r->bad = 1; return; }
+    float *sp = skinned ? malloc(count * 12u) : NULL;
+    if ((skinned && !sp) || (rig && !add_skin(c, so, count, fl, W, sp, vd, stride))) { free(sp); r->bad = 1; return; }
     float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
     for (u32 i = 0; i < count; i++) {
         const u8 *s = vd + i * stride;
         float p[3];
-        memcpy(p, s, 12);
+        if (sp) memcpy(p, sp + 3 * i, 12); else memcpy(p, s, 12);
         float w[3];
         for (int k = 0; k < 3; k++) {
-            w[k] = W->m[k][0] * p[0] + W->m[k][1] * p[1] + W->m[k][2] * p[2] + W->m[k][3];
+            w[k] = sp ? p[k] : W->m[k][0] * p[0] + W->m[k][1] * p[1] + W->m[k][2] * p[2] + W->m[k][3];
             if (w[k] < lo[k]) lo[k] = w[k];
             if (w[k] > hi[k]) hi[k] = w[k];
         }
@@ -193,6 +254,7 @@ static void add_prim(Ctx *c, u32 po, u32 mi, const Aff *W, s16 lod, u8 entry, co
         if (fl & 0x10) { memcpy(&v[i].u, s + uvoff, 4); memcpy(&v[i].v, s + uvoff + 4, 4); }
         else v[i].u = v[i].v = 0.0f;
     }
+    free(sp);
     for (u32 i = 0; i < nidx; i++) {
         u16 k = (u16)(id[2 * i] | id[2 * i + 1] << 8);
         if (k >= count) { r->bad = 1; return; }
@@ -250,6 +312,7 @@ static void add_mesh(Ctx *c, u32 mo, const Aff *W, s16 lod, u8 entry, const char
     Rd *r = &c->r;
     u32 n = r32(r, mo + 0x10), l = r32(r, mo + 0x14);
     if (n > 4096) { r->bad = 1; return; }
+    c->cur_mesh = mo;
     for (u32 i = 0; i < n && !r->bad; i++) add_prim(c, r32(r, l + 4 * i), i, W, lod, entry, branch);
 }
 
@@ -363,6 +426,82 @@ static int parse_anim(Ctx *c, u32 to, u32 nb, const Aff *W, u32 T, u32 R, u32 S)
     return first;
 }
 
+/* The branches of a racer's tree: names, parents, default pose (sasr_forest_bind). */
+static void keep_skeleton(Ctx *c, u32 bl, u32 nb, const Aff *W)
+{
+    Rd *r = &c->r;
+    SasrForestModel *M = c->M;
+    if (nb > 256 || M->br_hash) { r->bad = 1; return; }
+    M->br_hash = calloc(nb ? nb : 1u, sizeof *M->br_hash);
+    M->br_parent = malloc((nb ? nb : 1u) * sizeof *M->br_parent);
+    M->br_world = malloc((nb ? nb : 1u) * 12u * sizeof *M->br_world);
+    if (!M->br_hash || !M->br_parent || !M->br_world) { r->bad = 1; return; }
+    M->nbranch = (int)nb;
+    for (u32 i = 0; i < nb; i++) {
+        u32 bo = r32(r, bl + 4 * i);
+        u16 p = r16(r, bo);
+        M->br_hash[i] = sasr_sthash(rstr(r, r32(r, bo + 0xC)));
+        M->br_parent[i] = p < i ? (s16)p : -1;          /* parents come before their children */
+        memcpy(M->br_world + 12 * i, W[i].m, sizeof W[i].m);
+    }
+}
+
+static int node_of(const SasrForestModel *m, const u32 *hash, int n, int branch)
+{
+    for (int k = 0; k < n; k++) if (hash[k] == m->br_hash[branch]) return k;
+    return -1;
+}
+
+/* The DS node a branch without its own follows: the nearest one above it. With none above, the
+ * nearest below: the DS rigs drop the pelvis and waist, and their root stays on the ground while the
+ * hips and the chest move. */
+static int node_near(const SasrForestModel *m, const u32 *hash, int n, int branch)
+{
+    for (int b = branch, g = m->nbranch; b >= 0 && g-- > 0; b = m->br_parent[b]) {
+        int k = node_of(m, hash, n, b);
+        if (k >= 0) return k;
+    }
+    int best = -1, depth = m->nbranch;
+    for (int i = 0; i < m->nbranch; i++) {
+        int k = node_of(m, hash, n, i), d = 0, b = i;
+        if (k < 0) continue;
+        while (b >= 0 && b != branch && d < depth) { b = m->br_parent[b]; d++; }
+        if (b == branch && d < depth) { best = k; depth = d; }
+    }
+    return best >= 0 ? best : 0;                    /* node 0 = the DS root */
+}
+
+int sasr_forest_bind(SasrForestModel *m, const u32 *hash, int n, float unit)
+{
+    if (!m->skin || m->nbone || n < 1 || n > 31) return 0;
+    u8 *map = malloc((size_t)(m->nbranch ? m->nbranch : 1));
+    m->bone = calloc((size_t)n, 12u * sizeof *m->bone);
+    if (!map || !m->bone) { free(map); free(m->bone); m->bone = NULL; return 0; }
+    int found = 0;
+    for (int k = 0; k < n; k++) for (int j = 0; j < 3; j++) m->bone[12 * k + 5 * j] = unit;     /* no such branch: the origin */
+    for (int i = 0; i < m->nbranch; i++) {
+        int node = node_of(m, hash, n, i);
+        if (node >= 0) {
+            Aff W, I;
+            memcpy(W.m, m->br_world + 12 * i, sizeof W.m);
+            I = aff_inv(&W);
+            for (int j = 0; j < 12; j++) m->bone[12 * node + j] = (&I.m[0][0])[j] * unit;
+            found++;
+        } else node = node_near(m, hash, n, i);
+        map[i] = (u8)node;
+    }
+    for (u32 i = 0; i < m->nvtx; i++) {
+        SasrFoSkin *S = &m->skin[i];
+        for (int k = 0; k < 4; k++) S->b[k] = S->w[k] && S->b[k] < m->nbranch ? map[S->b[k]] : 0;
+        for (int k = 1; k < 4; k++)                     /* bones that now move together */
+            for (int j = 0; j < k && S->w[k]; j++)
+                if (S->w[j] && S->b[j] == S->b[k]) { S->w[j] = (u8)(S->w[j] + S->w[k]); S->w[k] = 0; S->b[k] = 0; }
+    }
+    free(map);
+    m->nbone = n;
+    return found;
+}
+
 static void parse_tree(Ctx *c, u32 to)
 {
     Rd *r = &c->r;
@@ -466,8 +605,15 @@ static void parse_tree(Ctx *c, u32 to)
         u32 *h = arr_add(&c->names, 1);
         if (h) *h = sasr_sthash(name);
     }
+    if (c->only_tree >= 0 && !r->bad) keep_skeleton(c, bl, nb, W);
     free(nprim); free(obj);
     free(W); free(cl); free(pick); free(lod_of);
+}
+
+static SasrForestModel *parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size, const char *name, int only_tree);
+SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size, const char *name)
+{
+    return parse(sif, sif_size, sig, sig_size, name, -1);
 }
 
 static void parse_forest(Ctx *c)
@@ -501,14 +647,17 @@ static void parse_forest(Ctx *c)
     }
     u32 ntr = r32(r, 0), trl = r32(r, 4);
     if (ntr > 256) { r->bad = 1; return; }
-    for (u32 i = 0; i < ntr && !r->bad; i++) { c->tree = (int)i; parse_tree(c, r32(r, trl + 4 * i)); }
+    for (u32 i = 0; i < ntr && !r->bad; i++) {
+        c->tree = (int)i;
+        if (c->only_tree < 0 || c->only_tree == c->tree) parse_tree(c, r32(r, trl + 4 * i));
+    }
 }
 
 static void sweep_objects(SasrForestModel *M);
 static void parse_pvs(Ctx *c, u32 base, u32 size);
 static u32 le32(const u8 *p) { return p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24; }
 
-SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size, const char *name)
+static SasrForestModel *parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size, const char *name, int only_tree)
 {
     static u32 s_gen;
     sif = sif ? unwrap(sif, &sif_size) : NULL;
@@ -522,6 +671,8 @@ SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size,
     Ctx c;
     memset(&c, 0, sizeof c);
     c.M = M;
+    c.only_tree = only_tree;
+    c.skin.esz = sizeof(SasrFoSkin);
     c.tex.esz = sizeof(SasrFoTex); c.vtx.esz = sizeof(SasrFoVtx); c.idx.esz = 2; c.prim.esz = sizeof(SasrFoPrim); c.lod.esz = sizeof(SasrFoLod); c.names.esz = 4; c.obj.esz = sizeof(SasrFoObject);
     c.node.esz = sizeof(SasrFoNode); c.anim.esz = sizeof(SasrFoAnim); c.uvx.esz = sizeof(SasrFoUvx);
     /* Siff chunks: FORE payload = {count; {hash, names*, forest*, sig_off}[count]} (payload-relative). */
@@ -546,6 +697,7 @@ SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size,
     free(c.tex_off);
     M->tex = c.tex.p; M->ntex = (int)c.tex.n;
     M->vtx = c.vtx.p; M->nvtx = c.vtx.n;
+    M->skin = c.skin.p;
     M->idx = c.idx.p; M->nidx = c.idx.n;
     M->prim = c.prim.p; M->nprim = (int)c.prim.n;
     M->lod = c.lod.p; M->nlod = (int)c.lod.n;
@@ -554,7 +706,7 @@ SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size,
     M->node = c.node.p; M->nnode = (int)c.node.n;
     M->anim = c.anim.p; M->nanim = (int)c.anim.n;
     M->uvx = c.uvx.p; M->nuvx = (int)c.uvx.n;
-    if (ok) {
+    if (ok && only_tree < 0) {
         for (u32 o = 0; o + 16 <= sif_size;) {
             u32 size = le32(sif + o + 4);
             if (le32(sif + o + 12) != 0x44332211u || size < 16 || size > sif_size - o) break;
@@ -731,7 +883,7 @@ static u8 *read_pack(const char *name, u32 *size)
     return d;
 }
 
-SasrForestModel *sasr_forest_load_apk(const char *base)
+static SasrForestModel *load_apk(const char *base, int only_tree)
 {
     char a[128], b[128];
     snprintf(a, sizeof a, "%s.sif", base);
@@ -739,8 +891,10 @@ SasrForestModel *sasr_forest_load_apk(const char *base)
     u32 na = 0, nb = 0;
     u8 *sif = read_pack(a, &na), *sig = read_pack(b, &nb);
     if (!sif || !sig) { free(sif); free(sig); SLOG_W("forest %s: not in the APK", base); return NULL; }
-    return sasr_forest_parse(sif, na, sig, nb, base);
+    return parse(sif, na, sig, nb, base, only_tree);
 }
+SasrForestModel *sasr_forest_load_apk(const char *base) { return load_apk(base, -1); }
+SasrForestModel *sasr_forest_load_racer(const char *base, int tree) { return load_apk(base, tree); }
 
 /* ------------------------------------------------------------------ pose */
 static float lef(const u8 *p) { float f; memcpy(&f, p, 4); return f; }    /* file and targets are LE */
@@ -916,6 +1070,7 @@ void sasr_forest_release(SasrForestModel *m)
     if (!m || __atomic_sub_fetch(&m->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
     free(m->tex); free(m->vtx); free(m->idx); free(m->prim); free(m->lod); free(m->names); free(m->obj);
     free(m->node); free(m->anim); free(m->uvx); free(m->vol); free(m->vis);
+    free(m->skin); free(m->br_hash); free(m->br_parent); free(m->br_world); free(m->bone);
     free(m->sif); free(m->sig);
     free(m);
 }

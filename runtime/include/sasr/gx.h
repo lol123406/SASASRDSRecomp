@@ -77,6 +77,8 @@ typedef struct {
     u32 attr;               /* POLYGON_ATTR */
     u32 tex;                /* TEXIMAGE_PARAM */
     u32 pltt;               /* PLTT_BASE */
+    u8 rep;                 /* 1 + the native draw (index into SasrGxFrame.native) that draws this one's
+                               object, 0 = none. A renderer that cannot draw it shows the polygon */
     u16 quad;               /* quads whose colour or texture is not one linear function over them (or
                                that are not flat): 1 + index into SasrGxFrame.quad, else 0. The DS
                                interpolates along the edges and then across, so clipping such a
@@ -89,19 +91,28 @@ const SasrGxPoly *sasr_gx_build_poly(u32 i);   /* polygon i of the list being bu
  * camera at that moment (e.g. the APK track model). Polygons it replaces are tagged GXP_REPLACED. */
 enum { SASR_GXN_TRACK = 1,
        SASR_GXN_CAMERA = 2,    /* draws nothing: the scene camera, for lighting (sasr/scene_light.h) */
-       SASR_GXN_SHINY = 3 };   /* draws nothing: the scene camera, for the shiny mode (sasr/shiny.h) */
-#define SASR_GX_MAX_NATIVE 4
+       SASR_GXN_SHINY = 3,     /* draws nothing: the scene camera, for the shiny mode (sasr/shiny.h) */
+       SASR_GXN_RACER = 4 };   /* an APK racer model posed like the DS one (sasr/hq_racer.h) */
+#define SASR_GX_MAX_POSE 12     /* racers in one list */
+#define SASR_GX_MAX_NATIVE (4 + SASR_GX_MAX_POSE)
+#define SASR_GX_POSE_BONES 31
 typedef struct {
     u32 kind;               /* SASR_GXN_* */
     u32 at_poly;            /* number of list polygons before it */
-    u32 arg;                /* kind-specific (TRACK: model generation) */
+    u32 arg;                /* kind-specific (TRACK, RACER: model generation) */
     u32 anim_ticks;         /* TRACK: animation time, 60 Hz logic ticks since the model loaded (pauses not counted) */
     u32 volume;             /* TRACK: 1 + the model's visibility volume (sasr/forest.h), 0 = draw everything */
     float anim_frac;        /* TRACK: + this part of a tick (0.5 in interpolated lists) */
     u8 vp[4];               /* hardware viewport, as SasrGxPoly.vp */
     float world_to_view[16];/* row vectors (v' = v * M), from world units (fx32 / 4096) */
     float proj[16];         /* the projection as used for this list's polygons (widening included) */
+    u32 pose, nbone;        /* RACER: nbone is given, its SasrGxFrame.pose is filled in from the first
+                               nbone entries of the matrix stack (a DS model stores its nodes there) */
 } SasrGxNative;
+typedef struct {
+    float bone[SASR_GX_POSE_BONES][12];     /* 3x4, column vectors: DS vertex units of the node -> view space (world / 8) */
+    float lvec[4][3], lcol[4][3];           /* the DS lights: direction of the light in view space, colour 0..1 (0 = off) */
+} SasrGxPose;
 
 /* Whole meshes (shiny mode, sasr/shiny.h): between sasr_gx_mesh_begin and _end every polygon sent is
  * also kept as it was before clipping and culling, with view-space positions and normals: what
@@ -128,12 +139,14 @@ typedef struct {
     u8 trans;               /* translucent: 1 only by its texture, 2 polygon alpha */
     u32 tex, pltt;
 } SasrGxMeshPoly;
-typedef struct { u32 first, count; u32 kind; } SasrGxMeshObj;     /* polygons */
+typedef struct { u32 first, count; u32 kind, rep; } SasrGxMeshObj;     /* polygons; rep as SasrGxPoly.rep */
 
 typedef struct {
     u32 npoly, nvtx;
     u32 nnative;
     SasrGxNative native[SASR_GX_MAX_NATIVE];
+    u32 npose;
+    SasrGxPose pose[SASR_GX_MAX_POSE];
     u32 swap_param;         /* SWAP_BUFFERS parameter: bit0 manual translucent sort, bit1 w-buffer */
     u32 frame_no;
     s32 xscale;             /* 20.12 horizontal widening applied to this frame's perspective
@@ -176,6 +189,16 @@ extern u32 g_sasr_gx_peak[2];    /* debug: largest list (polygons, vertex RAM) s
 /* Adds a native draw to the list being built (n->at_poly, vp and proj are filled in here).
  * Returns 0 when the list has no room. */
 int sasr_gx_add_native(SasrGxNative *n);
+/* Until _end, polygons and meshes are marked as drawn by the next native draw that is added (rep).
+ * Returns 0, and marks nothing, when there is no room for a racer's. */
+int sasr_gx_replace_begin(void);
+void sasr_gx_replace_end(void);
+/* Commands between _begin and _end that the game must not notice (e.g. matrices a native draw
+ * wants): the state is put back afterwards. */
+void sasr_gx_side_begin(void);
+void sasr_gx_side_command(u32 cmd, const u32 *p);
+void sasr_gx_side_end(void);
+u32 sasr_gx_param_count(u32 cmd);       /* parameter words of a geometry command */
 
 /* See SasrGxMeshObj. cls: material class per DIF_AMB command sent since the start (= the batches of
  * the game's display lists, in order); NULL = 0. */

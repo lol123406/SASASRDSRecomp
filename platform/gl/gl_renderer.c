@@ -55,6 +55,7 @@
 #include "sasr/minimap.h"
 #include "gl_renderer.h"
 #include "hq_draw.h"
+#include "hq_racer_draw.h"
 #include "sasr/hq_track.h"
 #include "sasr/scene_light.h"
 #include "shiny_draw.h"
@@ -694,6 +695,14 @@ static void fog_batch(int k, int lit, const Batch *B)
     p_glUniform4f(U->fogm, s_fog.alpha_only ? 0.0f : 1.0f, B->trans ? 0.0f : 1.0f, 0.0f, 0.0f);
 }
 
+static float fog_density(float w, float z)
+{
+    float v = fmaxf(0.0f, fminf(32.0f, w * s_fog.kw + z * s_fog.kz + s_fog.k0));
+    int i = (int)v;
+    float f = v - (float)i;
+    return ((float)s_fog.lut[i] * (1.0f - f) + (float)s_fog.lut[i < SASR_FOG_LUT - 1 ? i + 1 : i] * f) / 127.0f;
+}
+
 /* Frame state of both fog programs and the table texture (unit 2); sets s_fog_live. */
 static void fog_begin(void)
 {
@@ -1216,7 +1225,7 @@ static int decal_receivers(Decal *D, int npr, const float bx[4])
  * game is stopped (vertices, batches, UI records into s_vtx / s_batch / s_rec); draw_3d issues the
  * GL work from that while the game runs on. */
 static struct {
-    int pending; u32 nv, npoly; int nb, npr, want_w, bloom_at /* bloom goes before this batch, the first of the 2D over the scene; -1 = none */; u32 disp3d, clear, fog_clear; float aref;
+    int pending, racers /* APK racers in it (hq_racer_draw.h) */; u32 nv, npoly; int nb, npr, want_w, bloom_at /* bloom goes before this batch, the first of the 2D over the scene; -1 = none */; u32 disp3d, clear, fog_clear; float aref;
     /* HQ track (sasr/hq_track.h): the list's SASR_GXN_TRACK native draw and its model (one
      * reference, taken here with the game stopped); its GXP_REPLACED polygons are left out. */
     SasrForestModel *hq_model; SasrGxNative hq; float hq_wmin;
@@ -1363,6 +1372,7 @@ static void build_3d(const SasrGxFrame *F)
         if (s_l3.hq_model) s_l3.hq = F->native[i];
         break;
     }
+    s_l3.racers = hqr_latch(F);
     light_setup(F);
     /* Bloom: the game's screen-space 2D (popups, pause menu, item warnings) moves behind the scene's
      * translucent polygons, in its own order, so the glow can go between the two. It lies in front of
@@ -1388,8 +1398,8 @@ static void build_3d(const SasrGxFrame *F)
         /* With an HQ track: the reference w is the projection's near plane (<= every DS vertex,
          * which gx.c clipped there), so the model, clipped by the GPU at w = wmin, keeps what is
          * between the near plane and the nearest DS vertex (the road under the camera). */
-        if (s_l3.hq_model) {
-            float wn = hqd_near_w(s_l3.hq.proj);
+        if (s_l3.hq_model || s_l3.racers) {
+            float wn = s_l3.hq_model ? hqd_near_w(s_l3.hq.proj) : hqr_near_w();
             if (wn > 0.0f && wn < wmin) wmin = wn;
         }
     }
@@ -1422,6 +1432,7 @@ static void build_3d(const SasrGxFrame *F)
             u32 ca = (cc >> 16) & 31u, fa = (fc >> 16) & 31u;
             s_l3.fog_clear = (o & ~(31u << 16)) | (((fa * dn + ca * (128u - dn)) >> 7) << 16);
         } else s_l3.fog_clear = cc;
+        if (s_l3.racers && !s_fog.alpha_only) hqr_fog(s_fog.col, fog_density);
     }
     /* Vertices and batches (plus one record per drawn polygon, for UI snapshots). */
     u32 nv = 0;
@@ -1432,7 +1443,7 @@ static void build_3d(const SasrGxFrame *F)
         if (bloom && scene_end < 0 && k >= nscene) scene_end = nb;
         u32 attr = P->attr, mode = (attr >> 4) & 3u, alpha = (attr >> 16) & 31u;
         if (mode == 3 || alpha == 0) continue;            /* shadow volumes, wireframe: not yet */
-        if (P->flags & skip_flags) continue;
+        if ((P->flags & skip_flags) || (P->rep && hqr_live(P->rep - 1u))) continue;
         if ((P->flags & GXP_DROP_SHADOW) && shiny_replaces_drop_shadow(F->vtx[P->first].w)) continue;
         u32 fmt = (P->tex >> 26) & 7u;
         TexEnt *te = (textures_on && fmt) ? tc_get(P->tex, P->pltt) : NULL;
@@ -1608,11 +1619,16 @@ static void lb_draw(int nb, float aref)
         if (!lb_solid(&s_batch[b])) { p3_batch(&s_batch[b], 0, aref); s_bench_cpu[2]++; }
 }
 
-/* The APK track's opaque or blended parts, lit as level asks. */
-static int hq_pass(int translucent, int var)
+/* The APK track's and racers' opaque or blended parts, lit as level asks: the racers in front of the
+ * track, their see-through parts over the track's. */
+static int hq_pass(int track, int translucent, int var)
 {
     HqdLight L = { var, &s_light.f, NULL };
-    return hqd_draw(&s_l3.hq, translucent, s_l3.hq_wmin, var ? &L : NULL);
+    int n = 0;
+    if (!translucent) n += hqr_draw(0, s_l3.hq_wmin, var ? &L : NULL);
+    if (track) n += hqd_draw(&s_l3.hq, translucent, s_l3.hq_wmin, var ? &L : NULL);
+    if (translucent) n += hqr_draw(1, s_l3.hq_wmin, var ? &L : NULL);
+    return n;
 }
 
 /* LOW, before the scene: uploads the list and draws the opaque scene into the light buffer. */
@@ -1626,10 +1642,11 @@ static int light_buffer(u32 nv, int nb, int used_w, float aref, SasrForestModel 
     p_glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     p_glDepthMask(GL_TRUE);
     p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    if (hq) {
+    if (hq || s_l3.racers) {
         hqd_use(hq);
         p_glEnable(GL_DEPTH_TEST);
-        hq_pass(0, HQD_LIT_BUFFER);
+        p_glDepthMask(GL_TRUE);
+        hq_pass(hq != NULL, 0, HQD_LIT_BUFFER);
         p_glDepthMask(GL_TRUE);
     }
     list_upload(nv);
@@ -1773,13 +1790,14 @@ static void draw_3d(void)
     p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | (s_stencil ? GL_STENCIL_BUFFER_BIT : 0u));
     SasrForestModel *hq = s_l3.hq_model;
     s_l3.hq_model = NULL;
-    if (!nb && !hq) { s_st.ms[T_DRAW3D] += now_ms() - t_built; return; }
-    int hq_trans_done = !hq;
-    if (hq) {
-        /* HQ track: its opaque parts first, its blended parts before the list's translucent ones. */
+    int apk = hq || s_l3.racers;
+    if (!nb && !apk) { s_st.ms[T_DRAW3D] += now_ms() - t_built; return; }
+    int hq_trans_done = !apk;
+    if (apk) {
+        /* HQ track and racers: the opaque parts first, the blended parts before the list's translucent ones. */
         hqd_use(hq);
         p_glEnable(GL_DEPTH_TEST);
-        hq_pass(0, level == SASR_LIGHT_HIGH ? HQD_LIT_PIXEL : HQD_LIT_NONE);
+        hq_pass(hq != NULL, 0, level == SASR_LIGHT_HIGH ? HQD_LIT_PIXEL : HQD_LIT_NONE);
         p_glDisable(GL_DEPTH_TEST);
         p_glDepthMask(GL_TRUE);
         s_p3_cur = -1;
@@ -1788,7 +1806,7 @@ static void draw_3d(void)
     s_st.frames3d++; s_st.polys += s_l3.npoly; s_st.batches += (u32)nb;
     upload_toon();
     if (level != SASR_LIGHT_LOW) list_upload(nv);
-    else if (hq) list_attribs();                    /* uploaded for the light buffer; the HQ track has its own attributes */
+    else if (apk) list_attribs();                   /* uploaded for the light buffer; the HQ models have their own attributes */
     p3_begin(0.0f, 0.0f);
     fog_begin();
     if (level == SASR_LIGHT_HIGH) lit_begin(LV_PIXEL, nv, list_vbo());
@@ -1818,7 +1836,7 @@ static void draw_3d(void)
         if (!hq_trans_done && opaque_done) {
             hq_trans_done = 1;
             if (s_stencil_live) { p_glDisable(GL_STENCIL_TEST); s_stencil_live = 0; }
-            int hq_drew = hq_pass(1, level == SASR_LIGHT_HIGH ? HQD_LIT_PIXEL : level == SASR_LIGHT_LOW ? HQD_LIT_SAMPLE : HQD_LIT_NONE);
+            int hq_drew = hq_pass(hq != NULL, 1, level == SASR_LIGHT_HIGH ? HQD_LIT_PIXEL : level == SASR_LIGHT_LOW ? HQD_LIT_SAMPLE : HQD_LIT_NONE);
             blend_3d();                 /* hqd_draw leaves the default blend function */
             if (hq_drew) {
                 s_p3_cur = -1;
@@ -3133,6 +3151,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
     shiny_init(link, link_deriv);
     bloom_init(link);
     if (!hqd_init(link, VS_VLIGHT, FS_LIT_DECL, FS_LIT)) SLOG_W("GL: HQ track program failed: DS tracks only");
+    if (!hqr_init(link, VS_VLIGHT, FS_LIT_DECL, FS_LIT)) SLOG_W("GL: HQ racer program failed: DS racers only");
     if (s_progdecal) {
         ud_fs = p_glGetUniformLocation(s_progdecal, "u_fs"); ud_ft = p_glGetUniformLocation(s_progdecal, "u_ft");
         ud_fh = p_glGetUniformLocation(s_progdecal, "u_fh"); ud_col = p_glGetUniformLocation(s_progdecal, "u_col");

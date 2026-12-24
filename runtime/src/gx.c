@@ -58,6 +58,7 @@ static s32 s_frame_x = 4096;                          /* widening seen by this f
  * changes are recorded with the primitives that see them. */
 int g_sasr_gx_rec;
 static u8 s_rec_tag;
+static u8 s_rep;                    /* SasrGxPoly.rep of the polygons being sent */
 #define REC(ev, data, bytes) do { if (g_sasr_gx_rec) sasr_gxr_event(ev, data, bytes); } while (0)
 
 /* A perspective projection (w taken from z: m[15] == 0) loaded while engine A shows 3D directly
@@ -300,7 +301,7 @@ void sasr_gx_mesh_begin(u32 kind)
     REC(GXR_MESH_BEGIN, &kind, sizeof kind);
     s_mesh = F->nmobj < SASR_GX_MESH_OBJS;
     if (!s_mesh) return;
-    F->mobj[F->nmobj].first = F->nmpoly; F->mobj[F->nmobj].count = 0; F->mobj[F->nmobj].kind = kind;
+    F->mobj[F->nmobj].first = F->nmpoly; F->mobj[F->nmobj].count = 0; F->mobj[F->nmobj].kind = kind; F->mobj[F->nmobj].rep = s_rep;
     s_mesh_mat = 0;
     s_mesh_nreg = 0;
     s_mesh_up = NULL;
@@ -461,6 +462,7 @@ static void emit_polygon(const SasrGxVertex *in, int n)
     P->tex = s_teximage;
     P->pltt = s_pltt;
     P->quad = 0;
+    P->rep = s_proj[15] == 0 ? s_rep : 0;
     if (n == 4 && s_proj[15] == 0 && F->nquad < SASR_GX_MAX_QUADS && quad_uneven(in)) {
         memcpy(F->quad[F->nquad], in, sizeof F->quad[0]);
         P->quad = (u16)++F->nquad;
@@ -613,9 +615,10 @@ static void begin_list(SasrGxFrame *F)
     F->nvtx = 0;
     F->nquad = 0;
     F->nproj = 0;
-    F->nnative = 0;
+    F->nnative = F->npose = 0;
     F->nmobj = F->nmpoly = F->nmvtx = 0;
     s_mesh = s_mesh_live = 0;
+    s_rep = 0;
 }
 
 void sasr_gx_budget_raise(void)
@@ -1017,6 +1020,19 @@ int sasr_gx_add_native(SasrGxNative *n)
 {
     SasrGxFrame *F = s_build;
     if (F->nnative >= SASR_GX_MAX_NATIVE) return 0;
+    if (n->kind == SASR_GXN_RACER) {
+        if (F->npose >= SASR_GX_MAX_POSE || n->nbone > SASR_GX_POSE_BONES) return 0;
+        SasrGxPose *Q = &F->pose[n->pose = F->npose++];
+        for (u32 b = 0; b < n->nbone; b++)
+            for (int r = 0; r < 3; r++) for (int k = 0; k < 4; k++) Q->bone[b][4 * r + k] = (float)s_pos_stack[b][4 * k + r] / 4096.0f;
+        for (int i = 0; i < 4; i++) {
+            int on = (s_attr_latched >> i) & 1u;
+            for (int k = 0; k < 3; k++) {
+                Q->lvec[i][k] = s_light_vec[i][k];
+                Q->lcol[i][k] = on ? (float)((s_light_col[i] >> (5 * k)) & 31u) / 31.0f : 0.0f;
+            }
+        }
+    }
     n->at_poly = F->npoly;
     memcpy(n->vp, s_viewport, 4);
     for (int i = 0; i < 16; i++) n->proj[i] = (float)s_proj[i] / 4096.0f;
@@ -1024,6 +1040,22 @@ int sasr_gx_add_native(SasrGxNative *n)
     REC(GXR_NATIVE, n, sizeof *n);
     return 1;
 }
+
+int sasr_gx_replace_begin(void)
+{
+    if (s_build->nnative >= SASR_GX_MAX_NATIVE || s_build->npose >= SASR_GX_MAX_POSE) return 0;
+    s_rep = (u8)(s_build->nnative + 1u);
+    REC(GXR_REP_BEGIN, NULL, 0);
+    return 1;
+}
+void sasr_gx_replace_end(void) { s_rep = 0; REC(GXR_REP_END, NULL, 0); }
+
+u32 sasr_gx_param_count(u32 cmd) { return cmd < 128u ? k_params[cmd] : 0u; }
+
+static GxState s_state_side;
+void sasr_gx_side_begin(void) { REC(GXR_SIDE_BEGIN, NULL, 0); state_save(&s_state_side); }
+void sasr_gx_side_command(u32 cmd, const u32 *p) { exec(cmd, p); s_cmd_count--; }
+void sasr_gx_side_end(void) { state_load(&s_state_side); REC(GXR_SIDE_END, NULL, 0); }
 
 /* ------------------------------------------------------------------ replay (gx_interp.c) */
 static u32 s_replay_stat[5], s_replay_gxstat;

@@ -4,14 +4,16 @@
  * (reference parser scripts/apkgfx/forest.py).
  *
  * A model is immutable once loaded and reference counted: the game thread loads it, a renderer
- * takes a reference while it uploads/draws, the last release frees it. Skinned primitives (racers)
- * are not flattened yet (skipped, counted in nskipped). */
+ * takes a reference while it uploads/draws, the last release frees it. Racers keep their skeleton
+ * (sasr_forest_load_racer); skinned primitives in any other model are skipped (nskipped). */
 #ifndef SASR_FOREST_H
 #define SASR_FOREST_H
 
 #include "sasr/cpu.h"
 
 typedef struct { float x, y, z; u8 r, g, b, a; float u, v; } SasrFoVtx;   /* 24 bytes */
+
+typedef struct { s8 n[4]; u8 b[4], w[4]; } SasrFoSkin;   /* racers: normal x 127, bones, weights (sum 255) */
 
 typedef struct {
     char name[32];
@@ -111,6 +113,15 @@ typedef struct SasrForestModel {
     int uvx_anim;           /* some uvx animates */
     SasrFoVol *vol; int nvol;   /* 0 = no visibility data: draw everything */
     u8 *vis;                /* nvol sets of (nprim + 7) / 8 bytes: bit i = primitive i is drawn */
+    /* Racers only. skin runs parallel to vtx (both in the default pose); its bones are branches until
+     * sasr_forest_bind turns them into nodes of the DS skeleton that drives the model. */
+    SasrFoSkin *skin;
+    int nbranch;
+    u32 *br_hash; s16 *br_parent;   /* sasr_sthash of the branch name; -1 = root */
+    float *br_world;        /* 12 per branch: default world (3x4 row-major, column vectors) */
+    int nbone;              /* DS nodes, 0 = not bound yet */
+    float *bone;            /* 12 per DS node: default pose -> the node's own space in DS vertex units */
+    float amb, dif;         /* mean ambient / diffuse reflection of the DS materials (sasr_forest_bind) */
 } SasrForestModel;
 
 /* Parses a .sif/.sig pair already in memory; takes ownership of both malloc'ed buffers (also on
@@ -118,6 +129,13 @@ typedef struct SasrForestModel {
 SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size, const char *name);
 /* Loads "<base>.sif" + "<base>.sig" from the APK's packres ("tracks/samba_jumpparade"). */
 SasrForestModel *sasr_forest_load_apk(const char *base);
+
+/* One tree of a racer ("racers/sonic"; 0 kart and driver, 1 All-Star form) with its skeleton. */
+SasrForestModel *sasr_forest_load_racer(const char *base, int tree);
+/* Lets the DS skeleton move a racer: the APK kept the DS node names and rest pose, so every bone
+ * follows the DS node of its name, or that of the nearest branch above it that has one. hash: the DS
+ * node names (STHash); unit: APK units -> DS vertex units. Before the model is shown to a renderer. */
+int sasr_forest_bind(SasrForestModel *m, const u32 *hash, int n, float unit);
 
 /* Pose at animation time ticks + frac (60 Hz logic ticks since the track was loaded, pauses not
  * counted): writes 12 floats per node (delta matrix, 3x4 row-major, column vectors), only for nodes

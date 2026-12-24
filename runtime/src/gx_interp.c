@@ -62,7 +62,7 @@ typedef struct {
 
 static Stream s_st[3];                /* the third for g_sasr_interp_test only */
 static Stream *s_cur = &s_st[0], *s_prev = &s_st[1];
-static int s_mode;
+static int s_mode, s_side_mode;       /* matrix mode; that around a side sequence (sasr_gx_side_begin) */
 static SasrGxFrame s_mid;
 static u32 s_mid_from, s_mid_to;
 static int s_mid_ok;
@@ -142,6 +142,8 @@ void sasr_gxr_event(u32 ev, const void *data, u32 bytes)
     if (!d) return;
     d[0] = bytes;
     if (bytes) memcpy(d + 1, data, bytes);
+    if (ev == GXR_SIDE_BEGIN) s_side_mode = s_mode;
+    else if (ev == GXR_SIDE_END) s_mode = s_side_mode;
     if (ev == GXR_NATIVE) {
         const SasrGxNative *n = data;
         if (n->kind == SASR_GXN_TRACK) { s_cur->anim_ticks = n->anim_ticks; s_cur->has_anim = 1; }
@@ -548,6 +550,10 @@ static int build_mid(void)
         }
         case GXR_MARK: mark = sasr_gx_poly_count(); break;
         case GXR_RETAG: sasr_gx_retag(mark, *(const u8 *)d); break;
+        case GXR_REP_BEGIN: sasr_gx_replace_begin(); break;
+        case GXR_REP_END: sasr_gx_replace_end(); break;
+        case GXR_SIDE_BEGIN: s_side_mode = s_mode; sasr_gx_side_begin(); break;
+        case GXR_SIDE_END: sasr_gx_side_end(); s_mode = s_side_mode; break;
         default: break;
         }
     }

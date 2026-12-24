@@ -226,3 +226,22 @@ slabs on Treetops, a wall in front of Shibuya's shops). From `VisManager` (Ghidr
    gives a 2x3 UV matrix each, `hq_draw.c` evaluates them once per tick and sets u_uvs/u_uvt per primitive (vertex
    shader). 16 tracks: 247 primitives, 220 of them animated; C equals the Python decoder (≤ 5e-6).
 5. Racers: skinning + mapping the DS racer's pose/animation onto the APK skeleton (bone names Pelvis/Spine/…).
+
+## Runtime: racers (2026-12-23)
+The APK kept the DS node names (STHash), rest pose and world units, so an APK racer is skinned to the **DS nodes with the
+game's own joint matrices**. No APK animation is decoded.
+- `forest.c` `sasr_forest_load_racer(base, tree)` keeps skin weights and branches (tree 0 = racer, 1 = All-Star form);
+  `sasr_forest_bind` maps branches to DS nodes. A branch the DS rig lacks follows the nearest matched branch above it, or,
+  with none above, the nearest below (Pelvis, Waist, Billy's Chassis): the DS root stays on the ground, so binding those
+  to the root stretches their vertices into a spike.
+- `hle/hq_racer.c`: signature table of DS models (3 header words at +0x10, list size at +0x4B8); unknown or modded models
+  stay DS. After the DS draw the LOD 0 joints run once more as a hidden "side" GX sequence, and the matrix stack and the DS
+  lights go into a `SASR_GXN_RACER` native draw. The 120 fps replay runs the side sequence half way too.
+  At DS LOD 1/2 the game's pose function 0x020032BC is called for LOD 0 with everything it writes saved and restored
+  (also `g_sasr_poll`, and racer+0x75C, through which joint callback 0x0202B8AD places boost flames).
+  Rule: state hashes must equal `-hq 0`.
+- `SasrGxPoly.rep` marks the DS polygons a native replaces; they are skipped only if that native is really drawn.
+- `platform/gl/hq_racer_draw.c`: GPU skinning (31 nodes, 93 vec4), DS lights per vertex, LIGHTING LOW/HIGH, ghost alpha,
+  fog per racer. Debug: `-exp 0x20000000` = no APK racers.
+- Stay DS: All-Star forms of Billy, Samba, Tails (other rigs); Crazy Taxi has none in the DS files. Shiny-mode shadow
+  volumes still come from the DS mesh. AiAi's All-Star ball is magenta because its APK material is (0xFF00FF5C).

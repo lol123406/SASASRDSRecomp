@@ -294,6 +294,50 @@ static int normals(SasrForestModel *m)
     return 1;
 }
 
+u32 hqd_textures(const SasrForestModel *m, GLuint *tex, u8 *wrap)
+{
+    if (m->ntex) p_glGenTextures(m->ntex, tex);
+    p_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    u32 texels = 0;
+    for (int i = 0; i < m->ntex; i++) {
+        const SasrFoTex *T = &m->tex[i];
+        GLenum fmt = T->bpp == 32 ? GL_RGBA : GL_RGB;
+        int bpp = T->bpp / 8, w = T->w, h = T->h;
+        /* GLES2: mipmaps and repeat need power-of-two sizes; a chain must go down to 1x1. */
+        int pot = is_pow2(w) && is_pow2(h);
+        int full = pot && ((w > h ? w : h) >> T->nmip) == 1;
+        p_glBindTexture(GL_TEXTURE_2D, tex[i]);
+        const u8 *d = T->data;
+        for (int l = 0; l <= (full ? T->nmip : 0); l++) {
+            p_glTexImage2D(GL_TEXTURE_2D, l, (GLint)fmt, w, h, 0, fmt, GL_UNSIGNED_BYTE, d);
+            texels += (u32)(w * h);
+            d += (size_t)w * h * bpp;
+            w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1;
+        }
+        if (pot && !full) p_glGenerateMipmap(GL_TEXTURE_2D);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, pot ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        if (!pot) {
+            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            wrap[i] = 0xFF;       /* fixed */
+        }
+    }
+    p_glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    return texels;
+}
+
+void hqd_bind(const GLuint *tex, u8 *set, int i, u32 wrap)
+{
+    p_glBindTexture(GL_TEXTURE_2D, tex[i]);
+    u8 want = (u8)(0x10u | wrap);
+    if (set[i] == 0xFF || set[i] == want) return;
+    static const GLint mode[4] = { GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT, GL_REPEAT };
+    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, mode[wrap & 3u]);
+    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, mode[(wrap >> 2) & 3u]);
+    set[i] = want;
+}
+
 static void upload(SasrForestModel *m)
 {
     p_glGenBuffers(1, &s_vbo);
@@ -330,34 +374,7 @@ static void upload(SasrForestModel *m)
         }
     }
     s_uv = m->nuvx ? malloc(sizeof(float) * 6u * (size_t)m->nuvx) : NULL;
-    if (s_ntex) p_glGenTextures(s_ntex, s_tex);
-    p_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    u32 texels = 0;
-    for (int i = 0; i < s_ntex; i++) {
-        const SasrFoTex *T = &m->tex[i];
-        GLenum fmt = T->bpp == 32 ? GL_RGBA : GL_RGB;
-        int bpp = T->bpp / 8, w = T->w, h = T->h;
-        /* GLES2: mipmaps and repeat need power-of-two sizes; a chain must go down to 1x1. */
-        int pot = is_pow2(w) && is_pow2(h);
-        int full = pot && ((w > h ? w : h) >> T->nmip) == 1;
-        p_glBindTexture(GL_TEXTURE_2D, s_tex[i]);
-        const u8 *d = T->data;
-        for (int l = 0; l <= (full ? T->nmip : 0); l++) {
-            p_glTexImage2D(GL_TEXTURE_2D, l, (GLint)fmt, w, h, 0, fmt, GL_UNSIGNED_BYTE, d);
-            texels += (u32)(w * h);
-            d += (size_t)w * h * bpp;
-            w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1;
-        }
-        if (pot && !full) p_glGenerateMipmap(GL_TEXTURE_2D);
-        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, pot ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        if (!pot) {
-            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            s_tex_wrap[i] = 0xFF;       /* fixed */
-        }
-    }
-    p_glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    u32 texels = hqd_textures(m, s_tex, s_tex_wrap);
     SLOG_I("hq draw: uploaded %s: %u vertices, %u triangles, %d textures (%u texels)", m->name, m->nvtx, m->nidx / 3, s_ntex, texels);
 }
 
@@ -600,14 +617,8 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight 
         /* The light buffer needs textures only for their holes. */
         if (var != HQD_SHADOW && P->tex >= 0 && P->tex < s_ntex && !(g_sasr_glr_exp & 0x80000) && (v != HQD_LIT_BUFFER || P->mode == SASR_FO_ALPHATEST)) {
             tex = s_tex[P->tex];
-            if (tex != bound) { p_glBindTexture(GL_TEXTURE_2D, tex); bound = tex; }
-            u8 want = (u8)(0x10u | P->wrap);
-            if (s_tex_wrap[P->tex] != 0xFF && s_tex_wrap[P->tex] != want) {
-                static const GLint mode[4] = { GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT, GL_REPEAT };
-                p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, mode[P->wrap & 3u]);
-                p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, mode[(P->wrap >> 2) & 3u]);
-                s_tex_wrap[P->tex] = want;
-            }
+            if (tex != bound || (s_tex_wrap[P->tex] != 0xFF && s_tex_wrap[P->tex] != (0x10u | P->wrap))) hqd_bind(s_tex, s_tex_wrap, P->tex, P->wrap);
+            bound = tex;
         }
         if (tex != bound) { p_glBindTexture(GL_TEXTURE_2D, tex); bound = tex; }
         if (!s_abs) {

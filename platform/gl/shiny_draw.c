@@ -20,6 +20,7 @@
 #include "sasr/runtime.h"
 #include "sasr/shiny.h"
 #include "shiny_draw.h"
+#include "hq_racer_draw.h"
 
 #define ENV_SIZE   32
 #define CAST_FAR   (1800.0f / 8.0f)     /* view units (world / 8): casters farther away only show as a few pixels */
@@ -787,7 +788,8 @@ void shiny_shine(void)
     static const float k_strength[SASR_SHINE_CLASSES] = { 0.0f, 0.30f, 0.62f, 0.38f, 0.55f };
     if (!s.on || !s.shine || s_built <= 0) return;
     u32 n = 0;
-    for (u32 o = 0; o < s.nobj; o++) if (s_obj[o].kind == SASR_MESH_RACER)    /* (a landmark's cls is its region) */
+    for (u32 o = 0; o < s.nobj; o++) if (s_obj[o].kind == SASR_MESH_RACER    /* (a landmark's cls is its region) */
+        && !(s_obj[o].rep && hqr_live(s_obj[o].rep - 1)))       /* the DS surface is not what is seen */
     for (u32 i = s_obj[o].first; i < s_obj[o].first + s_obj[o].count; i++) {
         const SasrGxMeshPoly *P = &s_poly[i];
         if (!P->cls || P->cls >= SASR_SHINE_CLASSES || P->trans || s_hole[i]) continue;

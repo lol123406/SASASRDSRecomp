@@ -2,6 +2,7 @@
 #include "sasr/runtime.h"
 #include "sasr/hq.h"
 #include "sasr/hq_track.h"
+#include "sasr/hq_racer.h"
 #include "sasr/apk.h"
 #include "sasr/portcfg.h"
 
@@ -34,9 +35,9 @@ int sasr_hq_assets_found(int cls)
 
 int sasr_hq_available(int cls)
 {
-    /* Racers: the APK's skinned models are not drawn yet. Tracks: the GL renderer draws them
-     * (hle/hq_track.c; the software reference raster3d keeps drawing the DS chunks). */
-    return (cls == SASR_HQ_AUDIO || cls == SASR_HQ_TRACKS) && sasr_hq_assets_found(cls);
+    /* Tracks and racers: the GL renderer draws them (hle/hq_track.c, hle/hq_racer.c; the software
+     * reference raster3d keeps drawing the DS models). */
+    return sasr_hq_assets_found(cls);
 }
 
 int sasr_hq_active(int cls)
@@ -46,7 +47,8 @@ int sasr_hq_active(int cls)
 
 void sasr_hq_report(void)
 {
-    sasr_hqtrack_init();      /* track-folder listener (hle/hq_track.c) */
+    sasr_hqtrack_init();      /* file listeners (hle/hq_track.c, hle/hq_racer.c) */
+    sasr_hqracer_init();
     if (!sasr_apk_present()) { SLOG_I("hq: no official APK next to the ROM: DS assets only"); return; }
     for (int i = 0; i < SASR_HQ_COUNT; i++)
         SLOG_I("hq: %-6s setting %s, %s", k_name[i], sasr_portcfg_get(SASR_CFG_HQ + i) > 0 ? "on " : "off",

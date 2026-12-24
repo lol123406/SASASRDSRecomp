@@ -8,7 +8,8 @@
  *                   Sound effects and voices stay DS (the APK's audio.wad is not decoded yet).
  *   SASR_HQ_TRACKS  course models (packres tracks/NAME.sif + .sig) drawn by the GL renderer in
  *                   place of the DS track chunks (sasr/hq_track.h; 19 of the 27 DS courses).
- *   SASR_HQ_RACERS  racer models (packres racers/NAME.sif + .sig): not implemented yet (same).
+ *   SASR_HQ_RACERS  racer models (packres racers/NAME.sif + .sig) drawn by the GL renderer in
+ *                   place of the DS ones in races (sasr/hq_racer.h; 13 of the 20 racers).
  *
  * The settings menu is not finished: until it is, the switches are reached through sasr.cfg, the
  * script natives (fe_natives.c, setting ids SASR_CFG_HQ..), host -hq and Android debug.sasr.hq. */

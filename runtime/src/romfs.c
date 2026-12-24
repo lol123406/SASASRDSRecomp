@@ -116,13 +116,13 @@ const char *sasr_romfs_path_index(int i)
     return i >= 0 && i < s_nfiles ? s_files[i].path : NULL;
 }
 
-static void (*s_listeners[4])(const char *path);
+static void (*s_listeners[8])(const char *path);
 static int s_nlisteners;
 
 void sasr_romfs_add_listener(void (*fn)(const char *path))
 {
     for (int i = 0; i < s_nlisteners; i++) if (s_listeners[i] == fn) return;
-    if (fn && s_nlisteners < 4) s_listeners[s_nlisteners++] = fn;
+    if (fn && s_nlisteners < 8) s_listeners[s_nlisteners++] = fn;
 }
 
 void sasr_romfs_note_read(u32 off)

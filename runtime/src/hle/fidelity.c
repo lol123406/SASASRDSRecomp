@@ -42,6 +42,7 @@
 #include "sasr/cheats.h"
 #include "sasr/track_registry.h"
 #include "sasr/hq_track.h"
+#include "sasr/hq_racer.h"
 #include "sasr/scene_light.h"
 #include "sasr/shiny.h"
 
@@ -302,6 +303,7 @@ void hle_scene_render(Cpu *c)
     if (extra) g_sasr_time_frozen++;
     s_in_render = 1;
     sasr_hqtrack_scene_begin();
+    sasr_hqracer_scene_begin();
     sasr_light_scene_begin();
     sasr_shiny_scene_begin();
     O_01FFF010(c);
@@ -350,10 +352,11 @@ static void inst_draw_tagged(Cpu *c)
     u8 tag = (u8)(sasr_hqtrack_inst_begin(inst) | sasr_light_inst_begin(inst));
     u8 old = g_sasr_gx_tag;
     g_sasr_gx_tag = (u8)(old | tag);
-    int mesh = sasr_shiny_inst_begin(inst);
+    int racer = sasr_hqracer_inst_begin(inst), mesh = sasr_shiny_inst_begin(inst);
     O_020395E0(c);
     g_sasr_gx_tag = old;
     if (mesh) sasr_shiny_mesh_end(inst);
+    if (racer) sasr_hqracer_inst_end(c, inst);
     sasr_hqtrack_inst_end();
     sasr_light_inst_end(inst);
     sasr_shiny_inst_end(inst);
