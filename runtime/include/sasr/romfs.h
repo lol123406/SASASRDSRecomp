@@ -41,7 +41,8 @@ int sasr_romfs_match(const char *pattern, const char *path);
  * FS layer loads it. A file the ROM does not have is added (e.g. <dir>/Tracks/xp_mytrack/Track.pkg
  * or <dir>/Audio/tracks/xp_mytrack.xml): NitroFS numbers a folder's files consecutively, so a
  * folder that gains files moves to a fresh id range after the last one (its own files keep their
- * data and order) and the FNT/FAT are rebuilt at the end of the image. Call before sasr_boot with
+ * data and order) and the FNT/FAT are rebuilt at the end of the image. Zip files directly in dir
+ * (<dir>/<any>.zip with those same paths inside, sasr/modzip.h) count too; a loose file goes first. Call before sasr_boot with
  * the malloc'd ROM image. Returns the number of files replaced or added (0 when dir is missing). */
 int sasr_romfs_apply_overrides(u8 **rom, size_t *size, const char *dir);
 

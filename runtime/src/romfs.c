@@ -1,6 +1,7 @@
 /* NitroFS file table (FNT + FAT from the ROM header) -> path lookup for card read offsets. */
 #include "sasr/runtime.h"
 #include "sasr/romfs.h"
+#include "sasr/modzip.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -178,7 +179,7 @@ static u32 next_used(u32 off, u32 limit)
 
 typedef struct { char *path; int parent; u32 sub; u16 first; int grow; u16 nfiles, first2; } FsDir;
 typedef struct { char *path, *name; int parent; u16 first; } NewDir;
-typedef struct { char *rel; int dir; u16 id; u32 start, end; } NewFile;   /* dir: ROM index, or -(2 + new index) */
+typedef struct { char *rel; int dir; u16 id; u32 start, end; int zip; } NewFile;   /* dir: ROM index, or -(2 + new index); zip: 1 + index (modzip.h) */
 
 static int path_ieq(const char *a, const char *b)
 {
@@ -190,6 +191,40 @@ static int rom_has_file(const char *rel)
 {
     for (int i = 0; i < s_nfiles; i++) if (path_ieq(s_files[i].path, rel)) return 1;
     return 0;
+}
+
+static int add_new(const char *rel, int zip, NewFile **out, int *n, int *cap)
+{
+    if (*n == *cap) {
+        int nc = *cap ? *cap * 2 : 16;
+        NewFile *g = realloc(*out, (size_t)nc * sizeof *g);
+        if (!g) return 0;
+        *out = g; *cap = nc;
+    }
+    memset(&(*out)[*n], 0, sizeof **out);
+    (*out)[*n].zip = zip;
+    (*out)[(*n)++].rel = strdup(rel);
+    return 1;
+}
+
+/* A mod file's bytes (free them): the loose file, else the one in a zip. NULL: neither (*len = 0) or unreadable (*len = -1). */
+static u8 *read_mod(const char *root, const char *rel, long *len)
+{
+    char path[1024];
+    snprintf(path, sizeof path, "%s%s", root, rel);
+    FILE *f = fopen(path, "rb");
+    *len = 0;
+    if (!f) {
+        int k = sasr_modzip_find(rel);
+        return k >= 0 ? sasr_modzip_read(k, len) : NULL;
+    }
+    fseek(f, 0, SEEK_END);
+    *len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    u8 *data = *len >= 0 ? malloc(*len ? (size_t)*len : 1) : NULL;
+    if (!data || fread(data, 1, (size_t)*len, f) != (size_t)*len) { free(data); data = NULL; *len = -1; }
+    fclose(f);
+    return data;
 }
 
 static void scan_mods(const char *root, const char *rel, NewFile **out, int *n, int *cap, int depth)
@@ -207,16 +242,10 @@ static void scan_mods(const char *root, const char *rel, NewFile **out, int *n, 
         struct stat st;
         if (stat(f, &st) != 0) continue;
         if (S_ISDIR(st.st_mode)) { scan_mods(root, r, out, n, cap, depth + 1); continue; }
+        if (!depth && sasr_modzip_is_zip(e->d_name)) continue;
         if (!S_ISREG(st.st_mode) || rom_has_file(r)) continue;
         if (strlen(e->d_name) > 127) { SLOG_W("mods: name too long: %s", r); continue; }
-        if (*n == *cap) {
-            int nc = *cap ? *cap * 2 : 16;
-            NewFile *g = realloc(*out, (size_t)nc * sizeof *g);
-            if (!g) break;
-            *out = g; *cap = nc;
-        }
-        memset(&(*out)[*n], 0, sizeof **out);
-        (*out)[(*n)++].rel = strdup(r);
+        if (!add_new(r, 0, out, n, cap)) break;
     }
     closedir(d);
 }
@@ -303,6 +332,14 @@ static int add_new_files(u8 **rom, size_t *size, const char *root)
     NewFile *nf = NULL;
     int n = 0, cap = 0;
     scan_mods(root, "", &nf, &n, &cap, 0);
+    int nzip = sasr_modzip_count();
+    u8 *loose = nzip ? calloc((size_t)nzip, 1) : NULL;
+    if (loose) {                                            /* what the zips add; a loose file goes before one in a zip */
+        for (int i = 0; i < n; i++) { int k = sasr_modzip_find(nf[i].rel); if (k >= 0) loose[k] = 1; }
+        for (int k = 0; k < nzip; k++)
+            if (!loose[k] && !rom_has_file(sasr_modzip_path(k)) && !add_new(sasr_modzip_path(k), k + 1, &nf, &n, &cap)) break;
+        free(loose);
+    }
     if (!n) { free(nf); return 0; }
 
     u32 fnt = rom32(0x40), fnt_size = rom32(0x44), fat = rom32(0x48), nfat = rom32(0x4C) / 8u;
@@ -366,20 +403,17 @@ static int add_new_files(u8 **rom, size_t *size, const char *root)
         /* File data, 512-aligned at the end of the image. */
         for (int i = 0; i < n; i++) {
             if (nf[i].dir == -1) continue;
-            char path[1024];
-            snprintf(path, sizeof path, "%s%s", root, nf[i].rel);
             size_t at = (*size + 0x1FFu) & ~(size_t)0x1FF;
-            FILE *f = fopen(path, "rb");
-            long len = -1;
-            if (f) { fseek(f, 0, SEEK_END); len = ftell(f); fseek(f, 0, SEEK_SET); }
-            u8 *grown = len >= 0 ? grow_rom(*rom, at + (size_t)len) : NULL;
+            long len;
+            u8 *data = nf[i].zip ? sasr_modzip_read(nf[i].zip - 1, &len) : read_mod(root, nf[i].rel, &len);
+            u8 *grown = data ? grow_rom(*rom, at + (size_t)len) : NULL;
             if (grown) {
                 memset(grown + *size, 0xFF, at - *size);
-                if (len && fread(grown + at, 1, (size_t)len, f) != (size_t)len) SLOG_W("mods: short read %s", nf[i].rel);
+                memcpy(grown + at, data, (size_t)len);
                 *rom = grown; *size = at + (size_t)len;
                 g_rom = grown; g_rom_size = *size;
             } else { SLOG_W("mods: cannot read %s (added empty)", nf[i].rel); at = *size; len = 0; }
-            if (f) fclose(f);
+            free(data);
             nf[i].start = (u32)at; nf[i].end = (u32)(at + (size_t)len);
             SLOG_I("mods: %s (%ld bytes, new, file id %u)", nf[i].rel, len, nf[i].id);
         }
@@ -469,27 +503,22 @@ int sasr_romfs_apply_overrides(u8 **rom, size_t *size, const char *dir)
     build();
     u32 fat = rom32(0x48);
     int n = 0;
-    char path[1024];
+    sasr_modzip_open(dir);
     for (int i = 0; i < s_nfiles; i++) {
-        snprintf(path, sizeof path, "%s%s", dir, s_files[i].path);
-        FILE *f = fopen(path, "rb");
-        if (!f) continue;
-        fseek(f, 0, SEEK_END);
-        long len = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        u8 *data = len > 0 ? malloc((size_t)len) : NULL;
-        if (!data || fread(data, 1, (size_t)len, f) != (size_t)len) {
-            SLOG_W("mods: cannot read %s", path);
-            free(data); fclose(f);
+        long len;
+        u8 *data = read_mod(dir, s_files[i].path, &len);
+        if (!data && !len) continue;
+        if (!data || !len) {
+            SLOG_W("mods: cannot read %s", s_files[i].path);
+            free(data);
             continue;
         }
-        fclose(f);
         u32 start = s_files[i].start, cap = next_used(start, (u32)g_rom_size) - start;
         const char *how = "in place";
         if ((u32)len > cap) {                                   /* append at the end, 512-aligned */
             size_t at = (g_rom_size + 0x1FFu) & ~(size_t)0x1FF;
             u8 *grown = grow_rom(*rom, at + (size_t)len);
-            if (!grown) { SLOG_W("mods: out of memory for %s", path); free(data); continue; }
+            if (!grown) { SLOG_W("mods: out of memory for %s", s_files[i].path); free(data); continue; }
             memset(grown + g_rom_size, 0xFF, at - g_rom_size);
             *rom = grown; *size = at + (size_t)len;
             g_rom = grown; g_rom_size = *size;
@@ -506,6 +535,7 @@ int sasr_romfs_apply_overrides(u8 **rom, size_t *size, const char *dir)
         n++;
     }
     int added = add_new_files(rom, size, dir);
+    sasr_modzip_close();
     s_table_grown |= added > 0;
     n += added;
     drop_table();                                               /* rebuilt from the patched FAT on demand */

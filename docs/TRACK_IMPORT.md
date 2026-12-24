@@ -328,6 +328,13 @@ built-in menus: regenerate.)
   and reached lap 3 on CTGP 37 by frame 14500. Contact sheets are in `build/mkds_nitro.png`
   and `build/ctgp_37.png`. Android untested.
 
+### Packs as zip files (2026-12-24, user request)
+- `scripts/trackpack/zip_pack.py build/mkds_packs/mkds "build/mkds_packs/Mario Kart DS.zip"`, the same for `ctgp` -> `CTGP.zip`. Put them into the mods folder
+  unopened: any `<mods>/*.zip` with the folder's paths inside is read (`runtime/src/modzip.c`; stored or deflate, CRC checked). Loose files go before zipped
+  ones, then the first zip by name. Either pack works alone; what both hold is identical.
+- Host: zips = loose files (same 3978 files, states equal over 11400 frames on Mario Circuit and Coconut Mall), each zip alone (menu, race), damaged/cut/foreign
+  zips only give a warning. Start to frame 60: 2.8 s zipped, over 6 s loose (the host's 5 s watchdog stopped that run). Needs an app with modzip.c.
+
 ### Menus for track packs (2026-12-21)
 - `Expansions/<name>.trk` (`base`, optional `title`, `picture`, `logo`, `gravity`, `music`, `sky`) and `Expansions/<any>.cup` (`title`, `about`,
   `picture`, `order`, `tracks a b c d`), read by `track_registry.c`. Pictures: pal256 `.ntft/.ntfp` in

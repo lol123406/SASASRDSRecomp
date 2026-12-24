@@ -74,6 +74,7 @@ add_library(sasr_runtime STATIC
   runtime/src/swi.c
   runtime/src/card.c
   runtime/src/romfs.c
+  runtime/src/modzip.c
   runtime/src/assets.c
   runtime/src/boot.c
   runtime/src/gx.c
