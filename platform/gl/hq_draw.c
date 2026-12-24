@@ -492,9 +492,14 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight 
         while (e + 1 < L->n && d >= L->dist[e]) e++;
         pick[l] = e;
     }
+    /* What the camera's volume shows: the course has coarse copies of its parts for far away, which
+     * must not be drawn over the detailed ones (exp 0x40000000: draw everything). */
+    const u8 *vis = n->volume && n->volume <= (u32)m->nvol && !(g_sasr_glr_exp & 0x40000000)
+                  ? m->vis + (size_t)(n->volume - 1u) * (((size_t)m->nprim + 7u) / 8u) : NULL;
     int cnt = 0;
     for (int i = 0; i < m->nprim; i++) {
         const SasrFoPrim *P = &m->prim[i];
+        if (vis && !(vis[i >> 3] >> (i & 7) & 1)) continue;
         int blended = P->mode >= SASR_FO_BLEND;
         if (blended != translucent) continue;
         if ((g_sasr_glr_exp & 0x100000) && blended) continue;           /* debug: no blended parts */

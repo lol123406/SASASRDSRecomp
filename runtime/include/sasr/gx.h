@@ -96,6 +96,7 @@ typedef struct {
     u32 at_poly;            /* number of list polygons before it */
     u32 arg;                /* kind-specific (TRACK: model generation) */
     u32 anim_ticks;         /* TRACK: animation time, 60 Hz logic ticks since the model loaded (pauses not counted) */
+    u32 volume;             /* TRACK: 1 + the model's visibility volume (sasr/forest.h), 0 = draw everything */
     float anim_frac;        /* TRACK: + this part of a tick (0.5 in interpolated lists) */
     u8 vp[4];               /* hardware viewport, as SasrGxPoly.vp */
     float world_to_view[16];/* row vectors (v' = v * M), from world units (fx32 / 4096) */

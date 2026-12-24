@@ -135,6 +135,7 @@ typedef struct {
     u32 *tex_off;            /* resource offset of each texture (forest-relative, this forest only) */
     int tex_base;            /* first texture of this forest */
     int tree;
+    u16 cur_branch;
 } Ctx;
 
 static int find_tex(Ctx *c, u32 res)
@@ -157,7 +158,7 @@ u32 sasr_sthash(const char *s)
     return h;
 }
 
-static void add_prim(Ctx *c, u32 po, const Aff *W, s16 lod, u8 entry, const char *branch)
+static void add_prim(Ctx *c, u32 po, u32 mi, const Aff *W, s16 lod, u8 entry, const char *branch)
 {
     Rd *r = &c->r;
     u32 mat = r32(r, po + 0x88), nidx = r32(r, po + 0x8C), io = r32(r, po + 0x90), so = r32(r, po + 0x98);
@@ -230,7 +231,7 @@ static void add_prim(Ctx *c, u32 po, const Aff *W, s16 lod, u8 entry, const char
     }
     P->radius = sqrtf(rad);
     P->lod = lod; P->lod_entry = entry;
-    P->tree = (u8)c->tree;
+    P->tree = (u8)c->tree; P->br = c->cur_branch; P->mi = (u16)mi;
     P->branch = branch;
     P->object = c->cur_obj;
     P->node = c->cur_node;
@@ -249,7 +250,7 @@ static void add_mesh(Ctx *c, u32 mo, const Aff *W, s16 lod, u8 entry, const char
     Rd *r = &c->r;
     u32 n = r32(r, mo + 0x10), l = r32(r, mo + 0x14);
     if (n > 4096) { r->bad = 1; return; }
-    for (u32 i = 0; i < n && !r->bad; i++) add_prim(c, r32(r, l + 4 * i), W, lod, entry, branch);
+    for (u32 i = 0; i < n && !r->bad; i++) add_prim(c, r32(r, l + 4 * i), i, W, lod, entry, branch);
 }
 
 /* Scene containers of Sumo's exporter: g_section#, g_track_root_#, g_distant*, g_gimmicks*,
@@ -442,6 +443,7 @@ static void parse_tree(Ctx *c, u32 to)
             }
         }
         c->cur_obj = obj[i];
+        c->cur_branch = (u16)i;
         c->cur_node = node0 >= 0 && ((SasrFoNode *)c->node.p)[node0 + (int)i].dyn ? (s16)(node0 + (int)i) : -1;
         if (hidden) continue;
         if (flags & 8) add_mesh(c, r32(r, bo + 0x14), &W[i], lod, (u8)entry, name);
@@ -503,6 +505,7 @@ static void parse_forest(Ctx *c)
 }
 
 static void sweep_objects(SasrForestModel *M);
+static void parse_pvs(Ctx *c, u32 base, u32 size);
 static u32 le32(const u8 *p) { return p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24; }
 
 SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size, const char *name)
@@ -551,6 +554,14 @@ SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size,
     M->node = c.node.p; M->nnode = (int)c.node.n;
     M->anim = c.anim.p; M->nanim = (int)c.anim.n;
     M->uvx = c.uvx.p; M->nuvx = (int)c.uvx.n;
+    if (ok) {
+        for (u32 o = 0; o + 16 <= sif_size;) {
+            u32 size = le32(sif + o + 4);
+            if (le32(sif + o + 12) != 0x44332211u || size < 16 || size > sif_size - o) break;
+            if (!memcmp(sif + o, "PVD4", 4)) { parse_pvs(&c, o + 16, size - 16); break; }
+            o += size;
+        }
+    }
     if (!ok || !M->nprim) {
         SLOG_W("forest %s: not a usable Forest file", name);
         M->refs = 1;
@@ -590,6 +601,125 @@ SasrForestModel *sasr_forest_parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size,
     SLOG_I("forest %s: %d textures, %u vertices, %u triangles, %d primitives (%d animated, %d texture-transformed, %d of them animated; %d tree animations), %d LOD switches%s",
            name, M->ntex, M->nvtx, M->nidx / 3, M->nprim, moving, uvp, uva, M->nanim, M->nlod, M->nskipped ? " (skinned primitives skipped)" : "");
     return M;
+}
+
+/* ------------------------------------------------------------------ visibility (PVD4) */
+/* Header: u32 nstatic, nskip, nanim, ninst; lists, trees, nvol, volumes (offsets from the chunk data).
+ * An instance is a tree (trees[]: hash of its first branch): the first nstatic are the course, drawn
+ * by primitive lists, then nskip (sky dome, drawn apart), then nanim, drawn whole by ranges; the rest
+ * is always drawn. Volume v has the list offsets lists[4 (v + 1)] (primitives) and [.. + 2] (ranges).
+ * docs/APK_FOREST_FORMAT.md "Visibility", reference scripts/apkgfx/pvs.py. */
+typedef struct { int inst, tree, br; u32 n; } PvMesh;
+
+/* Hides a mesh (br -1: a whole tree), or with `show` turns on the primitives marked there. */
+static void pv_set(const SasrForestModel *M, u8 *set, const PvMesh *m, const u8 *show)
+{
+    for (int i = 0; i < M->nprim; i++) {
+        const SasrFoPrim *P = &M->prim[i];
+        if (P->tree != m->tree || (m->br >= 0 && P->br != m->br)) continue;
+        if (!show) set[i >> 3] &= (u8)~(1u << (i & 7));
+        else if (P->mi < m->n && show[P->mi]) set[i >> 3] |= (u8)(1u << (i & 7));
+    }
+}
+
+static void parse_pvs(Ctx *c, u32 base, u32 size)
+{
+    SasrForestModel *M = c->M;
+    Rd *f = &c->r, R = { f->d, base + size, base, f->g, f->gn, 0 }, *r = &R;
+    u32 ns = r32(r, 0), nk = r32(r, 4), na = r32(r, 8), ni = r32(r, 12), lists = r32(r, 16), map = r32(r, 20), nv = r32(r, 24), vols = r32(r, 28);
+    u32 ntr = r32(f, 0), trl = r32(f, 4), nmesh = 0, bytes = ((u32)M->nprim + 7u) / 8u;
+    if (r->bad || !nv || nv > 4096 || ni > 256 || ns > ni || nk > ni || na > ni || ns + nk + na > ni) return;
+    PvMesh *mesh = calloc(4096, sizeof *mesh);
+    int *tree = calloc(ni ? ni : 1, sizeof *tree);
+    u8 *keep = malloc(4096);
+    M->vol = calloc(nv, sizeof *M->vol);
+    M->vis = malloc((size_t)nv * bytes);
+    if (!mesh || !tree || !keep || !M->vol || !M->vis) r->bad = 1;
+    for (u32 i = 0; i < ni && !r->bad && !f->bad; i++) {
+        u32 h = r32(r, map + 4 * i);
+        tree[i] = -1;
+        for (u32 t = 0; t < ntr && tree[i] < 0; t++) {
+            u32 to = r32(f, trl + 4 * t);
+            if (r32(f, to + 8) && r32(f, r32(f, r32(f, to + 0xC)) + 8) == h) tree[i] = (int)t;
+        }
+        if (tree[i] < 0) { r->bad = 1; break; }
+        if (i >= ns) continue;
+        u32 to = r32(f, trl + 4 * (u32)tree[i]), nb = r32(f, to + 8), bl = r32(f, to + 0xC);
+        for (u32 b = 0; b < nb && !f->bad; b++) {
+            u32 bo = r32(f, bl + 4 * b);
+            if (!(r16(f, bo + 6) & 8)) continue;
+            u32 n = r32(f, r32(f, bo + 0x14) + 0x10);
+            if (nmesh == 4096 || n > 4096) { r->bad = 1; break; }
+            mesh[nmesh++] = (PvMesh){ (int)i, tree[i], (int)b, n };
+        }
+    }
+    for (u32 v = 0; v < nv && !r->bad && !f->bad; v++) {
+        SasrFoVol *V = &M->vol[v];
+        u32 o = vols + 0x50 * v;
+        for (int a = 0; a < 3; a++) {
+            for (int k = 0; k < 3; k++) V->m[a][k] = rf(r, o + 16 * (u32)k + 4 * (u32)a);
+            V->c[a] = rf(r, o + 0x30 + 4 * (u32)a);
+            V->ext[a] = rf(r, o + 0x40 + 4 * (u32)a);
+        }
+        u8 *set = M->vis + v * bytes;
+        memset(set, 0xFF, bytes);
+        /* Course: s16 instance step (-0x8000 ends), then for each mesh branch s16 primitive steps. The
+         * lists are in drawing order: steps go both ways. */
+        for (u32 m = 0; m < nmesh; m++) pv_set(M, set, &mesh[m], NULL);
+        o = r32(r, lists + 16 * (v + 1));
+        for (int inst = 0; !r->bad;) {
+            s16 d = (s16)r16(r, o);
+            o += 2;
+            if (d == -0x8000) break;
+            inst += d;
+            if (inst < 0 || inst >= (int)ns) { r->bad = 1; break; }
+            for (u32 m = 0; m < nmesh && !r->bad; m++) {
+                if (mesh[m].inst != inst) continue;
+                memset(keep, 0, mesh[m].n);
+                for (int k = 0; !r->bad;) {
+                    s16 e = (s16)r16(r, o);
+                    o += 2;
+                    if (e == -0x8000) break;
+                    k += e;
+                    if (k < 0 || k >= (int)mesh[m].n) { r->bad = 1; break; }
+                    keep[k] = 1;
+                }
+                pv_set(M, set, &mesh[m], keep);
+            }
+        }
+        /* Animated trees: u16 pairs (hidden, drawn), 0xFFFF ends. */
+        o = r32(r, lists + 16 * (v + 1) + 8);
+        for (u32 at = 0, on = 0; at < na && !r->bad; on ^= 1) {
+            u32 n = r16(r, o);
+            o += 2;
+            if (n == 0xFFFF) { n = na - at; on = 0; }
+            for (; n && at < na; n--, at++) if (!on) pv_set(M, set, &(PvMesh){ 0, tree[ns + nk + at], -1, 0 }, NULL);
+        }
+    }
+    free(mesh); free(tree); free(keep);
+    if (r->bad || f->bad) {
+        SLOG_W("forest %s: visibility data not understood, drawing everything", M->name);
+        free(M->vol); free(M->vis);
+        M->vol = NULL; M->vis = NULL;
+        return;
+    }
+    M->nvol = (int)nv;
+    u32 shown = 0;
+    for (u32 v = 0; v < nv; v++) for (int i = 0; i < M->nprim; i++) shown += M->vis[v * bytes + ((u32)i >> 3)] >> (i & 7) & 1u;
+    SLOG_I("forest %s: %u visibility volumes, %u of %d primitives shown on average", M->name, nv, shown / nv, M->nprim);
+}
+
+int sasr_forest_volume(const SasrForestModel *m, const float p[3], int hint)
+{
+    if (hint < 0 || hint >= m->nvol) hint = 0;
+    for (int k = 0; k < m->nvol; k++) {
+        int v = (hint + ((k & 1) ? m->nvol - (k + 1) / 2 : k / 2)) % m->nvol, in = 1;
+        const SasrFoVol *V = &m->vol[v];
+        for (int a = 0; a < 3 && in; a++)
+            in = fabsf(V->m[a][0] * (p[0] - V->c[0]) + V->m[a][1] * (p[1] - V->c[1]) + V->m[a][2] * (p[2] - V->c[2])) <= V->ext[a];
+        if (in) return v;
+    }
+    return -1;
 }
 
 static u8 *read_pack(const char *name, u32 *size)
@@ -785,7 +915,7 @@ void sasr_forest_release(SasrForestModel *m)
 {
     if (!m || __atomic_sub_fetch(&m->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
     free(m->tex); free(m->vtx); free(m->idx); free(m->prim); free(m->lod); free(m->names); free(m->obj);
-    free(m->node); free(m->anim); free(m->uvx);
+    free(m->node); free(m->anim); free(m->uvx); free(m->vol); free(m->vis);
     free(m->sif); free(m->sig);
     free(m);
 }

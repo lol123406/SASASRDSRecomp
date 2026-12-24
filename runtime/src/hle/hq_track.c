@@ -30,13 +30,17 @@
 #define NNS_GLB_CAM 0x027E00F0u      /* NNS_G3dGlb camera matrix (MtxFx43, glb + 0x54; checked: unit rows,
                                        camera ~300 units behind the start line in BH_easy) */
 
-/* DS track folder -> APK model (docs/APK_FOREST_FORMAT.md; matched by nav points + geometry). */
+/* DS track folder -> APK model (docs/APK_FOREST_FORMAT.md; matched by nav points + geometry).
+ * HOTD_hard takes the APK's own _low model: Sumo reshaped the full model's course (its road, nav line
+ * and collision climb an 86 unit hill between the start line and the stairs, flat on the DS), so the
+ * DS cars drive under it. The _low model keeps the DS layout. HOTD_Medium likewise (road up to 40
+ * units off the DS one), and SDA_easy (its piano road buries the car). */
 static const struct { const char *ds, *apk; } k_map[] = {
     { "BH_easy", "billyhatcher_iciclevalley" },       { "BH_Hard", "billyhatcher_lavalair" },
     { "CP_Hard", "casinopark_bingoparty" },           { "ff_easy", "finalfortress_turbineloop" },
-    { "FF_hard", "finalfortress_thunderdeck" },       { "HOTD_Medium", "houseofthedead_sewerscrapes" },
-    { "HOTD_hard", "houseofthedead_deadlyroute" },    { "JSRF_easy", "jetsetradio_shibuyadowntown" },
-    { "JSRF_hard", "jetsetradio_highwayzero" },       { "SDA_easy", "samba_sunshinetour" },
+    { "FF_hard", "finalfortress_thunderdeck" },       { "HOTD_Medium", "houseofthedead_sewerscrapes_low" },
+    { "HOTD_hard", "houseofthedead_deadlyroute_low" }, { "JSRF_easy", "jetsetradio_shibuyadowntown" },
+    { "JSRF_hard", "jetsetradio_highwayzero" },       { "SDA_easy", "samba_sunshinetour_low" },
     { "SDA_medium", "samba_jumpparade" },             { "SDA_hard", "samba_rockycoaster" },
     { "SSH_easy", "seasidehill_oceanruin" },          { "SSH_medium", "seasidehill_whalelagoon" },
     { "SMB_easy", "supermonkeyball_treetops" },       { "SMB_hard", "supermonkeyball_monkeytarget" },
@@ -51,6 +55,7 @@ static volatile u32 s_model_gen;
 static int s_marker_done;
 static u32 s_scene;                     /* scenes drawn (prop retry spacing) */
 static u32 s_apk_gen;
+static int s_volume;                    /* visibility volume the camera was last in, -1 = none yet */
 static u32 s_anim_ticks, s_last_step;   /* APK tree animation clock */
 
 static int ieq(const char *a, const char *b)
@@ -76,6 +81,7 @@ static void set_model(SasrForestModel *m)
     __atomic_store_n(&s_model, m, __ATOMIC_RELEASE);
     __atomic_store_n(&s_model_gen, m ? m->gen : 0, __ATOMIC_RELEASE);
     sasr_forest_release(old);
+    s_volume = -1;
     s_anim_ticks = 0;                   /* the APK starts the track animators at load (VisManager::CreateInstances) */
     s_last_step = rd32(STEP_COUNT);
 }
@@ -517,6 +523,23 @@ void sasr_hqtrack_camera(float M[16])
     }
 }
 
+#define SCENE_PTR   0x027E0188u      /* race scene: camera eye +0x2060, target +0x206C (fx32 world units) */
+
+/* The visibility volume, as STRacing::PreRender chooses it: the one the camera is in, else the one of
+ * what it follows (there the player's racer, here the camera's target next to it), else the last. */
+static u32 pick_volume(void)
+{
+    u32 sc = rd32(SCENE_PTR);
+    if (!s_model->nvol || !sc) return 0;
+    for (u32 at = sc + 0x2060u; at <= sc + 0x206Cu; at += 12) {
+        float p[3];
+        for (u32 k = 0; k < 3; k++) p[k] = (float)(s32)rd32(at + 4 * k) / 4096.0f;
+        int v = sasr_forest_volume(s_model, p, s_volume);
+        if (v >= 0) { s_volume = v; break; }
+    }
+    return (u32)(s_volume + 1);
+}
+
 static void add_marker(void)
 {
     /* After the chunk's draw: it loaded the scene projection and viewport (the GX state before it
@@ -527,6 +550,7 @@ static void add_marker(void)
     n.kind = SASR_GXN_TRACK;
     n.arg = s_model->gen;
     n.anim_ticks = s_anim_ticks;
+    n.volume = pick_volume();
     sasr_hqtrack_camera(n.world_to_view);
     if (sasr_gx_add_native(&n)) s_marker_done = 1;
 }

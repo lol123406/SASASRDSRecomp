@@ -20,7 +20,7 @@ Tools:
   Siff chunk stream: `{char tag[4]; u32 size; u32 used; u32 0x44332211}` with the payload at +16.
   - `FORE` is `Siff::Forest::Header {u32 count; {u32 hash, names*, forest*, sig_off}[count]}`. `RELO` relocates
     only those pointers (payload-relative).
-  - Tracks also have `PVD4`, probably the PVS, not decoded yet.
+  - Tracks also have `PVD4`: the visibility lists (see Visibility).
 - **.sig** holds raw GPU data: u16 index buffers, vertex buffers and DDS textures. Forest *i*'s GPU offsets
   count from `sig + sig_off[i]`.
 - **Every pointer inside a forest is an offset from that forest's start.** The game relocates them while loading; the tools
@@ -157,11 +157,38 @@ same cells; `STTrack::Create`, `TrackCollisionFixup`) and a third blob. Blob ord
   JSRF_medium, SMB_medium, SSH_Hard. Those stay DS.
 - (*) In Whale Lagoon, part of the root mesh sits about (−7.7, −5.4, −3.9) from the DS collision; the rest matches exactly.
   Sumo nudged geometry there, so expect a few units of float or sink on that part with DS physics.
+- **Deadly Route (HOTD_hard) uses `houseofthedead_deadlyroute_low`** (2026-12-23). Sumo reshaped the full model's course:
+  from the start line to the stairs its road climbs an 86 unit hill that is flat on the DS, and its own nav line does the
+  same (y 82 against 0). It is a real layout difference, not a parse, animation or LOD fault. DS cars drove under it (ground
+  over the car, then the lab below seen through back faces). The `_low` model keeps the DS road height all lap.
+- Road height check: `scripts/apkgfx/roadcmp.py <apk> <DS> [v]`. **Sewer Scrapes (HOTD_Medium) uses `_low` too**:
+  the full model is up to about 40 units off the DS road, `_low` nowhere. **Sunshine Tour (SDA_easy) uses `_low` too**: the full
+  piano road (nav 117-125) buries the car. All three stay wrong with their full models even with the visibility lists
+  (checked). **Whale Lagoon** (SSH_medium) hid the car in the whale corkscrew with both models: not a layout difference but
+  the coarse copy of the road drawn over the detailed one, fixed by the visibility lists (below), full model kept.
+  **Monkey Target** is fine, its offsets are false (blended road). Pictures: `build/apkgfx/low_compare`. Ocean Ruin, Bingo Party and Highway Zero also report big offsets, not examined.
 - `_low` variants are the Android low-spec set. They match the same DS track, with smaller textures and simpler meshes.
 - A track has about 3 section trees (`g_section*`, `lodGroup*` LOD branches, props such as `SNOWY*`). The root
   `g_track_root_0` holds the sky dome and sea. Icicle Valley = 15k triangles (25k vertices) across the 3 trees.
   DS sections (`se`, chunk visibility per collision section) are another split; mapping DS section → APK branch
   is still to do (by bounds, or the PVD4 chunk).
+
+## Visibility (PVD4, decoded 2026-12-23; reference `scripts/apkgfx/pvs.py`)
+Course pieces exist **twice** in the model: detailed, and a coarse copy for seeing them from far away. The PVD4 chunk says
+what is drawn from where; drawing everything puts coarse copies over the detailed road (Whale Lagoon's corkscrew, dark
+slabs on Treetops, a wall in front of Shibuya's shops). From `VisManager` (Ghidra 0x168958-0x16ae08), `RenderPVSInstance`.
+- Header (offsets from the chunk data): u32 nstatic, nskip, nanim, ninst · `+0x10` lists · `+0x14` instance trees (hash
+  of the tree's first branch) · `+0x18` nvol, `+0x1C` volumes · `+0x20/+0x24` item volumes (count, offset; not used here).
+  Empty in Bingo Party, Rocky Coaster, Ocean Ruin, Monkey Target (both versions): everything is drawn.
+- Volume, 0x50 bytes: 4x4 matrix (columns = axes, centre at +0x30), half extents +0x40. Inside: |axis . (p - centre)| <= extent.
+- Lists: 4 u32 per volume, entry 0 = no volume. `[0]` course: s16 instance step (-0x8000 ends), then for each of its mesh
+  branches s16 primitive steps ending with -0x8000. Steps go **both ways** (drawing order). `[2]` animated trees: u16
+  pairs (hidden, drawn), 0xFFFF ends. nskip = sky dome, drawn apart; instances after nanim are always drawn.
+- Choice (`STRacing::PreRender`): the volume the camera is in, searched outwards from the last one; else the player's; else
+  the last one stays.
+- Runtime: `forest.c` `parse_pvs` (one bit set per volume) and `sasr_forest_volume`; `hq_track.c` `pick_volume` (falls back
+  to the camera's target instead of the player) -> `SasrGxNative.volume`; `hq_draw.c` skips the rest. Debug `-exp
+  0x40000000` (decimal 1073741824) = draw everything.
 
 ## Runtime (tracks done 2026-12-21)
 1. Loader: `runtime/src/forest.c` (`sasr/forest.h`) on `sasr_apk_pack_find` + `runtime/src/inflate.c`. Vertices baked to

@@ -40,6 +40,7 @@ typedef struct {
     s16 object;             /* SasrForestModel.obj index, -1 = scene geometry */
     s16 node;               /* SasrForestModel.node moving it (its branch or one above animates), -1 = static */
     s16 uvx;                /* SasrForestModel.uvx transforming its texture coordinates, -1 = none */
+    u16 br, mi;             /* branch in its tree, place in that branch's mesh (the visibility lists' names) */
 } SasrFoPrim;
 
 /* Animated branches. The APK plays each track tree's default animation (name hash 0xF7050A5B) in a
@@ -77,6 +78,10 @@ typedef struct {
  * default pose and swept over its animation (= lo/hi when it does not move). */
 typedef struct { float lo[3], hi[3], slo[3], shi[3]; u8 moving; } SasrFoObject;
 
+/* Camera volume of the track's visibility data (PVD4 chunk): a box with a list of what is drawn from
+ * inside it. Course pieces exist twice (detailed, and coarse for far away): the lists pick which. */
+typedef struct { float m[3][3], c[3], ext[3]; } SasrFoVol;  /* inside: |m[a] . (p - c)| <= ext[a] */
+
 #define SASR_FO_MAX_LOD 8
 typedef struct {
     float centre[3];        /* world centre of everything it switches */
@@ -104,6 +109,8 @@ typedef struct SasrForestModel {
     SasrFoAnim *anim; int nanim;
     SasrFoUvx *uvx; int nuvx;
     int uvx_anim;           /* some uvx animates */
+    SasrFoVol *vol; int nvol;   /* 0 = no visibility data: draw everything */
+    u8 *vis;                /* nvol sets of (nprim + 7) / 8 bytes: bit i = primitive i is drawn */
 } SasrForestModel;
 
 /* Parses a .sif/.sig pair already in memory; takes ownership of both malloc'ed buffers (also on
@@ -119,6 +126,9 @@ void sasr_forest_pose(const SasrForestModel *m, u32 ticks, float frac, float *de
 /* Texture matrices at the same time: 6 floats per uvx, u' = o[0] u + o[1] v + o[2],
  * v' = o[3] u + o[4] v + o[5]. */
 void sasr_forest_uv(const SasrForestModel *m, u32 ticks, float frac, float *mtx);
+
+/* The volume a point is in (VisManager::VolumeVec_t::Find: outwards from volume `hint`), -1 = none. */
+int sasr_forest_volume(const SasrForestModel *m, const float p[3], int hint);
 
 void sasr_forest_ref(SasrForestModel *m);
 /* The DS game's STHash (names of entities, model nodes, textures; scripts/analysis/track_en.py). */
