@@ -18,8 +18,8 @@
 #include "sasr/video.h"
 #include "sasr/gx.h"
 #include "sasr/gx_interp.h"
-#include "sasr/fidelity.h"
 #include "sasr/frame_tick.h"
+#include "sasr/fidelity.h"
 #include "sasr/cheats.h"
 #include "sasr/inscript.h"
 #include "sasr/touchpad.h"
@@ -244,7 +244,7 @@ static void on_vblank(void *user)
         if (touch && !g_sasr_touch_down) { g_sasr_touch_down = 1; g_sasr_touch_x = tx; g_sasr_touch_y = ty; }
         s_two = 0;
         g_sasr_win_first = on_first_picture;
-        if (!sasr_win_frame(s_throttle)) { SLOG_I("window closed at frame %ld", s_frames); exit(0); }
+        if (!sasr_win_frame(s_throttle, !g_sasr_frame_skip)) { SLOG_I("window closed at frame %ld", s_frames); exit(0); }
     }
     {
         /* On-screen touch controls: a scripted finger (Px.y, thousandths of the output), then the
@@ -452,6 +452,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-interpdump") && i + 1 < argc) g_sasr_interp_dump = atol(argv[++i]);  /* log 3D list N */
         else if (!strcmp(argv[i], "-fps120")) fps120 = 1;        /* as on a 120 Hz display */
         else if (!strcmp(argv[i], "-fps60")) fps120 = 0;
+        else if (!strcmp(argv[i], "-fps30")) fps120 = 2;
         else if (!strcmp(argv[i], "-ds2dref")) g_sasr_video_ref = 1;
         else if (!strcmp(argv[i], "-wav") && i + 1 < argc) wav = argv[++i];
         else if (!strcmp(argv[i], "-noaudio")) audio = 0;
@@ -559,7 +560,7 @@ int main(int argc, char **argv)
     if (s_gl) {
         if (!sasr_win_open(s_win_w, s_win_h, s_gl_visible, s_gl_scale, s_gl_lines)) { fprintf(stderr, "GL window failed\n"); return 1; }
         g_sasr_video_gpu3d = 1;
-        if (fps120 >= 0) { g_sasr_glr_want120 = fps120; g_sasr_glr_display_hz = 120.0f; }
+        if (fps120 >= 0) { g_sasr_glr_want120 = fps120 == 1; g_sasr_glr_want30 = fps120 == 2; g_sasr_glr_display_hz = 120.0f; }
         if (s_ncut) {
             float r[4][4];
             for (int k = 0; k < s_ncut; k++)

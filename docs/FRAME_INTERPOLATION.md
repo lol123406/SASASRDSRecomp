@@ -1,8 +1,8 @@
 # 120 fps by frame interpolation (built 2026-12-23)
 
 Goal (AGENTS.md): 120 fps on the Ayn Thor and Odin 3. The game logic is a fixed 60 Hz step and stays one; in
-races the port draws the pictures between two logic steps, each for the moment its display refresh shows. VIDEO SETTINGS > FRAME RATE 60 FPS / 120 FPS
-(`video.fps120`, portcfg id 13, default 120; does nothing on a display below 100 Hz, so the Shield is unchanged).
+races the port draws the pictures between two logic steps, each for the moment its display refresh shows. VIDEO SETTINGS > FRAME RATE 30 / 60 / 120 FPS
+(`video.fps` 0 / 1 / 2, portcfg id 13, default 120; files with the older `video.fps120` are read; does nothing on a display below 100 Hz, so the Shield is unchanged).
 
 ## How it works
 The first plan (last section but one) ran the game's render pass twice. Built instead: **the geometry command
@@ -33,6 +33,23 @@ Rules in `build_mid`:
 - No partner: drawn at the current position, seen by the halfway camera.
 - APK track animation: `SasrGxNative.anim_frac`.
 
+## 30 fps (built 2026-12-24): half the pictures, 60 Hz steps and input
+For weak devices and battery. The game has this mode itself: when the DS is behind it runs two logic steps and one render
+pass, which gets the step count (animations keep their speed). The port keeps **one step per VBlank, each with fresh input**,
+and leaves the render pass out of every second tick (`runtime/src/hle/frame_tick.c`):
+- Skipped in such a tick, by return address: `F_02039290` (geometry reset), `F_0203B2A0` (state draw: HUD minimap dots),
+  `F_01FFF010` (scene; its steps are added to the next pass), the swap in `F_020392A0` (its VBlank wait stays).
+- `g_sasr_frame_skip` until that tick's VBlank: ds2d draws no lines, the platform shows nothing but still paces and reads input.
+- The renderer shows a list at the VBlank it is ready (`s_direct`), not one picture later: that would be two more steps
+  of delay. The 2D layers are then one step (minimap dots, clock: two) older than the 3D.
+- Races only (`g_sasr_half_rate`). Dual-screen 3D in menus needs every pass; the test for it is the capture bit (DISPCAPCNT
+  bit 31) at the tick's start. The byte 0x0211480C looks like a dual-3D flag but is always 1.
+- Even times on 120 Hz displays: `present_at_step()` in android_main.c gives each picture a time on the steps' clock
+  (eglPresentationTimeANDROID). Refreshes per picture without / with it, of 126: RG Slide 98 / 119 at 4, Thor 115 / 121, Odin 121 / 121
+  (the rest is 59.83 / 2 against 118.5-120.9 / 4). Costs 3 to 4 ms. `debug.sasr.presofs` 0 = off, N = fixed tenths of a ms.
+- Host `-fps30`, Android `debug.sasr.fps` 30. Checked: Turbine Loop and Icicle Valley with random 1-9 frame steering taps,
+  60 against 30: all RAM equal at frame 12500 except time counters, matrix scratch and the music's card buffers; 3D pictures equal.
+
 ## Not at 120
 Menus, the 2D HUD, the minimap and flat (orthographic) 3D-engine HUD parts stay at 60 Hz; so do real 60 Hz
 effects such as the karts' engine shake (up/down every step: the halfway picture shows the mean).
@@ -43,7 +60,7 @@ effects such as the karts' engine shake (up/down every step: the halfway picture
 - `scripts/frame_log.py` + `debug.sasr.framelog=N`: every frame's times, steps/s, pictures per step.
 - `-interptest`: rebuilds the *known* list N-1 from N-2 and N; `scripts/interp_check.py` compares it with the real
   one (rms, `--sheet`). A collision (velocity changes within one step) scores badly by nature: mk_beach 11801.
-- Android: `debug.sasr.fps` 60 / 120, `debug.sasr.interplog`; log line `120 fps: N of 600 frames with a second picture`.
+- Android: `debug.sasr.fps` 30 / 60 / 120, `debug.sasr.interplog`; log line `120 fps: N of 600 frames with a second picture`.
 - `debug.sasr.latelog` 1: every frame more than 20 ms behind, with the time spent in the latch and in GL.
 - `scripts/frame_times.py`: how long each picture stayed on screen, from `dumpsys SurfaceFlinger --latency`.
 

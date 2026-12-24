@@ -38,6 +38,7 @@
 #include "sasr/runtime.h"
 #include "sasr/gx.h"
 #include "sasr/gx_interp.h"
+#include "sasr/frame_tick.h"
 #include "sasr/fidelity.h"
 #include "sasr/cheats.h"
 #include "sasr/track_registry.h"
@@ -295,6 +296,8 @@ void hle_scene_render(Cpu *c)
      * else the game's frame-time measurement (frame tick 0x02016788: > 15000 us twice -> 2 logic
      * steps per frame) could see it, drop to 30 Hz logic and change the race. Level 0 keeps the
      * DS timing. */
+    if (sasr_tick_skip_scene(c)) return;        /* 30 fps: this tick has no picture */
+    c->r[1] += sasr_tick_owed_steps();
     const SasrFidelity *f = &g_sasr_fidelity;
     int extra = f->all_sections || f->max_lod || f->radius_grow != 4096 || f->draw_dist != 4096;
     s_inst_frame = 0;

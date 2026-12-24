@@ -45,6 +45,7 @@
 #include "sasr/runtime.h"
 #include "sasr/gx.h"
 #include "sasr/gx_interp.h"
+#include "sasr/frame_tick.h"
 #include "sasr/video.h"
 #include "sasr/fog.h"
 #include "sasr_gl.h"
@@ -461,7 +462,8 @@ static int s_cur3d;                                 /* target with this frame's 
 /* 120 fps: the pictures of this step (sasr/gx_interp.h), their targets; -1 = built, drawn when its turn comes. */
 static int s_pic[SASR_INTERP_MAX], s_npic, s_ipic;
 static int s_real3d = 1;                            /* s_cur3d holds a list of the game, not one in between */
-int g_sasr_glr_want120, g_sasr_glr_late;
+int g_sasr_glr_want120, g_sasr_glr_want30, g_sasr_glr_late;
+static int s_direct;                                /* 30 fps: the list just built is this picture's, not the next one's */
 float g_sasr_glr_display_hz;
 int sasr_glr_interp_on(void) { return g_sasr_glr_want120 && g_sasr_glr_display_hz >= 100.0f; }
 int sasr_glr_second(void) { return s_ipic < s_npic; }
@@ -1980,6 +1982,7 @@ static void choose_layout(int race_frame, int ui_ok, u32 top_blank, int W, int H
     s32 wide = wide_factor(W, H);
     g_sasr_gx_wide = (race && L->wide3d && wide > 4096) ? wide : 4096;
     g_sasr_interp = race && sasr_glr_interp_on() && !g_sasr_light_bench;
+    g_sasr_half_rate = race && g_sasr_glr_want30 && !g_sasr_light_bench;
     s_crop_v0 = 0.0f; s_crop_v1 = 1.0f;
     if (s_layout == SASR_LAYOUT_UI) {
         ui_layout_begin(W, H);
@@ -2881,7 +2884,7 @@ void sasr_glr_latch(int out_w, int out_h)
         memset(s_ui_ms, 0, sizeof s_ui_ms);
     }
     double t0 = now_ms();
-    s_npic = s_ipic = 0;
+    s_npic = s_ipic = s_direct = 0;
     ui_layout_latch();
     memcpy(s_toon_lat, &g_io[0x380], sizeof s_toon_lat);
     /* The 3D list swapped in at this VBlank (drawn after the composite, which still shows the
@@ -2915,6 +2918,9 @@ void sasr_glr_latch(int out_w, int out_h)
             s_real3d = whole;
         } else {
             build_3d(F);
+            /* 30 fps: a picture shows the list that is ready at its VBlank. One picture later, like the DS at 60,
+             * would be two more steps between the buttons and the screen. */
+            if (g_sasr_half_rate) s_direct = s_real3d = 1;
             /* No list of the game to show (the last step showed only ones in between): this one, a step early.
              * Races stay with that (camera cut, behind schedule) until there are pictures in between again. */
             if (!s_real3d) { draw_3d(); s_real3d = !race; }
@@ -3033,6 +3039,7 @@ void sasr_glr_issue(int out_w, int out_h)
 {
     double t0 = now_ms();
     if (g_sasr_glr_exp & 1) { p_glFinish(); t0 = now_ms(); }
+    if (s_direct) draw_3d();
     compose_issue(out_w, out_h);
     if (g_sasr_glr_exp & 1) p_glFinish();
     s_st.ms[T_COMPOSE] += now_ms() - t0;

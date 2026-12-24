@@ -390,6 +390,31 @@ static int plan_refreshes(float *t, int max)
     return n;
 }
 
+/* 30 fps on fast displays: when a picture should appear, so that every one stays up equally long. Without it each
+ * goes out as soon as it is ready, 1 to 8 ms into its step, and with 4 refreshes per picture every tenth got 3 or 5.
+ * The time is on the steps' own clock: s_step_ns (its start) + the longest a picture took lately + what the display
+ * chain takes at least. Measured 2026-12-24 (ready -> on screen): + 3 to 5 ms against no fixed time. For the next swap only. */
+#define DISPLAY_CHAIN_NS 13500000.0      /* the GPU's share included; 11 was not enough on the RG Slide */
+static long long s_step_ns;
+static int s_pres_ofs = -1;         /* debug.sasr.presofs: a fixed offset in tenths of a ms, 0 = off, -1 = as above */
+static void present_at_step(void)
+{
+    typedef unsigned (*Fn)(EGLDisplay, EGLSurface, long long);
+    static Fn fn;
+    static int looked;
+    if (!g_sasr_half_rate || !s_pres_ofs || g_sasr_glr_display_hz < 100.0f) return;
+    if (!looked) {
+        looked = 1;
+        const char *ext = eglQueryString(s_dpy, EGL_EXTENSIONS);
+        if (ext && strstr(ext, "EGL_ANDROID_presentation_time")) fn = (Fn)eglGetProcAddress("eglPresentationTimeANDROID");
+    }
+    static double longest;              /* sinks by 0.02 ms per picture; single hitches do not count */
+    double took = (double)(now_ns() - s_step_ns);
+    longest -= 20000.0;
+    if (took > longest && took < 14000000.0) longest = took;
+    if (fn) fn(s_dpy, s_surf, s_step_ns + (s_pres_ofs > 0 ? s_pres_ofs * 100000LL : (long long)(longest + DISPLAY_CHAIN_NS)));
+}
+
 /* Waits for the next frame's time: the DS rate (59.83 Hz) on every display. */
 static void pace(void)
 {
@@ -449,18 +474,22 @@ static void game_vblank(void *user)
     }
     FrameRec *fl = s_fl ? &s_fl[frame % FL_MAX] : NULL;
     if (fl) { fl->emu = t_last > 0 ? (float)(t0 - t_last) : 0.0f; fl->list = sasr_gx_render_frame()->frame_no; }
-    pthread_mutex_lock(&s_mx);
-    s_frame_pending = 1;
-    s_posted_at = now_ms();
-    ALooper_wake(s_app->looper);
-    while (s_frame_pending) pthread_cond_wait(&s_cv, &s_mx);
-    pthread_mutex_unlock(&s_mx);
+    int show = !g_sasr_frame_skip;      /* 30 fps: every second step has no picture, only its time and its input */
+    if (show) {
+        pthread_mutex_lock(&s_mx);
+        s_frame_pending = 1;
+        s_posted_at = now_ms();
+        s_step_ns = (long long)s_next.tv_sec * 1000000000LL + s_next.tv_nsec;
+        ALooper_wake(s_app->looper);
+        while (s_frame_pending) pthread_cond_wait(&s_cv, &s_mx);
+        pthread_mutex_unlock(&s_mx);
+    } else if (fl) { fl->issue = fl->swap = 0.0f; fl->pics = 0; }
 
     double t_run = now_ms();
     pace();
     t_last = now_ms();
     if (fl) {
-        fl->stop = (float)(t_run - t0); fl->sleep = (float)(t_last - t_run); fl->latch = (float)s_latch_last; fl->wake = (float)s_wake_last; fl->layout = (u8)sasr_glr_layout();
+        fl->stop = (float)(t_run - t0); fl->sleep = (float)(t_last - t_run); fl->latch = show ? (float)s_latch_last : 0.0f; fl->wake = show ? (float)s_wake_last : 0.0f; fl->layout = (u8)sasr_glr_layout();
         fl->at = (long long)(t_last * 1e6);
         if (frame == s_fl_dump_at) { framelog_dump(frame); s_fl_dump_at = 0; }
     }
@@ -991,6 +1020,7 @@ static void render_if_pending(void)
         sasr_glr_issue(s_win_w, s_win_h);
         sasr_glr_present(s_win_w, s_win_h);
         t_issued = now_ms() - t1;
+        present_at_step();
         eglSwapBuffers(s_dpy, s_surf);
         while (sasr_glr_second()) {     /* 120 fps: queued for the refreshes after the first one's */
             pics++;
@@ -1153,8 +1183,9 @@ static void display_poll(void)
     double t = now_ms();
     if (t < t_next || s_surf == EGL_NO_SURFACE || !s_renderer_ready) return;
     t_next = t + 1000.0;
-    int force = prop_int("debug.sasr.fps", 0);      /* 60 / 120: over the setting */
-    if (force > 0) g_sasr_glr_want120 = force >= 120;
+    int force = prop_int("debug.sasr.fps", 0);      /* 30 / 60 / 120: over the setting */
+    if (force > 0) { g_sasr_glr_want120 = force >= 120; g_sasr_glr_want30 = force == 30; }
+    s_pres_ofs = prop_int("debug.sasr.presofs", -1);
     if (a->sdkVersion >= 30) {
         static int32_t (*set_rate)(ANativeWindow *, float, int8_t);
         static int looked;

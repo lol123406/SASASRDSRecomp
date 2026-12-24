@@ -37,6 +37,7 @@ static void on_vblank(void)
     sasr_arm7_vblank();
     sasr_save_vblank();
     if (g_sasr_platform.vblank) g_sasr_platform.vblank(g_sasr_platform.user);
+    sasr_frame_skip_done();
 }
 
 static void on_line(void)

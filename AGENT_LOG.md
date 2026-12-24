@@ -1,6 +1,9 @@
 # AGENT_LOG: current state (keep short; move stale items to AGENT_LOG_ADDENDUM.md)
 
 ## Snapshot (2026-12-17; latest work 2026-12-20: on-screen touch controls (MENU OVERHAUL H); 2026-12-20: beta APK 0.2.0-beta2 (touch controls + touch menus); 2026-12-19: beta APK 0.2.0-beta1 + games/sasr folder + crash/device logs (Android app layer below), official APK HQ assets = APK music (Next up 5), high fidelity scene mode (Next up 0))
+- **30 FPS OPTION (2026-12-24, user request): FRAME RATE 30 / 60 / 120 in VIDEO SETTINGS.** Races draw every second step, logic and input stay
+  60 Hz (docs/FRAME_INTERPOLATION.md "30 fps"). Race state identical to 60 fps on host. Shield Turbine Loop: 12 + 2.5 ms of work per
+  33 ms picture (60 fps: 11.5 of 16.7). Thor/Odin/RG: 59.83 steps/s, each picture 4 refreshes (`present_at_step`). Old settings files (`video.fps120`) are read. User check of the feel pending.
 - **PERFORMANCE PASS (2026-12-23, user request: laggy menus, Shield below 60, Thor/Odin at different speeds).** Installed on all 4 devices.
   - *Thor/Odin/RG speed:* races ran at 59.27 / 60.45 / 60.01 steps/s because a step was locked to two refreshes. Now 59.83 (DS) on all three;
     pictures are interpolated for each refresh's real time (`plan_refreshes`, docs/FRAME_INTERPOLATION.md). Every sampled picture on screen for 1 refresh.

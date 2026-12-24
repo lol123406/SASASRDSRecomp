@@ -63,6 +63,9 @@
 #     base of the 120 Hz extra render pass (docs/FRAME_INTERPOLATION.md). The original runs unchanged.
 0x02016788  hle_frame_tick              # frame tick: logic steps, then the render pass
 0x0205EB78  hle_render_begin            # first call of the tick's render pass
+0x02039290  hle_tick_gx_reset           # these three (and hle_scene_render): 30 fps, a tick without its render pass
+0x0203B2A0  hle_tick_state_draw         # the current game state's draw
+0x020392A0  hle_tick_swap               # SWAP_BUFFERS, then the wait for the VBlank
 0x020CD078  hle_mtx_lookat              # MTX_LookAt (pos, up, target, mtx): the scene view's eye orbits by the right stick
 # --- Loading (runtime/src/hle/sdk_load.c): the SDK's decompression, copy and card loops, natively.
 0x020D5BDC  hle_read_lz8            # MI_ReadUncompLZ8(context, chunk, size): streaming LZ77

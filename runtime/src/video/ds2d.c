@@ -4,6 +4,7 @@
 #include <string.h>
 #include "sasr/runtime.h"
 #include "sasr/video.h"
+#include "sasr/frame_tick.h"
 
 #define OPAQUE 0x80000000u
 #define C18_MASK 0x3FFFFu
@@ -915,6 +916,7 @@ static void set_gpu_layer(Engine *E, int vsrc, int valpha)
 
 void sasr_video_line(int y)
 {
+    if (g_sasr_frame_skip && !(IO32(0x64) >> 31)) return;       /* 30 fps: nobody sees this frame */
     if (y == 0) {
         s_capture_cnt = IO32(0x64);
         s_capture_active = (s_capture_cnt >> 31) & 1u;

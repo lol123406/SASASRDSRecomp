@@ -30,6 +30,8 @@ void sasr_glr_frame(int out_w, int out_h);
  * is another, sasr_glr_issue_second draws it, to be presented one display refresh later.
  * On while the player wants it (want120, VIDEO SETTINGS) and the display is fast enough. */
 extern int g_sasr_glr_want120;
+/* 30 fps in races, logic and input still 60 Hz (sasr/frame_tick.h): the wish; the renderer sets g_sasr_half_rate. */
+extern int g_sasr_glr_want30;
 extern int g_sasr_glr_late;     /* atomic: the game is behind its clock: no pictures in between until it has caught up */
 extern float g_sasr_glr_display_hz;         /* set by the platform; 0 = unknown */
 int sasr_glr_interp_on(void);               /* wanted and possible (also outside races) */
