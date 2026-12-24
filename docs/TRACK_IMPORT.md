@@ -163,7 +163,9 @@ built-in menus: regenerate.)
     scale and pivot rotations (`nsbmd.py`).
   - Checked: all 32 tracks in races, 15 against the real game at the start line; unmodded frames identical with and without the hook.
   - Open: a clear-colour (often black)
-    void below some tracks. CTGP courses reaching past the 22000 box may lose distant parts (ct_84, 71, 70, 6f, 66, 62, 38, 39).
+    void below some tracks. A sky drawn at scale k (24 tracks) is k times
+    as near as it looks, so it covered the course (user: Coconut Mall's road under its sea; distant parts of 38, 39, 3A, 66, 6F-71, 84 missing).
+    Fixed 2026-12-24 in the hook: scaleW / k gives the sky its true depth. All 24 compared on host, app change only.
 - **Animated textures (2026-12-22, host-verified; app and packs must be updated together):** `scripts/trackpack/mkds_anim.py`.
   - `course_model.nsbta`, `course_model_V.nsbta` (clouds): per material a looping slide (no retail course turns or resizes one);
     `course_model.nsbtp`: texture swaps (lava, sea, wall flames, pinball tunnel). One animation frame per 60 Hz step (read from the

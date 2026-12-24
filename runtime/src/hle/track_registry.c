@@ -369,7 +369,8 @@ void hle_track_load(Cpu *c)
 
 /* STRacing::SkyDomePreRender = FUN_02031D88: sets the world matrix's position (0x027E0148, fx32 >> 3) to the camera's
  * and a projection with a far view distance. A sky that stands still in the world and is drawn at scale k looks the same when it follows the camera by 1 - k. Depth is W, and the sky's projection has another scaleW
- * (0x800) than the race view's (*0x021073FC): with the same one, sky and track cover each other by distance, as in MKDS. */
+ * (0x800) than the race view's (*0x021073FC): with the same one, sky and track cover each other by distance, as in MKDS.
+ * Drawn at scale k it is k times as near as it looks: scaleW / k gives it its true depth (Coconut Mall: a sea of the sky under the course). */
 extern u32 g_sasr_sky_scale_w;
 
 static void place_fog(int i)
@@ -389,7 +390,7 @@ void hle_sky_place(Cpu *c)
     int i = selected_expansion();
     place_fog(i);
     int still = i >= 0 && s_xp[i].sky > 0;
-    if (still) g_sasr_sky_scale_w = rd32(0x021073FCu);
+    if (still) g_sasr_sky_scale_w = (u32)(rd32(0x021073FCu) / s_xp[i].sky + 0.5f);
     O_02031D88(c);
     g_sasr_sky_scale_w = 0;
     if (!still) return;
