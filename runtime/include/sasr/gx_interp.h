@@ -1,5 +1,5 @@
-/* Frame interpolation (docs/FRAME_INTERPOLATION.md): a second 3D list per logic step, half way
- * between the last two, for displays of about 120 Hz.
+/* Frame interpolation (docs/FRAME_INTERPOLATION.md): extra 3D lists per logic step, between
+ * the last two, for displays of about 120 Hz.
  *
  * The game's 60 Hz logic and its render pass run once, unchanged. gx.c records the decoded geometry
  * commands of each list with the scene instance that sent them; when a list is complete, its
@@ -14,9 +14,15 @@
 /* Set by the renderer: 1 = record lists and build the ones in between. Read at the start of a list. */
 extern int g_sasr_interp;
 
-/* The list between list `from` and list `to` (SasrGxFrame.frame_no), or NULL: not recorded, a camera
- * cut, or not a race scene. Valid until the game thread runs again. */
-const SasrGxFrame *sasr_gx_mid_frame(u32 from, u32 to);
+/* Which pictures a step shows: called on the game thread when a list is complete, returns their number and for each
+ * the moment between the list before (0) and this one (below 1); 0 pictures = nothing in between is built.
+ * Default: 0 and 0.5. The platform sets its own, for the times its display really refreshes at. */
+#define SASR_INTERP_MAX 3
+extern int (*g_sasr_interp_plan)(float *t, int max);
+/* The pictures between list `from` and list `to` (SasrGxFrame.frame_no); 0: not recorded, a camera cut, or not a race
+ * scene. Picture i's list, or NULL = list `from` itself. Valid until the game thread runs again. */
+int sasr_gx_mid_count(u32 from, u32 to);
+const SasrGxFrame *sasr_gx_mid_frame(int i);
 
 /* HLE hooks: what is drawn until the next call belongs to `key` (an instance or object address;
  * 0 = nothing known). Matrices are matched between lists by key. */

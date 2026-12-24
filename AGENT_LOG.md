@@ -1,6 +1,19 @@
 # AGENT_LOG: current state (keep short; move stale items to AGENT_LOG_ADDENDUM.md)
 
 ## Snapshot (2026-12-17; latest work 2026-12-20: on-screen touch controls (MENU OVERHAUL H); 2026-12-20: beta APK 0.2.0-beta2 (touch controls + touch menus); 2026-12-19: beta APK 0.2.0-beta1 + games/sasr folder + crash/device logs (Android app layer below), official APK HQ assets = APK music (Next up 5), high fidelity scene mode (Next up 0))
+- **PERFORMANCE PASS (2026-12-23, user request: laggy menus, Shield below 60, Thor/Odin at different speeds).** Installed on all 4 devices.
+  - *Thor/Odin/RG speed:* races ran at 59.27 / 60.45 / 60.01 steps/s because a step was locked to two refreshes. Now 59.83 (DS) on all three;
+    pictures are interpolated for each refresh's real time (`plan_refreshes`, docs/FRAME_INTERPOLATION.md). Every sampled picture on screen for 1 refresh.
+  - *Shield:* races with everything off: 52.9-55 fps in Turbine Loop's heaviest stretch -> 59.83. Causes: the kernel gave the game ONE core
+    (`core_keeper`), generic ARM flags (`SASR_ARM32_FLAGS`), code spread (PGO, `scripts/pgo/`), all 128 OBJs asked per line (ds2d `obj_lines`), 64-bit
+    divisions in the mixer, 64-bit polygon tests (gx.c NEON). All in docs/ANDROID_PLATFORM_NOTES.md "Shield CPU facts". Single frames of 18-24 ms remain.
+  - *Menus:* the picture froze while the game loaded on its main thread. `runtime/src/hle/sdk_load.c`: native LZ77, copies and card reads, and
+    Sumo's `OS_Sleep(10)` after every 64-byte-buffered file chunk is skipped (0x020651D0 / 0x0206522A). Thor: freezes 65-320 ms -> 65-117 ms, track
+    load 3.5 -> 2.0 s. `-sdkverify` compares native against original (21,000 LZ calls, 0 different); `-nosdknative` / `debug.sasr.sdknative=2` = originals.
+  - Tools: `debug.sasr.framelog=N` + `scripts/frame_log.py`, `scripts/menu_freeze.py`, `debug.sasr.skipto=N`, host `-interpat T`, `-replog`, `-profframes A:B`.
+  - Tried and dropped: shorter I/O time (`-iocycles` 2: same work in longer single frames, sound gaps), `-marm`, `wfe`.
+  - **Next:** Shield menu transitions still freeze 65-180 ms (were 90-425; track load 6.1 -> 3.6 s) (real CPU work: the card thread's many small round trips, func_020CA300 area); the Shield repeats a
+    picture about every 6 s (59.83 against 60.00 Hz; needs vsync times, which API 19 has no NDK call for); 90 ms single frame at the race start with APK tracks on.
 - Phase: **2 (runtime bring-up).** Recompiler done (`recomp/recomp.py` → `gen/`, 8,496 functions, difftest passes 44,640 instructions). Boots, renders and plays up to the tutorial race on host and all 4 devices. **Latest (2026-12-18): native race minimap (drawn from the game's minimap state, ds2d renders only the TIME/BEST rows of engine B in races), pipelined GL handoff (game stopped only for `sasr_glr_latch`), Turbine Loop GPU stall fixed, wide race culling at the source.** Before (2026-12-17, 4th session): save persistence (host + Android) and no more DS dual-layout flashes in scene transitions** (see `blank` layout + fx fades below). Before: single-screen 16:9 title and menus (UI layout: per-polygon data rules, scenes from ROM file reads), on all 4 devices at 60 fps.** Before that: native dual-screen 3D, ds2d fast paths, Tegra sync fixes.
 - Read first: `docs/RESEARCH.md` (ROM, devices, architecture, **dsd status §3a**), then `docs/ANDROID_PLATFORM_NOTES.md` (measured Android/GPU facts from the sibling ports MC3PSPPort / Sa2Recomp / MCLA360Port).
 - ROM: `Game/Sonic and Sega All Stars Racing.nds`, **CS3E (USA)**, NitroSDK 5.3. ARM9 uncompressed, no overlays. 8,204 Thumb + 265 ARM functions in main, 27 in ITCM. Empty C++ `.exceptix`.

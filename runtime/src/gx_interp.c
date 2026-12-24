@@ -63,9 +63,15 @@ typedef struct {
 static Stream s_st[3];                /* the third for g_sasr_interp_test only */
 static Stream *s_cur = &s_st[0], *s_prev = &s_st[1];
 static int s_mode, s_side_mode;       /* matrix mode; that around a side sequence (sasr_gx_side_begin) */
-static SasrGxFrame s_mid;
+static SasrGxFrame s_mid[SASR_INTERP_MAX];
+static int s_mid_have[SASR_INTERP_MAX], s_nplan;      /* [i] 0: picture i is the older list itself */
 static u32 s_mid_from, s_mid_to;
 static int s_mid_ok;
+static double s_t;                  /* the list being built: 0 = the older list, 1 = the new one */
+
+/* Two pictures per step, the older list and the one half way (host, dumps). */
+static int plan_half(float *t, int max) { (void)max; t[0] = 0.0f; t[1] = 0.5f; return 2; }
+int (*g_sasr_interp_plan)(float *t, int max) = plan_half;
 
 /* ------------------------------------------------------------------ recording */
 static u32 *put(u32 head, u32 n)
@@ -198,7 +204,9 @@ static int aff_inv(const Aff *a, Aff *o)
     *o = q;
     return 1;
 }
-/* Half way between two rotations, row by row: directions and lengths (scale) separately, so a fast
+static double lerp(double a, double b) { return a + (b - a) * s_t; }
+static s32 lerp_fx(s32 a, s32 b) { return s_t == 0.5 ? (s32)(((s64)a + b) / 2) : (s32)(a + llrint((double)((s64)b - a) * s_t)); }
+/* At s_t between two rotations, row by row: directions and lengths (scale) separately, so a fast
  * spin does not shrink the object. Returns 0 (o = b) when they are too far apart. */
 static int rot_half(const double a[3][3], const double b[3][3], double o[3][3])
 {
@@ -206,12 +214,12 @@ static int rot_half(const double a[3][3], const double b[3][3], double o[3][3])
     for (int i = 0; i < 3; i++) {
         double la = sqrt(a[i][0] * a[i][0] + a[i][1] * a[i][1] + a[i][2] * a[i][2]);
         double lb = sqrt(b[i][0] * b[i][0] + b[i][1] * b[i][1] + b[i][2] * b[i][2]);
-        if (la < 1e-6 || lb < 1e-6) { for (int j = 0; j < 3; j++) q[i][j] = 0.5 * (a[i][j] + b[i][j]); continue; }
+        if (la < 1e-6 || lb < 1e-6) { for (int j = 0; j < 3; j++) q[i][j] = lerp(a[i][j], b[i][j]); continue; }
         double dot = (a[i][0] * b[i][0] + a[i][1] * b[i][1] + a[i][2] * b[i][2]) / (la * lb);
         if (dot < ROT_COS) { memcpy(o, b, sizeof q); return 0; }
         double l = 0;
-        for (int j = 0; j < 3; j++) { q[i][j] = a[i][j] / la + b[i][j] / lb; l += q[i][j] * q[i][j]; }
-        l = 0.5 * (la + lb) / sqrt(l);
+        for (int j = 0; j < 3; j++) { q[i][j] = lerp(a[i][j] / la, b[i][j] / lb); l += q[i][j] * q[i][j]; }
+        l = lerp(la, lb) / sqrt(l);
         for (int j = 0; j < 3; j++) q[i][j] *= l;
     }
     memcpy(o, q, sizeof q);
@@ -235,7 +243,7 @@ static int camera_half(const s32 *a, const s32 *b, u32 mid[12], Aff *Va_inv, Aff
     for (int j = 0; j < 3; j++) {
         double e = Vb_inv->t[j] - Va_inv->t[j];             /* the inverse's translation = the eye */
         d += e * e;
-        eye[j] = 0.5 * (Va_inv->t[j] + Vb_inv->t[j]);
+        eye[j] = lerp(Va_inv->t[j], Vb_inv->t[j]);
     }
     if (d > CUT_EYE * CUT_EYE) return 0;
     for (int j = 0; j < 3; j++) {                           /* columns = the camera's axes in the world */
@@ -353,7 +361,7 @@ static u32 vertices_half(const Seg *P, const Seg *G)
         s32 d[3] = { s_vb[i][0] - s_va[i][0], s_vb[i][1] - s_va[i][1], s_vb[i][2] - s_va[i][2] };
         if (abs(d[0]) > VTX_JUMP || abs(d[1]) > VTX_JUMP || abs(d[2]) > VTX_JUMP)
             for (int j = 0; j < 3; j++) d[j] = (s32)(sum[j] / good);
-        for (int j = 0; j < 3; j++) s_vb[i][j] = (s16)(s_vb[i][j] - d[j] / 2);
+        for (int j = 0; j < 3; j++) s_vb[i][j] = (s16)(s_vb[i][j] - (s_t == 0.5 ? d[j] / 2 : (s32)lrint(d[j] * (1.0 - s_t))));
     }
     return n;
 }
@@ -366,7 +374,7 @@ static double s_ms;
 static void mult_half(u32 cmd, const u32 *a, const u32 *b, u32 *o)
 {
     const s32 *sa = (const s32 *)a, *sb = (const s32 *)b;
-    if (cmd == 0x1B || cmd == 0x1C) { for (int i = 0; i < 3; i++) o[i] = (u32)(s32)(((s64)sa[i] + sb[i]) / 2); return; }
+    if (cmd == 0x1B || cmd == 0x1C) { for (int i = 0; i < 3; i++) o[i] = (u32)lerp_fx(sa[i], sb[i]); return; }
     int cols = cmd == 0x18 ? 4 : 3, has_t = cmd != 0x1A;
     Aff A, B, M;
     s32 ta[12], tb[12];
@@ -377,7 +385,7 @@ static void mult_half(u32 cmd, const u32 *a, const u32 *b, u32 *o)
     }
     aff_from(sa, cols, &A); aff_from(sb, cols, &B);
     rot_half((const double (*)[3])A.r, (const double (*)[3])B.r, M.r);
-    for (int j = 0; j < 3; j++) M.t[j] = 0.5 * (A.t[j] + B.t[j]);
+    for (int j = 0; j < 3; j++) M.t[j] = lerp(A.t[j], B.t[j]);
     u32 q[16];
     memcpy(q, sb, (cols == 4 ? 16u : 12u) * 4u);
     aff_to(&M, q, cols);
@@ -388,10 +396,21 @@ static void mult_half(u32 cmd, const u32 *a, const u32 *b, u32 *o)
 static void tex_half(const u32 *a, const u32 *b, u32 *o, u32 np)
 {
     for (u32 i = 0; i < np; i++) if (llabs((s64)(s32)b[i] - (s32)a[i]) > TEX_STEP) { memcpy(o, b, np * 4u); return; }
-    for (u32 i = 0; i < np; i++) o[i] = (u32)(s32)(((s64)(s32)a[i] + (s32)b[i]) / 2);
+    for (u32 i = 0; i < np; i++) o[i] = (u32)lerp_fx((s32)a[i], (s32)b[i]);
 }
 
-static int build_mid(void)
+static Seg *s_part[MAX_SEG];         /* partner of each of s_cur's segments */
+static void match_segments(void)
+{
+    static u16 prev_hash[HASH];
+    index_segments(s_prev);
+    memcpy(prev_hash, s_hash, sizeof s_hash);       /* s_cur's own numbering, without touching the table */
+    index_segments(s_cur);
+    memcpy(s_hash, prev_hash, sizeof s_hash);
+    for (u32 i = 0; i < s_cur->nseg; i++) s_part[i] = partner(s_prev, &s_cur->seg[i]);
+}
+
+static int build_mid(SasrGxFrame *out)
 {
     static SasrGxMeshRegion reg[64];
     static float up[3];
@@ -401,15 +420,7 @@ static int build_mid(void)
     u32 vmid[12];
     if (!camera_half(s_prev->cam, S->cam, vmid, &Ai, &Bi, &Vm)) { s_ncut++; return 0; }
     aff_mul(&Bi, &Vm, &D);                                  /* view now -> view half way */
-    index_segments(s_prev);
-    /* s_cur's own numbering, without touching the table. */
-    {
-        static u16 prev_hash[HASH];
-        memcpy(prev_hash, s_hash, sizeof s_hash);
-        index_segments(s_cur);
-        memcpy(s_hash, prev_hash, sizeof s_hash);
-    }
-    sasr_gx_replay_begin(&s_mid);
+    sasr_gx_replay_begin(out);
     s_mode = 0;
     u32 seg = 0, k = 0, mark = 0, nv = 0, iv = 0;
     const Seg *G = NULL, *P = NULL;
@@ -417,8 +428,8 @@ static int build_mid(void)
     u32 o[16];
     for (u32 i = 0; i < S->n;) {
         while (seg < S->nseg && S->seg[seg].at <= i) {
+            P = s_part[seg];
             G = &S->seg[seg++];
-            P = partner(s_prev, G);
             k = 0; iv = 0;
             nv = P && !G->key ? vertices_half(P, G) : 0;
             if (G->nvtx) { s_nseg++; s_nmatch += P != NULL; }
@@ -474,7 +485,7 @@ static int build_mid(void)
                         for (int j = 0; j < 3; j++) d += (W.t[j] - Wa.t[j]) * (W.t[j] - Wa.t[j]);
                         if (d <= JUMP * JUMP) {
                             rot_half((const double (*)[3])Wa.r, (const double (*)[3])W.r, W.r);
-                            for (int j = 0; j < 3; j++) W.t[j] = 0.5 * (W.t[j] + Wa.t[j]);
+                            for (int j = 0; j < 3; j++) W.t[j] = lerp(Wa.t[j], W.t[j]);
                         }
                     }
                     aff_mul(&W, &Vm, &M);
@@ -499,7 +510,7 @@ static int build_mid(void)
             for (u32 q = 0; persp && q < s_prev->nproj; q++) {
                 const s32 *a = s_prev->proj[q];
                 if (a[15] || a[10] != m[10] || a[14] != m[14] || abs(a[5] - m[5]) > m[5] / 8) continue;
-                m[0] = (a[0] + m[0]) / 2; m[5] = (a[5] + m[5]) / 2;
+                m[0] = lerp_fx(a[0], m[0]); m[5] = lerp_fx(a[5], m[5]);
                 break;
             }
             sasr_gx_replay_projection(m, (s32)p[16]);
@@ -543,7 +554,7 @@ static int build_mid(void)
                 for (int j = 0; j < 3; j++)
                     n.world_to_view[r * 4 + j] = (float)(m[r * 4] * D.r[0][j] + m[r * 4 + 1] * D.r[1][j] + m[r * 4 + 2] * D.r[2][j] + (r == 3 ? D.t[j] : 0.0));
             if (n.kind == SASR_GXN_TRACK && s_prev->has_anim && n.anim_ticks == s_prev->anim_ticks + (g_sasr_interp_test ? 2u : 1u)) {
-                n.anim_ticks = s_prev->anim_ticks + (g_sasr_interp_test ? 1u : 0u); n.anim_frac = g_sasr_interp_test ? 0.0f : 0.5f;
+                n.anim_ticks = s_prev->anim_ticks + (g_sasr_interp_test ? 1u : 0u); n.anim_frac = g_sasr_interp_test ? 0.0f : (float)s_t;
             }
             sasr_gx_replay_native(&n);
             break;
@@ -580,8 +591,16 @@ void sasr_gxr_list_end(const SasrGxFrame *done)
     if (s_cur->ok && s_prev->ok && s_cur->ncam == 1 && s_prev->ncam == 1 && s_prev->frame_no + (g_sasr_interp_test ? 2u : 1u) == s_cur->frame_no) {
         double t0 = g_sasr_interp_log > 0 ? sasr_host_ms() : 0.0;
         s_nlist++;
-        if (build_mid()) {
-            sasr_gx_replay_end(done);
+        float t[SASR_INTERP_MAX];
+        s_nplan = g_sasr_interp_plan(t, SASR_INTERP_MAX);
+        if (s_nplan > 0) match_segments();
+        for (int i = 0; i < s_nplan; i++) {
+            s_mid_have[i] = t[i] > 0.0f;
+            s_t = t[i];
+            if (s_mid_have[i] && !build_mid(&s_mid[i])) { s_nplan = 0; break; }     /* camera cut */
+            if (s_mid_have[i]) sasr_gx_replay_end(done);
+        }
+        if (s_nplan > 0) {
             s_mid_from = done->frame_no - 1u; s_mid_to = done->frame_no;
             s_mid_ok = 1;
             s_nmid++;
@@ -600,7 +619,5 @@ void sasr_gxr_list_end(const SasrGxFrame *done)
     } else { Stream *t = s_cur; s_cur = s_prev; s_prev = t; }
 }
 
-const SasrGxFrame *sasr_gx_mid_frame(u32 from, u32 to)
-{
-    return s_mid_ok && s_mid_from == from && s_mid_to == to ? &s_mid : NULL;
-}
+int sasr_gx_mid_count(u32 from, u32 to) { return s_mid_ok && s_mid_from == from && s_mid_to == to ? s_nplan : 0; }
+const SasrGxFrame *sasr_gx_mid_frame(int i) { return s_mid_have[i] ? &s_mid[i] : NULL; }

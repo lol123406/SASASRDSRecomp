@@ -53,6 +53,26 @@ Each section names its source doc, so details can be checked there before relyin
 - `glFinish` around sections for GPU-time attribution is **unreliable on Tegra**: each finish carries a large fixed cost. Use on/off experiments instead (`debug.sasr.exp` bits 1/2 skip the 3D draws / split composites).
 - API 19 adb has no `exec-out`. For binary dumps, write to `externalDataPath` and `adb pull`. Git Bash needs `MSYS_NO_PATHCONV=1` for `/sdcard` paths.
 
+### Shield CPU facts (measured 2026-12-23)
+- **The kernel runs the game on one core unless about 1.75 threads want to run on average** (Tegra `cpuquiet`, `runnable`
+  governor; it drops back below about 1.25). A game thread and a GL thread that overlap give about 1.2, so
+  `/sys/devices/system/cpu/online` said `0` in races and the GL work ran after the emulation instead of beside it. No app
+  interface asks for cores. `core_keeper` (android_main.c; only where `/sys/devices/system/cpu/cpuquiet` exists;
+  `debug.sasr.keepcore=0` = off) is a nice-19 thread that counts as the missing one: 1 ms of `isb`, then 1 ms of sleep
+  once a second core is up.
+- A plain busy loop there takes the clock from 1.8 to 1.5 GHz (CPU and GPU share one power budget); `isb` does not.
+- **Never use `wfe` in an app thread on this kernel:** other threads' FP registers got corrupted (NaN in the GL thread within seconds).
+- **Code size costs speed.** The game is 35 MB of Thumb code against 32 KB of instruction cache: the same build with
+  `-marm` (52 MB) was 9% slower. The NDK's armv7-a flags leave out the A15's hardware divide (`SASR_ARM32_FLAGS`).
+- **Profile-guided layout (`scripts/pgo/armeabi-v7a.profdata`, used automatically by CMake) took race emulation from 14.3 to
+  11.5 ms.** Code without a match in the profile still builds, only slower: refresh it after `recomp.py` changes or large
+  runtime changes. (1) `build_android.py --abi armeabi-v7a --variant pgogen --define SASR_PGO=gen`; (2) install it with
+  `adb install -r -g --abi armeabi-v7a` on the Thor or RG Slide (they run 32-bit apps and are faster; without `--abi` the
+  APK's 64-bit half runs and nothing is counted); (3) play or script races with `debug.sasr.pgo=FRAME`, which writes
+  `<files>/sasr.profraw`; (4) `llvm-profdata merge -sparse -o scripts/pgo/armeabi-v7a.profdata *.profraw` with NDK r25c's tool.
+  No arm64 profile yet (arm64 emulation is 3-6 ms).
+- 64-bit divisions are library calls on 32-bit ARM: keep them out of per-sample and per-vertex code.
+
 ## Adreno / Mali facts
 *(MC3 gpu-profiles.md, learnings.md; MCLA ANDROID_PORT_PLAN.md; Sa2 ARCHITECTURE.md)*
 - ES 3.2, fragment highp, 32-bit indices, `GL_EXT_shader_framebuffer_fetch`. The unchanged armeabi-v7a GLES2 APK runs on Mali-G57 and Adreno 740.

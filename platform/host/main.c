@@ -37,6 +37,8 @@
 u64 sasr_gx_stat_commands(void);
 u64 sasr_gx_stat_swaps(void);
 void sasr_prof_report(int top, int reset);
+static long s_prof_a, s_prof_b;
+static int s_rep_log;
 
 static long s_frames, s_max_frames = -1;
 static int s_dump_regs;
@@ -196,7 +198,18 @@ static void on_vblank(void *user)
             SLOG_I("oam e1 #%3d attr %04X %04X %04X  x %3d y %3d", i, a0, a1, a2, a1 & 511u, a0 & 255u);
         }
     }
-    if (s_frames % 60 == 0) {
+    if (s_rep_log) {
+        static u32 last, run;
+        u32 no = sasr_gx_render_frame()->frame_no;
+        if (no == last) run++;
+        else { if (run > 1) SLOG_I("no new 3D list for %u frames up to frame %ld", run, s_frames); run = 0; }
+        last = no;
+    }
+    if (s_prof_a) {         /* -profframes A:B: where the guest spends emulated time, polls by loop branch */
+        if (s_frames == s_prof_a) sasr_prof_report(0, 1);
+        if (s_frames == s_prof_b) { SLOG_I("poll profile of frames %ld-%ld:", s_prof_a, s_prof_b); sasr_prof_report(24, 1); }
+    }
+    if (s_frames % 60 == 0 && !s_prof_a) {
         double sec = (double)(clock() - s_t0) / CLOCKS_PER_SEC;
         SLOG_I("frame %ld (%.1f fps host), gx cmds %llu, swaps %llu", s_frames, s_frames / (sec > 0 ? sec : 1),
                (unsigned long long)sasr_gx_stat_commands(), (unsigned long long)sasr_gx_stat_swaps());
@@ -323,6 +336,9 @@ static DWORD WINAPI watchdog(LPVOID arg)
 }
 #endif
 
+static float s_interp_at;
+static int plan_at(float *t, int max) { (void)max; t[0] = 0.0f; t[1] = s_interp_at; return 2; }
+
 int main(int argc, char **argv)
 {
 #ifdef _WIN32
@@ -379,6 +395,12 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-dumppolys") && i + 1 < argc) { s_dump3d = 1; s_dump_polys = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "-window")) s_gl = 1;
         else if (!strcmp(argv[i], "-glhidden")) { s_gl = 1; s_gl_visible = 0; s_throttle = 0; }
+        else if (!strcmp(argv[i], "-profframes") && i + 1 < argc) sscanf(argv[++i], "%ld:%ld", &s_prof_a, &s_prof_b);
+        else if (!strcmp(argv[i], "-sdkverify")) { extern int g_sasr_sdk_native; g_sasr_sdk_native = 2; }
+        else if (!strcmp(argv[i], "-pollcycles") && i + 1 < argc) g_sasr_poll_cycles = (u32)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-iocycles") && i + 1 < argc) g_sasr_io_cycles = (u32)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-replog")) s_rep_log = 1;     /* stretches of frames without a new 3D list (the picture stands still) */
+        else if (!strcmp(argv[i], "-nosdknative")) { extern int g_sasr_sdk_native; g_sasr_sdk_native = 0; }
         else if (!strcmp(argv[i], "-nothrottle")) s_throttle = 0;
         else if (!strcmp(argv[i], "-hash") && i + 1 < argc) s_hash_every = atol(argv[++i]);   /* state hash every N frames */
         else if (!strcmp(argv[i], "-statedump") && i + 1 < argc) s_state_dump_at = atol(argv[++i]);
@@ -426,6 +448,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-hqflip") && i + 1 < argc) s_hq_flip_at = atol(argv[++i]);   /* flip APK music at frame F */
         else if (!strcmp(argv[i], "-interplog") && i + 1 < argc) g_sasr_interp_log = atoi(argv[++i]);     /* statistics every N lists */
         else if (!strcmp(argv[i], "-interptest")) g_sasr_interp_test = 1;
+        else if (!strcmp(argv[i], "-interpat") && i + 1 < argc) { s_interp_at = (float)atof(argv[++i]); g_sasr_interp_plan = plan_at; }  /* second picture at T, not 0.5 */
         else if (!strcmp(argv[i], "-interpdump") && i + 1 < argc) g_sasr_interp_dump = atol(argv[++i]);  /* log 3D list N */
         else if (!strcmp(argv[i], "-fps120")) fps120 = 1;        /* as on a 120 Hz display */
         else if (!strcmp(argv[i], "-fps60")) fps120 = 0;

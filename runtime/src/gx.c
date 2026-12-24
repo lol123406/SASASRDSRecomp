@@ -8,6 +8,9 @@
 #include <math.h>
 #include <string.h>
 #include <stddef.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 #include "sasr/runtime.h"
 #include "sasr/gx.h"
 #include "sasr/gx_interp.h"
@@ -115,15 +118,34 @@ static int s_box_result;
 /* ------------------------------------------------------------------ matrix helpers */
 static void mtx_identity(Mtx m) { memset(m, 0, sizeof(Mtx)); m[0] = m[5] = m[10] = m[15] = 0x1000; }
 
+static inline void xform4(const Mtx m, s32 x, s32 y, s32 z, s32 w, s32 out[4])
+{
+#if defined(__ARM_NEON)
+    int32x4_t a = vld1q_s32(m), b = vld1q_s32(m + 4), c = vld1q_s32(m + 8), d = vld1q_s32(m + 12);
+    int64x2_t lo = vmull_n_s32(vget_low_s32(a), x), hi = vmull_n_s32(vget_high_s32(a), x);
+    lo = vmlal_n_s32(lo, vget_low_s32(b), y); hi = vmlal_n_s32(hi, vget_high_s32(b), y);
+    lo = vmlal_n_s32(lo, vget_low_s32(c), z); hi = vmlal_n_s32(hi, vget_high_s32(c), z);
+    lo = vmlal_n_s32(lo, vget_low_s32(d), w); hi = vmlal_n_s32(hi, vget_high_s32(d), w);
+    vst1q_s32(out, vcombine_s32(vshrn_n_s64(lo, 12), vshrn_n_s64(hi, 12)));
+#else
+    for (int j = 0; j < 4; j++)
+        out[j] = (s32)(((s64)x * m[j] + (s64)y * m[4 + j] + (s64)z * m[8 + j] + (s64)w * m[12 + j]) >> 12);
+#endif
+}
+
 static void mtx_mul(Mtx m, const Mtx n)    /* m = n * m */
 {
     Mtx r;
+#if defined(__ARM_NEON)
+    for (int i = 0; i < 4; i++) xform4(m, n[i * 4], n[i * 4 + 1], n[i * 4 + 2], n[i * 4 + 3], r + i * 4);
+#else
     for (int i = 0; i < 4; i++)
         for (int j = 0; j < 4; j++) {
             s64 acc = 0;
             for (int k = 0; k < 4; k++) acc += (s64)n[i * 4 + k] * m[k * 4 + j];
             r[i * 4 + j] = (s32)(acc >> 12);
         }
+#endif
     memcpy(m, r, sizeof(Mtx));
 }
 
@@ -133,12 +155,6 @@ static void update_clip(void)
     memcpy(s_clip, s_proj, sizeof(Mtx));
     mtx_mul(s_clip, s_pos);            /* clip = pos * proj */
     s_clip_dirty = 0;
-}
-
-static void xform4(const Mtx m, s32 x, s32 y, s32 z, s32 w, s32 out[4])
-{
-    for (int j = 0; j < 4; j++)
-        out[j] = (s32)(((s64)x * m[j] + (s64)y * m[4 + j] + (s64)z * m[8 + j] + (s64)w * m[12 + j]) >> 12);
 }
 
 /* Which matrices a load/multiply affects in the current mode. */
@@ -223,9 +239,20 @@ static s64 plane_dist(const SasrGxVertex *v, int plane)
 /* Planes (bit = plane_dist index) the vertex lies strictly outside of. */
 static inline u32 outcode(const SasrGxVertex *v)
 {
+#if defined(__ARM_NEON)
+    /* The same in 32 bits: v > w, and v + w < 0 (saturating, which keeps the sign). */
+    static const u32 k_hi[4] = { 1, 4, 32, 0 }, k_lo[4] = { 2, 8, 16, 0 };
+    int32x4_t p = vld1q_s32(&v->x), w = vdupq_n_s32(v->w);
+    uint32x4_t hi = vandq_u32(vcgtq_s32(p, w), vld1q_u32(k_hi));
+    uint32x4_t lo = vandq_u32(vcltq_s32(vqaddq_s32(p, w), vdupq_n_s32(0)), vld1q_u32(k_lo));
+    uint32x4_t o = vorrq_u32(hi, lo);
+    uint32x2_t h = vpadd_u32(vget_low_u32(o), vget_high_u32(o));
+    return vget_lane_u32(vpadd_u32(h, h), 0);
+#else
     s64 w = v->w, x = v->x, y = v->y, z = v->z;
     return (u32)(w - x < 0) | (u32)(w + x < 0) << 1 | (u32)(w - y < 0) << 2 | (u32)(w + y < 0) << 3 |
            (u32)(w + z < 0) << 4 | (u32)(w - z < 0) << 5;
+#endif
 }
 
 /* Is a quad's shading more than one linear function over a plane (see SasrGxPoly.quad)? With

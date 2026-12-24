@@ -1,5 +1,5 @@
 """When each picture of the app reached the screen, from `adb shell dumpsys SurfaceFlinger --latency '<layer>'`.
-Usage: frame_times.py FILE   (FILE: one or more such dumps; the longest is used)"""
+Usage: frame_times.py FILE   (FILE: one or more such dumps; the last with pictures is used)"""
 import sys
 from collections import Counter
 
@@ -11,7 +11,7 @@ for l in open(sys.argv[1]):
         blocks.append((int(f[0]), cur))
     elif len(f) == 3 and all(x.isdigit() for x in f) and 0 < int(f[1]) < 1 << 62:
         cur.append(int(f[1]))
-period, t = max(blocks, key=lambda b: len(b[1]), default=(0, []))
+period, t = next((b for b in reversed(blocks) if len(b[1]) > 20), (0, []))
 d = [b - a for a, b in zip(t, t[1:])]
 if not d:
     sys.exit('no frames')

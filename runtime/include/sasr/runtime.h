@@ -33,8 +33,10 @@ SASR_NORETURN void sasr_panic(const char *fmt, ...);
 #define SASR_CYCLES_PER_FRAME (SASR_CYCLES_PER_LINE * SASR_LINES_PER_FRAME)
 /* Cycles charged for one RT_POLL budget period / one slow-path I/O access. */
 #define SASR_POLL_PERIOD 64
-#define SASR_POLL_CYCLES 256u
-#define SASR_IO_CYCLES 8u
+#define SASR_POLL_CYCLES g_sasr_poll_cycles
+extern u32 g_sasr_poll_cycles;
+#define SASR_IO_CYCLES g_sasr_io_cycles
+extern u32 g_sasr_io_cycles;
 
 typedef enum {
     EV_HBLANK, EV_LINE, EV_TIMER0, EV_TIMER1, EV_TIMER2, EV_TIMER3,

@@ -85,3 +85,18 @@ void sasr_card_write_romctrl(u32 v)
         if (s_left == before) break;
     }
 }
+
+/* len bytes at card address src, as reading them page by page over the bus gives them (hle/sdk_load.c). */
+void sasr_card_copy(u8 *dst, u32 src, u32 len)
+{
+    u32 page = src & ~511u;
+    if (page != s_log_next) {
+        if (g_sasr_card_log) SLOG_I("card: read run at %08X (%s)", page, sasr_romfs_path_at(page) ? sasr_romfs_path_at(page) : "-");
+        sasr_romfs_note_read(page);
+    }
+    s_log_next = (src + len + 511u) & ~511u;
+    u32 have = src < g_rom_size ? (u32)(g_rom_size - src) : 0;
+    if (have > len) have = len;
+    memcpy(dst, g_rom + src, have);
+    memset(dst + have, 0xFF, len - have);
+}

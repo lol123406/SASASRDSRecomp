@@ -25,6 +25,25 @@ endif()
 
 if(ANDROID)
   add_compile_options(-ffunction-sections -fdata-sections)
+  # 32-bit ARM exists for the Shield (Tegra 4: Cortex-A15): hardware divide and VFPv4, which the NDK's generic armv7-a
+  # leaves out. For an older 32-bit CPU (Cortex-A8/A9) pass -DSASR_ARM32_FLAGS="".
+  set(SASR_ARM32_FLAGS "-march=armv7ve -mtune=cortex-a15 -mfpu=neon-vfpv4" CACHE STRING "extra compiler flags of the armeabi-v7a build")
+  if(ANDROID_ABI STREQUAL "armeabi-v7a" AND SASR_ARM32_FLAGS)
+    separate_arguments(SASR_ARM32_LIST UNIX_COMMAND "${SASR_ARM32_FLAGS}")
+    add_compile_options(${SASR_ARM32_LIST})
+  endif()
+  # Profile-guided layout (docs/ANDROID_PLATFORM_NOTES.md): the recompiled game is over 30 MB of code, and what runs of it
+  # must fit the instruction cache. gen: a build that counts (debug.sasr.pgo=FRAME writes the profile); use: the real one.
+  set(SASR_PGO "auto" CACHE STRING "gen, use, off, or auto = use when the profile exists")
+  set(SASR_PGO_FILE "${CMAKE_SOURCE_DIR}/scripts/pgo/${ANDROID_ABI}.profdata")
+  if(SASR_PGO STREQUAL "gen")
+    add_compile_options(-fprofile-instr-generate)
+    add_link_options(-fprofile-instr-generate)
+    add_compile_definitions(SASR_PGO_GEN=1)
+  elseif(SASR_PGO STREQUAL "use" OR (SASR_PGO STREQUAL "auto" AND EXISTS "${SASR_PGO_FILE}"))
+    add_compile_options("-fprofile-instr-use=${SASR_PGO_FILE}" -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled)
+    add_link_options(-Wl,-z,keep-text-section-prefix)
+  endif()
 endif()
 
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
@@ -84,6 +103,7 @@ add_library(sasr_runtime STATIC
   runtime/src/coro.c
   runtime/src/threads.c
   runtime/src/hle/nitro_os.c
+  runtime/src/hle/sdk_load.c
   runtime/src/hle/movie.c
   runtime/src/hle/camera.c
   runtime/src/hle/minimap.c

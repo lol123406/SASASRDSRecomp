@@ -25,13 +25,12 @@ int sasr_glr_init(const SasrGlConfig *cfg);
 void sasr_glr_latch(int out_w, int out_h);
 void sasr_glr_issue(int out_w, int out_h);
 void sasr_glr_frame(int out_w, int out_h);
-/* 120 fps in races (sasr/gx_interp.h): two pictures per game frame. sasr_glr_latch then also draws the
- * list half way, sasr_glr_issue draws the first picture (the last list), and when sasr_glr_second()
- * says so, sasr_glr_issue_second draws the second one (half way to the new list), to be presented
- * half a game frame after the first. Without a second picture nothing changes.
+/* 120 fps in races (sasr/gx_interp.h): one to three pictures per game frame, for the moments that
+ * g_sasr_interp_plan asks for. sasr_glr_issue draws the first one; while sasr_glr_second() says there
+ * is another, sasr_glr_issue_second draws it, to be presented one display refresh later.
  * On while the player wants it (want120, VIDEO SETTINGS) and the display is fast enough. */
 extern int g_sasr_glr_want120;
-extern int g_sasr_glr_late;     /* atomic: the game is behind its clock: no second pictures until it has caught up */
+extern int g_sasr_glr_late;     /* atomic: the game is behind its clock: no pictures in between until it has caught up */
 extern float g_sasr_glr_display_hz;         /* set by the platform; 0 = unknown */
 int sasr_glr_interp_on(void);               /* wanted and possible (also outside races) */
 int sasr_glr_second(void);

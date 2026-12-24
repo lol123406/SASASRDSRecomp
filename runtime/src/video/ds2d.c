@@ -48,6 +48,12 @@ typedef struct {
      * frame, so an identical fill can skip those stores. Any other writer of a row clears it. */
     u8 run_ok[SASR_SCREEN_H];
     u32 run_back[SASR_SCREEN_H], run_fx[SASR_SCREEN_H];
+    /* OBJs by line (bit i = OBJ i reaches the line), for the OAM in oam_seen: obj_lines(). */
+    u8 oam_seen[1024];
+    int lines_ok;
+    u32 on_line[256][4];
+    int line_objs;              /* some OBJ reaches the current line (obj[] is not all empty) */
+    int bg0_live;               /* bg[0] still holds a line of live 3D (OPAQUE | V3D) */
 } Engine;
 
 #define VL_SCREEN 6             /* GPU layer = the whole screen (VRAM display of a GPU-owned bank) */
@@ -297,6 +303,25 @@ static void step_affine(Engine *E)
 static const u8 k_obj_w[3][4] = { { 8, 16, 32, 64 }, { 16, 32, 32, 64 }, { 8, 8, 16, 32 } };
 static const u8 k_obj_h[3][4] = { { 8, 16, 32, 64 }, { 8, 8, 16, 32 }, { 16, 32, 32, 64 } };
 
+/* The OBJs that reach line y, in OAM order (instead of asking all 128 again on every line). OAM is compared
+ * every line, so a write in the middle of a frame counts from the next line on, as before. */
+static const u32 *obj_lines(Engine *E, int y)
+{
+    if (!E->lines_ok || memcmp(E->oam_seen, E->oam, sizeof E->oam_seen)) {
+        memcpy(E->oam_seen, E->oam, sizeof E->oam_seen);
+        memset(E->on_line, 0, sizeof E->on_line);
+        for (u32 i = 0; i < 128; i++) {
+            const u8 *o = E->oam_seen + i * 8;
+            u32 a0 = rd16le(o), a1 = rd16le(o + 2), shape = (a0 >> 14) & 3u;
+            if ((a0 & 0x300u) == 0x200u || shape == 3) continue;
+            u32 h = (u32)k_obj_h[shape][(a1 >> 14) & 3u] << ((a0 & 0x300u) == 0x300u);
+            for (u32 k = 0; k < h; k++) E->on_line[(a0 + k) & 255u][i >> 5] |= 1u << (i & 31u);
+        }
+        E->lines_ok = 1;
+    }
+    return E->on_line[y & 255];
+}
+
 /* allow_v: bitmap OBJ pixels that show a GPU-owned bank 1:1 (the pixel at screen x,y reads the
  * capture's x,y, as when a grid of 64x64 bitmap OBJs displays a dual-screen 3D capture) become GPU
  * layer pixels. Returns that bank, or -1. */
@@ -304,16 +329,21 @@ static int render_objs(Engine *E, int y, int allow_v)
 {
     u32 dispcnt = IO32(E->io);
     int vbank = -1;
+    E->line_objs = 0;
     memset(E->obj, 0, sizeof E->obj);
     memset(E->objwin, 0, sizeof E->objwin);
     if (E->has_screen) memset(E->sobj, 0, sizeof E->sobj);
     if (!(dispcnt & 0x1000u) && !(dispcnt & 0x8000u)) return -1;
+    const u32 *on = obj_lines(E, y);
+    if (!(on[0] | on[1] | on[2] | on[3])) return -1;
+    E->line_objs = 1;
     u32 live = 0;
     if (allow_v)
         for (int b = 0; b < 4; b++) if (gpu_bank_ok(b, s_gpu_woff[b])) live |= 1u << b;
     const u8 *objext = (dispcnt & (1u << 31)) ? sasr_vram_objext_ptr(E->e) : NULL;
     u32 boundary = (dispcnt & 0x10u) ? 32u << ((dispcnt >> 20) & 3u) : 32u;
-    for (int i = 0; i < 128; i++) {
+    for (int word = 0; word < 4; word++) for (u32 left = on[word]; left; left &= left - 1u) {
+        int i = word * 32 + __builtin_ctz(left);
         const u8 *o = E->oam + i * 8;
         u32 a0 = rd16le(o), a1 = rd16le(o + 2), a2 = rd16le(o + 4);
         int rs = (a0 & 0x100u) != 0;
@@ -336,6 +366,33 @@ static int render_objs(Engine *E, int y, int allow_v)
         }
         u32 alpha = (a2 >> 12) & 15u;
         if (mode == 3 && alpha == 0) continue;
+        if (!rs && mode < 2 && E->obj_anchor[i] != ANCHOR_SCREEN) {
+            /* Plain tiled OBJ (nearly all): the rules of the general loop below, one lookup per 8-pixel tile row. */
+            u32 ty = (u32)((a1 & 0x2000u) ? h - 1 - dy : dy), unit = c256 ? 64u : 32u;
+            u32 base = E->obj_vram + ((dispcnt & 0x10u) ? tile * boundary : tile * 32u)
+                     + (ty >> 3) * ((dispcnt & 0x10u) ? (u32)(w >> 3) * unit : 1024u) + (ty & 7u) * (unit >> 3);
+            const u8 *ep = objext ? objext + (a2 >> 12) * 512u : NULL;
+            const u16 *pal = c256 ? E->objpal : E->objpal + (a2 >> 12) * 16u;
+            u8 anc = E->obj_anchor[i], flag = (u8)(mode == 1 ? OF_SEMI : 0);
+            u32 flip = (a1 & 0x1000u) ? 7u : 0u;
+            for (s32 t = 0; t < w; t += 8) {
+                s32 x = x0 + t;
+                if (x <= -8 || x >= 256) continue;
+                const u8 *row = sasr_vram_ptr_fast(base + (u32)((flip ? w - 8 - t : t) >> 3) * unit);
+                if (!row) continue;
+                for (u32 k = x < 0 ? (u32)-x : 0u; k < 8u && x + (s32)k < 256; k++) {
+                    u32 px = k ^ flip, idx = c256 ? row[px] : (row[px >> 1] >> ((px & 1u) * 4u)) & 15u;
+                    if (!idx) continue;
+                    s32 X = x + (s32)k;
+                    if ((E->obj[X] & OPAQUE) && E->objprio[X] <= prio) continue;
+                    E->obj[X] = c15_to_c18(c256 && ep ? rd16le(ep + idx * 2u) : pal[idx]) | OPAQUE;
+                    E->objprio[X] = (u8)prio;
+                    E->objanc[X] = anc;
+                    E->objflag[X] = flag;
+                }
+            }
+            continue;
+        }
         for (s32 sx = 0; sx < bw; sx++) {
             s32 x = x0 + sx;
             if (x < 0 || x >= 256) continue;
@@ -628,7 +685,7 @@ static void compose_line(Engine *E, int y, int vl)
     }
     if (gpu_only) {
         int any_obj = 0;
-        if (obj_on) for (int x = 0; x < 256 && !any_obj; x++) any_obj = (E->obj[x] & OPAQUE) != 0;
+        if (obj_on && E->line_objs) for (int x = 0; x < 256 && !any_obj; x++) any_obj = (E->obj[x] & OPAQUE) != 0;
         if (!any_obj) {
             /* The whole row is the plain fill (the race outside the HUD rows). */
             if (!(was_run && E->run_back[y] == run_back && E->run_fx[y] == run_fx)) {
@@ -921,14 +978,16 @@ void sasr_video_line(int y)
         }
         int vl = -1;
         for (int n = 0; n < 4; n++) {
-            int type = k_bg_types[bgmode][n];
+            int type = k_bg_types[bgmode][n], was_live = n == 0 && E->bg0_live;
+            if (n == 0) E->bg0_live = 0;
             /* Disabled, or left out by the layout (hidden layers never reach composition). */
             if (!(dispcnt & (0x100u << n)) || type == BG_NONE || ((g_sasr_video_layout[e].hide >> n) & 1u)) { memset(E->bg[n], 0, sizeof E->bg[n]); continue; }
             if (n == 0 && e == 0 && (dispcnt & 8u)) {
                 if (a_live) {
                     vl = 0;
                     set_gpu_layer(E, SASR_VSRC_3D, SASR_VALPHA_3D);
-                    for (int x = 0; x < 256; x++) E->bg[0][x] = OPAQUE | V3D;
+                    if (!was_live) for (int x = 0; x < 256; x++) E->bg[0][x] = OPAQUE | V3D;
+                    E->bg0_live = 1;
                     continue;
                 }
                 for (int x = 0; x < 256; x++) {

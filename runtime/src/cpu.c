@@ -9,6 +9,7 @@ u8 g_main_ram[SASR_MAIN_RAM_SIZE];
 u8 g_itcm[SASR_ITCM_SIZE];
 u8 g_dtcm[SASR_DTCM_SIZE];
 s32 g_sasr_poll = SASR_POLL_PERIOD;
+u32 g_sasr_poll_cycles = 256, g_sasr_io_cycles = 8;
 SasrCp15 g_cp15;
 Cpu *g_cpu;
 

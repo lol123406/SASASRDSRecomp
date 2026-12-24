@@ -64,3 +64,15 @@
 0x02016788  hle_frame_tick              # frame tick: logic steps, then the render pass
 0x0205EB78  hle_render_begin            # first call of the tick's render pass
 0x020CD078  hle_mtx_lookat              # MTX_LookAt (pos, up, target, mtx): the scene view's eye orbits by the right stick
+# --- Loading (runtime/src/hle/sdk_load.c): the SDK's decompression, copy and card loops, natively.
+0x020D5BDC  hle_read_lz8            # MI_ReadUncompLZ8(context, chunk, size): streaming LZ77
+0x020D5D60  hle_read_lz16           # MI_ReadUncompLZ16: the same to VRAM
+0x020D51F4  hle_cpu_copy8           # MI_CpuCopy8(src, dst, size)
+0x020CA090  hle_card_read_cpu       # card read by the CPU (card, dst, card address, size)
+0x020D7480  hle_dc_flush_all        # DC_... whole data cache
+0x020D74AC  hle_dc_clean_all
+0x020D74E0  hle_dc_invalidate       # DC_InvalidateRange
+0x020D74FC  hle_dc_store            # DC_StoreRange
+0x020D7518  hle_dc_flush            # DC_FlushRange
+0x020D8458  hle_spin_wait           # OS_SpinWait(cycles)
+0x020D6EB4  hle_os_sleep            # OS_Sleep(ms): not between the chunks of a front-end scene

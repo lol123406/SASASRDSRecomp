@@ -1,7 +1,7 @@
 # 120 fps by frame interpolation (built 2026-12-23)
 
 Goal (AGENTS.md): 120 fps on the Ayn Thor and Odin 3. The game logic is a fixed 60 Hz step and stays one; in
-races the port draws a second picture between two logic steps. VIDEO SETTINGS > FRAME RATE 60 FPS / 120 FPS
+races the port draws the pictures between two logic steps, each for the moment its display refresh shows. VIDEO SETTINGS > FRAME RATE 60 FPS / 120 FPS
 (`video.fps120`, portcfg id 13, default 120; does nothing on a display below 100 Hz, so the Shield is unchanged).
 
 ## How it works
@@ -11,16 +11,19 @@ stream is replayed**, no game code runs twice and the game cannot notice it.
    key, tag, mesh, native track markers) while it draws the list as always (`REC()`, `record()`).
 2. At the end of the list `runtime/src/gx_interp.c build_mid()` pairs each model with the same one in the previous
    list (key = instance address + occurrence; without a key: texture, vertex count, commands, nearest position),
-   puts every matrix half way and replays the stream into an extra list. GX state is saved and restored around it.
-3. `platform/gl/gl_renderer.c`: the VBlank of list N shows list N-1 (as before) and then the halfway list of
-   N-1 and N. **No added latency**: the first picture is the one a 60 fps run shows, pixel for pixel.
-4. Android `pace()`: in races at 120 fps a logic step takes exactly two refreshes when that is within 1.5% of the DS
-   rate, phase from AChoreographer (dlsym). `ANativeWindow_setFrameRate(120)` on API 30+.
-   - **The refresh rate is measured from the vsync times**: all three report 120.00 Hz, but the Thor runs at 118.5, the
-     Odin at 120.9, the RG Slide at 120.0. The mixer is told the resulting speed (`g_sasr_audio_pace_ppm`); without
-     that the Thor ran out of sound (-0.95% against the +-0.5% of its fill control).
-   - Behind schedule (> half a refresh): steps go out at once and without second picture (`g_sasr_glr_late`), so a slow
-     GPU costs second pictures, not game speed.
+   puts every matrix at a fraction t between the two and replays the stream into an extra list (up to 3 per step). GX state is saved and restored around it.
+3. Which t: `g_sasr_interp_plan`, called when a list is complete. Host: 0 and 0.5 (picture 0 = the older list itself,
+   pixel for pixel the 60 fps picture). Android `plan_refreshes()`: **the logic runs at the DS rate (59.83 Hz) on every
+   device**; each step owns the refreshes in the 16.7 ms that begin half a step after its start, and each refresh gets
+   the picture of its own time. A step has 2 pictures, now and then 1 (Thor, 118.5 Hz) or 3 (Odin, 120.9 Hz).
+   - Until 2026-12-23 (evening) a step was locked to two refreshes with t = 0 / 0.5. All three devices report 120.00 Hz
+     but the Thor runs at 118.5, the Odin at 120.9, the RG Slide at 120.0: races ran at 59.27 / 60.45 / 60.01 steps
+     per second. Do not go back to locking.
+   - Refresh time and phase are measured from AChoreographer (dlsym). `ANativeWindow_setFrameRate(120)` on API 30+.
+4. `platform/gl/gl_renderer.c`: `sasr_glr_latch` draws the pictures in between while the game is stopped, except the last
+   (drawn in its turn, `sasr_glr_issue_second`). With the Android plan the game's own list is not drawn at all; when
+   there is nothing in between (camera cut, `g_sasr_glr_late`), the new list is shown directly, one step early.
+   - Behind schedule (> half a refresh): no pictures in between, so a slow GPU costs pictures, not game speed.
 
 Rules in `build_mid`:
 - Camera: eye and rotation apart, translation rebuilt from both. Cut = eye > 25 or > ~30 degrees: no halfway camera.
@@ -37,13 +40,20 @@ effects such as the karts' engine shake (up/down every step: the halfway picture
 ## Tools
 - Host: `-fps120` / `-fps60`; `-dump` writes `frame_N_gl.bmp` and `_gl2.bmp` (second picture); `-interplog N`
   (N > 2: statistics every N lists; 1: each model without partner; 2: position of each keyed model).
+- `scripts/frame_log.py` + `debug.sasr.framelog=N`: every frame's times, steps/s, pictures per step.
 - `-interptest`: rebuilds the *known* list N-1 from N-2 and N; `scripts/interp_check.py` compares it with the real
   one (rms, `--sheet`). A collision (velocity changes within one step) scores badly by nature: mk_beach 11801.
 - Android: `debug.sasr.fps` 60 / 120, `debug.sasr.interplog`; log line `120 fps: N of 600 frames with a second picture`.
 - `debug.sasr.latelog` 1: every frame more than 20 ms behind, with the time spent in the latch and in GL.
 - `scripts/frame_times.py`: how long each picture stayed on screen, from `dumpsys SurfaceFlinger --latency`.
 
-## Checked (2026-12-23)
+## Checked after the change to real refresh times (2026-12-23, Turbine Loop, DS graphics)
+- Thor, Odin, RG Slide: 59.83 steps/s each, no late step in 2100 frames, every sampled picture on screen for exactly 1 refresh
+  (118.5 / 120.9 / 120.0 pictures/s, 125 of 125 each).
+- Host: 58 state hashes equal between 60 and 120 fps up to frame 11600, 8 of 8 first pictures identical;
+  `-interpat T` puts the second picture at T: its difference to the first grows evenly (0.2: 10-11, 0.8: 19-22, one step 21-24).
+
+## Checked with the earlier fixed half steps (2026-12-23)
 - Host, 60 against 120, fixed RTC: all state hashes equal and first pictures pixel-identical on Final Fortress easy
   (also a whole race with results and back to the menu), BH easy and the MKDS pack's mk_beach. (Do not compare
   the turning course model in the course menu: it follows the PC's clock, two 60 fps runs differ too.)

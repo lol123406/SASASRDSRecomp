@@ -229,7 +229,9 @@ static void ch_advance(int i, u64 dt)
     HwChan *c = &s_ch[i];
     u64 acc = c->acc + dt;
     if (acc < c->period) { c->acc = (u32)acc; return; }
-    u64 n = acc / c->period;
+    /* 32-bit divisions wherever the value fits (always, but for a long pause): twice per channel and output sample,
+     * and a 32-bit CPU has no 64-bit divide. */
+    u64 n = acc >> 32 ? acc / c->period : (u32)acc / c->period;
     c->acc = (u32)(acc - n * c->period);
     if (c->fmt <= 1) {
         /* PCM: skip whole samples arithmetically, step the last two (prev/cur). */
@@ -264,7 +266,7 @@ static void ch_advance(int i, u64 dt)
 static inline s32 ch_sample(const HwChan *c)
 {
     if (c->fmt <= 2 && g_sasr_audio_interp && c->pos >= 0) {
-        s32 frac = (s32)(((u64)c->acc << 12) / c->period);
+        s32 frac = (s32)(c->acc >> 20 ? ((u64)c->acc << 12) / c->period : (c->acc << 12) / c->period);
         return c->prev + (((c->cur - c->prev) * frac) >> 12);
     }
     return c->cur;

@@ -37,12 +37,14 @@
 #include <dlfcn.h>
 #include <EGL/egl.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <jni.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
 #include <time.h>
@@ -94,6 +96,19 @@ static void *gl_getproc(const char *name)
     return p;
 }
 
+/* debug.sasr.framelog=N: every frame's times, written to <files>/frames.csv at frame N (scripts/frame_log.py). The
+ * averages above hide single slow frames, which are what a player sees. */
+#define FL_MAX 36000
+typedef struct { float emu, stop, sleep, wake, latch, issue, swap; u32 list; u8 layout, pics; long long at; } FrameRec;
+static FrameRec *s_fl;
+static long s_fl_dump_at;
+
+#ifdef SASR_PGO_GEN          /* build with -DSASR_PGO=gen: debug.sasr.pgo=N writes the profile at frame N */
+extern void __llvm_profile_set_filename(const char *);
+extern int __llvm_profile_write_file(void);
+#endif
+static long s_skip_to;       /* debug.sasr.skipto=N: run to frame N as fast as possible, drawing few frames (test runs) */
+extern int g_sasr_sdk_native;   /* hle/sdk_load.c */
 static int s_key_log;   /* debug.sasr.keylog=1: log controller keys + the DS keys the game gets */
 
 static int prop_int(const char *name, int def)
@@ -161,7 +176,12 @@ static void surface_create(ANativeWindow *win)
         g_sasr_fidelity_log = prop_int("debug.sasr.fidlog", 0);
         g_sasr_tick_log = prop_int("debug.sasr.ticklog", 0);
         g_sasr_interp_log = prop_int("debug.sasr.interplog", 0);
+        g_sasr_io_cycles = (u32)prop_int("debug.sasr.iocycles", (int)g_sasr_io_cycles);
         s_key_log = prop_int("debug.sasr.keylog", 0);
+        s_skip_to = prop_int("debug.sasr.skipto", 0);
+        if (prop_int("debug.sasr.sdknative", 0) == 2) g_sasr_sdk_native = 0;
+        s_fl_dump_at = prop_int("debug.sasr.framelog", 0);
+        if (s_fl_dump_at > 0) s_fl = calloc(FL_MAX, sizeof *s_fl);
         g_sasr_cheats.item = prop_int("debug.sasr.item", 0);         /* sasr/cheats.h */
         g_sasr_cheats.rainbow = prop_int("debug.sasr.rainbow", 0) > 0;
         g_sasr_cheats.drive = prop_int("debug.sasr.drive", 0) > 0;   /* autopilot, as host -dbgdrive */
@@ -200,7 +220,24 @@ static double s_emu_ms, s_wait_ms, s_gl_ms, s_swap_ms;  /* s_gl/s_swap: glue thr
 
 static int s_late_log;                 /* debug.sasr.latelog: frames more than 20 ms behind, with the reason */
 static double s_latch_last, s_issue_last;
-static int s_seconds;       /* second pictures shown (120 fps), for the statistics */
+static double s_posted_at, s_wake_last;    /* when the game thread posted its frame; how long until the GL thread took it */
+static int s_seconds;       /* steps with more than one picture (120 fps), for the statistics */
+
+static void framelog_dump(long upto)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/frames.csv", s_app->activity->externalDataPath);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "frame,start_ms,emu,stop,sleep,wake,latch,issue,swap,list,layout,pics\n");
+    for (long i = upto > FL_MAX ? upto - FL_MAX + 1 : 1; i <= upto; i++) {
+        const FrameRec *r = &s_fl[i % FL_MAX];
+        fprintf(f, "%ld,%.3f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u\n", i, (double)r->at / 1e6, r->emu, r->stop, r->sleep, r->wake, r->latch, r->issue,
+                r->swap, r->list, r->layout, r->pics);
+    }
+    fclose(f);
+    SLOG_I("framelog: %ld frames written to %s", upto, path);
+}
 
 /* s_btn_keys / s_axis_keys: held controller inputs (SASR_PAD_* bits, glue thread), turned into DS
  * keys through the player's controller map (sasr/portcfg.h); s_script_keys: DS keys (game thread).
@@ -327,34 +364,41 @@ static void vsync_ask(void)
     if (post64) post64(c, on_vsync, NULL); else post(c, on_vsync_long, NULL);
 }
 
-/* Waits for the next frame's time: the DS rate (59.83 Hz). In races at 120 fps the frame takes a
- * whole number of refreshes instead when that is within 1.5% (120 Hz: 60.0 frames per second; the
- * sound mixer is told), starting PACE_OFFSET after one: so the two pictures always reach the same two
- * refreshes. Against the DS rate one refresh would be repeated every 3 seconds, with jitter around it. */
-#define PACE_OFFSET 500000LL
+/* 120 fps: the moments a step's pictures show (g_sasr_interp_plan; game thread, when the step's 3D list is
+ * complete). Every step owns the refreshes in the DS frame time that begins PLAN_DELAY after its start, and each
+ * refresh gets the picture of its own moment: the game keeps the DS speed on every display (they really run at
+ * 118.5 to 120.9 Hz) and the motion is even; a step has two pictures, now and then one or three. */
+#define DS_FRAME_NS (1e9 * 2130.0 * 263.0 / 33513982.0)
+#define PLAN_DELAY (DS_FRAME_NS * 0.5)
+static int plan_refreshes(float *t, int max)
+{
+    static double last;                 /* the last refresh given to a step */
+    double hz = g_sasr_glr_display_hz, ref = hz > 0.0 ? 1e9 / hz : 0.0;
+    long long measured = __atomic_load_n(&s_refresh_ns, __ATOMIC_RELAXED), vs = __atomic_load_n(&s_vsync_ns, __ATOMIC_RELAXED);
+    if (measured) ref = (double)measured;
+    if (ref <= 0.0 || __atomic_load_n(&g_sasr_glr_late, __ATOMIC_RELAXED)) return 0;
+    double start = (double)((long long)s_next.tv_sec * 1000000000LL + s_next.tv_nsec) + PLAN_DELAY, end = start + DS_FRAME_NS;
+    if (!vs || start - (double)vs > 1e8) vs = (long long)start;         /* not known yet: any phase */
+    double v = (double)vs + floor((last + ref - (double)vs) / ref + 0.5) * ref;
+    if (v < start - 0.5 * ref || v > start + 1.5 * ref) v = (double)vs + ceil((start - (double)vs) / ref) * ref;
+    int n = 0;
+    for (; v < end && n < max; v += ref) {
+        double x = (v - start) / DS_FRAME_NS;
+        t[n++] = (float)(x < 0.001 ? 0.001 : x > 0.999 ? 0.999 : x);
+        last = v;
+    }
+    return n;
+}
+
+/* Waits for the next frame's time: the DS rate (59.83 Hz) on every display. */
 static void pace(void)
 {
-    const double ds = 1e9 * 2130.0 * 263.0 / 33513982.0;
+    const double ds = DS_FRAME_NS;
     long long now = now_ns(), next = (long long)s_next.tv_sec * 1000000000LL + s_next.tv_nsec;
-    long long vs = __atomic_load_n(&s_vsync_ns, __ATOMIC_RELAXED);
     double hz = g_sasr_glr_display_hz, ref = hz > 0.0 ? 1e9 / hz : 0.0;
-    long long measured = __atomic_load_n(&s_refresh_ns, __ATOMIC_RELAXED);
-    if (measured) ref = (double)measured;
-    double n = ref > 0.0 ? floor(ds / ref + 0.5) : 0.0;
-    if (g_sasr_interp && n >= 2.0 && fabs(n * ref - ds) < 0.015 * ds && vs && now - vs < 100000000LL) {
-        next += (long long)(n * ref);
-        __atomic_store_n(&g_sasr_audio_pace_ppm, (int)((n * ref / ds - 1.0) * 1e6), __ATOMIC_RELAXED);
-        double e = fmod((double)(next - vs - PACE_OFFSET), ref);
-        if (e > ref * 0.5) e -= ref;
-        if (e < -ref * 0.5) e += ref;
-        e *= 0.1;
-        next -= (long long)(e > 200000.0 ? 200000.0 : e < -200000.0 ? -200000.0 : e);
-    } else {
-        next += (long long)ds;
-        __atomic_store_n(&g_sasr_audio_pace_ppm, 0, __ATOMIC_RELAXED);
-    }
+    next += (long long)ds;
     /* Behind: the next steps go out as fast as they are ready (the sound needs them) and leave out the
-     * second picture, or the display's two refreshes per step would keep the game behind for good. */
+     * pictures in between, or the display would keep the game behind for good. */
     if (s_late_log && now - next > 20000000LL)
         SLOG_I("late: frame %ld %.0f ms behind; stopped for the latch %.1f ms, GL after it %.1f ms, sound queued %d",
                s_frames, (now - next) / 1e6, s_latch_last, s_issue_last, sasr_audio_queued());
@@ -388,21 +432,44 @@ static void game_vblank(void *user)
         snprintf(path, sizeof path, "%s/sprof.txt", s_app->activity->externalDataPath);
         SLOG_I("sprof: %d PCs written to %s", sasr_sprof_dump(path, 1), path);
     }
+#ifdef SASR_PGO_GEN
+    if (frame == prop_int("debug.sasr.pgo", 0)) {
+        static char path[512];
+        snprintf(path, sizeof path, "%s/sasr.profraw", s_app->activity->externalDataPath);
+        __llvm_profile_set_filename(path);
+        SLOG_I("pgo: profile written: %d", __llvm_profile_write_file());
+    }
+#endif
     if (t_last > 0) s_emu_ms += t0 - t_last;
+    if (frame < s_skip_to && frame % 32) {
+        clock_gettime(CLOCK_MONOTONIC, &s_next);
+        frame_input();
+        t_last = now_ms();
+        return;
+    }
+    FrameRec *fl = s_fl ? &s_fl[frame % FL_MAX] : NULL;
+    if (fl) { fl->emu = t_last > 0 ? (float)(t0 - t_last) : 0.0f; fl->list = sasr_gx_render_frame()->frame_no; }
     pthread_mutex_lock(&s_mx);
     s_frame_pending = 1;
+    s_posted_at = now_ms();
     ALooper_wake(s_app->looper);
     while (s_frame_pending) pthread_cond_wait(&s_cv, &s_mx);
     pthread_mutex_unlock(&s_mx);
 
+    double t_run = now_ms();
     pace();
     t_last = now_ms();
+    if (fl) {
+        fl->stop = (float)(t_run - t0); fl->sleep = (float)(t_last - t_run); fl->latch = (float)s_latch_last; fl->wake = (float)s_wake_last; fl->layout = (u8)sasr_glr_layout();
+        fl->at = (long long)(t_last * 1e6);
+        if (frame == s_fl_dump_at) { framelog_dump(frame); s_fl_dump_at = 0; }
+    }
     s_wait_ms += t_last - t0;
     frame_input();
     if (frame % 600 == 0) {
         SLOG_I("frame %ld: emulation %.2f ms, handoff+pacing %.2f ms (latch while stopped %.2f ms, GL issue+present+swap %.2f ms) per frame; keys btn %03X axis %03X",
                s_frames, s_emu_ms / 600.0, s_wait_ms / 600.0, s_gl_ms / 600.0, s_swap_ms / 600.0, s_btn_keys, s_axis_keys);
-        if (s_seconds) SLOG_I("120 fps: %d of 600 frames with a second picture, display %.2f Hz, measured %.2f", s_seconds, g_sasr_glr_display_hz,
+        if (s_seconds) SLOG_I("120 fps: %d of 600 frames with more than one picture, display %.2f Hz, measured %.2f", s_seconds, g_sasr_glr_display_hz,
                               s_refresh_ns ? 1e9 / (double)s_refresh_ns : 0.0);
         s_seconds = 0;
         SLOG_I("audio: %d frames queued, %u underrun, %u dropped (frames, since start)", sasr_audio_queued(),
@@ -411,12 +478,55 @@ static void game_vblank(void *user)
     }
 }
 
+/* Tegra 4 (Shield): the kernel's cpuquiet governor turns cores off by the average number of runnable
+ * threads and brings the second one up only above about 1.75. The game thread and the GL thread, made
+ * to overlap, average 1.2: the game ran on ONE core, the GL work (2-4 ms) after the emulation instead of
+ * beside it, and races missed 60 fps (measured 2026-12-23: /sys/devices/system/cpu/online = 0). There is
+ * no interface an app could ask for a core with, so this thread, of the lowest priority, counts as the
+ * missing runnable one while the game runs. It gives way to everything else. debug.sasr.keepcore=0: off. */
+static void *core_keeper(void *arg)
+{
+    (void)arg;
+    pthread_setname_np(pthread_self(), "sasr-core2");
+    setpriority(PRIO_PROCESS, (id_t)gettid(), 19);
+    int fd = open("/sys/devices/system/cpu/online", O_RDONLY), alone = 1, n = 0;
+    for (;;) {
+        struct timespec t = { 0, 1000000 };
+        if (!s_resumed || !s_focused) { t.tv_nsec = 50000000; nanosleep(&t, NULL); continue; }
+        if (n++ % 64 == 0) {
+            char v[16] = { 0 };
+            alone = fd < 0 || pread(fd, v, sizeof v - 1, 0) <= 0 || !strpbrk(v, ",-");
+        }
+        /* Up needs > 1.75 runnable threads, staying up > 1.25: half the time will do then. ISB: a loop that
+         * keeps the core waiting for itself, for little power (CPU and GPU share one budget: a plain loop took
+         * the clock from 1.8 to 1.5 GHz). Not WFE: this kernel then loses other threads' FP registers. */
+        double end = now_ms() + 1.0;
+        do {
+#ifdef __arm__
+            for (int i = 0; i < 1000; i++) __asm__ volatile("isb" ::: "memory");
+#endif
+        } while (now_ms() < end);
+        if (!alone) nanosleep(&t, NULL);
+    }
+    return NULL;
+}
+static void core_keeper_start(void)
+{
+#ifndef __arm__
+    return;                 /* Tegra 4 is 32-bit only */
+#endif
+    pthread_t t;
+    if (access("/sys/devices/system/cpu/cpuquiet", F_OK) || !prop_int("debug.sasr.keepcore", 1)) return;
+    if (!pthread_create(&t, NULL, core_keeper, NULL)) SLOG_I("cpuquiet kernel: keeping a second core online");
+}
+
 static void *game_main(void *arg)
 {
     (void)arg;
     sasr_crash_thread();
     pthread_setname_np(pthread_self(), "sasr-game");
     g_sasr_platform.vblank = game_vblank;
+    g_sasr_interp_plan = plan_refreshes;
     g_sasr_video_gpu3d = 1;
     clock_gettime(CLOCK_MONOTONIC, &s_next);
     Cpu *c = sasr_boot(s_rom, s_rom_size);
@@ -675,6 +785,7 @@ static void start_game(void)
     pthread_attr_init(&a);
     pthread_attr_setstacksize(&a, 8u << 20);
     pthread_create(&s_game_thread, &a, game_main, NULL);
+    core_keeper_start();
 }
 
 /* ------------------------------------------------------------------ input */
@@ -856,14 +967,18 @@ static void render_if_pending(void)
     pthread_mutex_lock(&s_mx);
     int pending = s_frame_pending;
     double t0 = 0;
+    FrameRec *fl = NULL;
     if (pending) {
         t0 = now_ms();
+        s_wake_last = t0 - s_posted_at;
         static int gl_prof_armed;
         if (s_sprof_hz > 0 && s_sprof_thread >= 1 && !gl_prof_armed && s_frames >= s_sprof_from) {
             gl_prof_armed = 1;
             SLOG_I("sprof: GL thread %s", sasr_sprof_start(s_sprof_hz) ? "started" : "FAILED");
         }
         sasr_glr_latch(s_win_w, s_win_h);   /* reads guest state: the game thread is blocked */
+        s_latch_last = now_ms() - t0;
+        fl = s_fl ? &s_fl[s_frames % FL_MAX] : NULL;
         s_frame_pending = 0;
         pthread_cond_signal(&s_cv);
     }
@@ -871,22 +986,24 @@ static void render_if_pending(void)
     if (pending) {
         /* The game runs again: the GL work for the latched frame, the window blit and the swap
          * (which waits for display buffers) all overlap it. */
-        double t1 = now_ms();
+        double t1 = now_ms(), t_issued;
+        int pics = 1;
         sasr_glr_issue(s_win_w, s_win_h);
         sasr_glr_present(s_win_w, s_win_h);
+        t_issued = now_ms() - t1;
         eglSwapBuffers(s_dpy, s_surf);
-        if (sasr_glr_second()) {
-            /* 120 fps: the second picture, queued for the refresh after the first one's. */
-            s_seconds++;
+        while (sasr_glr_second()) {     /* 120 fps: queued for the refreshes after the first one's */
+            pics++;
             sasr_glr_issue_second(s_win_w, s_win_h);
             sasr_glr_present(s_win_w, s_win_h);
             eglSwapBuffers(s_dpy, s_surf);
         }
+        if (pics > 1) s_seconds++;
         if (g_sasr_interp) vsync_ask();
         sasr_glr_begin(s_win_w, s_win_h);   /* next present target: any driver throttle waits here */
         s_gl_ms += t1 - t0;
-        s_latch_last = t1 - t0;
         s_issue_last = now_ms() - t1;
+        if (fl) { fl->issue = (float)t_issued; fl->swap = (float)(s_issue_last - t_issued); fl->pics = (u8)pics; }
         s_swap_ms += now_ms() - t1;
     }
 }

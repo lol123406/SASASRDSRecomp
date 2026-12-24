@@ -458,11 +458,13 @@ typedef struct {
 typedef struct { GLuint fbo, tex, depth, stencil; int used_w; Snapshot snap; } Target3D;
 static Target3D s_t3d[N_T3D];
 static int s_cur3d;                                 /* target with this frame's 3D */
-static int s_mid3d = -1;                            /* target with the list half way to the next one (120 fps) */
+/* 120 fps: the pictures of this step (sasr/gx_interp.h), their targets; -1 = built, drawn when its turn comes. */
+static int s_pic[SASR_INTERP_MAX], s_npic, s_ipic;
+static int s_real3d = 1;                            /* s_cur3d holds a list of the game, not one in between */
 int g_sasr_glr_want120, g_sasr_glr_late;
 float g_sasr_glr_display_hz;
 int sasr_glr_interp_on(void) { return g_sasr_glr_want120 && g_sasr_glr_display_hz >= 100.0f; }
-int sasr_glr_second(void) { return s_mid3d >= 0; }
+int sasr_glr_second(void) { return s_ipic < s_npic; }
 static int s_bank_t3d[4] = { -1, -1, -1, -1 };      /* VRAM bank A-D -> target holding its capture */
 static GLuint s_tex_toon, s_tex_clear, s_tex_black, s_tex_white;
 /* Textures streamed from the 2D engines every frame, in rings: an upload never targets a texture
@@ -1083,10 +1085,10 @@ static int alloc_3d_targets(int w)
 /* A target no GPU-owned bank refers to, for the next 3D frame. */
 static int free_target(void)
 {
-    for (int i = 0; i < N_T3D; i++) {
-        int busy = 0;
+    for (int k = 0; k < N_T3D; k++) {
+        int i = g_sasr_interp ? (s_cur3d + 1 + k) % N_T3D : k, busy = 0;       /* 120 fps: the one unused for longest */
         for (int b = 0; b < 4; b++) busy |= s_bank_t3d[b] == i;
-        if (g_sasr_interp) busy |= i == s_cur3d || i == s_mid3d;
+        if (g_sasr_interp) { busy |= i == s_cur3d; for (int n = s_ipic; n < s_npic; n++) busy |= i == s_pic[n]; }
         if (!busy) return i;
     }
     return 0;
@@ -2825,7 +2827,7 @@ static void compose_issue(int W, int H)
     if (!s_pres_begun || s_begun_w != W || s_begun_h != H) { s_pres_begun = 0; begin_present(W, H); }
     s_pres_begun = 0;
     s_pres_last = s_pres_cur;
-    if (!s_second) s_issue_stamp++;             /* the second picture shows the same 2D layers */
+    if (!s_second) s_issue_stamp++;             /* the further pictures show the same 2D layers */
     const SasrSplitFrame *sp = s_lc.sp;
     const int *split = s_lc.split;
     int top = s_lc.top;
@@ -2879,7 +2881,7 @@ void sasr_glr_latch(int out_w, int out_h)
         memset(s_ui_ms, 0, sizeof s_ui_ms);
     }
     double t0 = now_ms();
-    s_mid3d = -1;
+    s_npic = s_ipic = 0;
     ui_layout_latch();
     memcpy(s_toon_lat, &g_io[0x380], sizeof s_toon_lat);
     /* The 3D list swapped in at this VBlank (drawn after the composite, which still shows the
@@ -2887,23 +2889,42 @@ void sasr_glr_latch(int out_w, int out_h)
      * here invalidates kept lists, and the decisions must see that. */
     const SasrGxFrame *F = sasr_gx_render_frame();
     if (F != s_last_frame || F->frame_no != s_last_frame_no) {
-        /* 120 fps: the list half way, drawn while the game is stopped (its textures are the guest's
-         * now, and the builder's buffers are needed for the new list). */
-        const SasrGxFrame *M = s_layout == SASR_LAYOUT_RACE && s_last_frame && !__atomic_load_n(&g_sasr_glr_late, __ATOMIC_RELAXED)
-                              ? sasr_gx_mid_frame(s_last_frame_no, F->frame_no) : NULL;
+        /* 120 fps: the lists in between, drawn while the game is stopped (their textures are the guest's
+         * now, and the builder's buffers are needed for the next one); the last one can wait for its turn. */
+        int race = g_sasr_interp && s_layout == SASR_LAYOUT_RACE, whole = 0;
+        int n = race && s_last_frame && !__atomic_load_n(&g_sasr_glr_late, __ATOMIC_RELAXED) ? sasr_gx_mid_count(s_last_frame_no, F->frame_no) : 0;
+        for (int i = 0; i < n; i++) whole |= !sasr_gx_mid_frame(i);
+        if (whole && !s_real3d) n = 0;
         s_last_frame = F;
         s_last_frame_no = F->frame_no;
-        if (M) {
-            int shown = s_cur3d;
-            build_3d(M);
-            draw_3d();
-            s_mid3d = s_cur3d;
-            s_cur3d = shown;
+        int shown = s_cur3d;
+        for (int i = 0; i < n; i++) {
+            const SasrGxFrame *M = sasr_gx_mid_frame(i);
+            int t = shown;
+            if (M) {
+                build_3d(M);
+                t = -1;
+                if (i == 0 || whole || i < n - 1) { draw_3d(); t = s_cur3d; }
+            }
+            s_pic[i] = t;
+            s_npic = i + 1;
         }
-        build_3d(F);
+        if (n) {
+            s_cur3d = s_pic[0];
+            if (whole) build_3d(F);             /* drawn after the last picture, for the next step */
+            s_real3d = whole;
+        } else {
+            build_3d(F);
+            /* No list of the game to show (the last step showed only ones in between): this one, a step early.
+             * Races stay with that (camera cut, behind schedule) until there are pictures in between again. */
+            if (!s_real3d) { draw_3d(); s_real3d = !race; }
+        }
     }
     compose_latch(out_w, out_h);
-    if (s_layout != SASR_LAYOUT_RACE) s_mid3d = -1;
+    if (s_npic && s_layout != SASR_LAYOUT_RACE) {
+        s_npic = 0;
+        if (!s_real3d) s_l3.pending = 0;
+    }
     s_st.ms[T_TOTAL] += now_ms() - t0;
 }
 
@@ -3015,24 +3036,23 @@ void sasr_glr_issue(int out_w, int out_h)
     compose_issue(out_w, out_h);
     if (g_sasr_glr_exp & 1) p_glFinish();
     s_st.ms[T_COMPOSE] += now_ms() - t0;
-    if (s_mid3d >= 0) { }                       /* the new list is drawn with the second picture */
+    s_ipic = 1;
+    if (s_ipic < s_npic) { }                    /* what is left to draw goes with the further pictures */
     else if (g_sasr_light_bench) bench_draw(); else draw_3d();
     s_st.ms[T_ISSUE] += now_ms() - t0;
 }
 
 void sasr_glr_issue_second(int out_w, int out_h)
 {
-    if (s_mid3d < 0) return;
+    if (s_ipic >= s_npic) return;
     double t0 = now_ms();
-    int first = s_cur3d;
-    s_cur3d = s_mid3d;
+    if (s_pic[s_ipic] < 0) draw_3d(); else s_cur3d = s_pic[s_ipic];
+    double t1 = now_ms();
     s_second = 1;
     compose_issue(out_w, out_h);
     s_second = 0;
-    s_st.ms[T_COMPOSE] += now_ms() - t0;
-    s_mid3d = first;                            /* neither picture's target is drawn over */
-    draw_3d();
-    s_mid3d = -1;
+    s_st.ms[T_COMPOSE] += now_ms() - t1;
+    if (++s_ipic == s_npic) draw_3d();          /* the new list, when the next step shows it itself */
     s_st.ms[T_ISSUE] += now_ms() - t0;
 }
 
@@ -3185,7 +3205,7 @@ int sasr_glr_init(const SasrGlConfig *cfg)
 
     /* 3D target: wide enough for 16:9 from the start (reallocated if a wider frame comes). */
     if (!alloc_3d_targets(width_3d(wide_factor(16, 9)))) return 0;
-    s_cur3d = 0;
+    s_cur3d = 0; s_npic = s_ipic = 0;
     p_glGenFramebuffers(N_PRES, s_pres_fbo);
 
     s_tex_toon = new_texture(32, 1, GL_NEAREST, NULL);
