@@ -9,6 +9,8 @@
 
 #define SND_CHANNELS 16                 /* the DS's, the only ones the game knows */
 #define SND_ALL_CHANNELS 32             /* + 16 more for an imported song (sasr_sound_own_channels) */
+#define SND_FX_CHANNELS 8               /* + 8 for the game's effects, its channels 16..23 (hle/sound_voices.c) */
+#define SND_HW_CHANNELS (SND_ALL_CHANNELS + SND_FX_CHANNELS)
 
 /* Driver interval: the ARM7 sound thread wakes every 2728 OS ticks (64 bus cycles each). */
 #define SND_OSTICK_CYCLES 64u
@@ -32,8 +34,8 @@ void snd_hw_interval(void);                     /* once per driver interval: out
 /* Capture units: not modelled yet (the game has not been seen using them). */
 /* Channels left out of the mix (bit n = channel n) while their state advances as usual: the
  * channels of a sequence player whose music is replaced (snd_music.c). Output only. */
-void snd_hw_set_mute(u32 mask);
-u32 snd_hw_mute(void);
+void snd_hw_set_mute(u64 mask);
+u64 snd_hw_mute(void);
 void snd_hw_set_own_level(float level);         /* loudness of channels 16-31 */
 
 /* ---- replacement music (snd_music.c; sasr/hq.h class SASR_HQ_AUDIO) ---- */

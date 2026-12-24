@@ -105,8 +105,9 @@ static u32 s_locked, s_weak_locked;
 static u32 s_shared;                        /* guest SNDSharedWork, 0 until SHARED_WORK */
 static u32 s_rand_state;
 static int s_master_pan;
-static u8 s_org_vol[SND_ALL_CHANNELS], s_org_pan[SND_ALL_CHANNELS];
+static u8 s_org_vol[SND_HW_CHANNELS], s_org_pan[SND_HW_CHANNELS];
 static int s_surround;
+static u32 s_fx_status;                     /* the game's channels 16..23 that play, as of the last update */
 static u64 s_next_frame;
 
 /* ------------------------------------------------------------------ utilities */
@@ -152,6 +153,11 @@ static int sin_idx(int x)
 
 static inline int db_sq(int i) { return g_snd_db_sq[i > 127 ? 127 : i]; }
 
+/* Mixer channels of the channel numbers the game sends: 0..15 are the DS's, 16..23 the additional effect channels. */
+static int hw_channel(u32 n) { return (int)(n >= 16u && n < 16u + SND_FX_CHANNELS ? n - 16u + SND_ALL_CHANNELS : n & 15u); }
+static u64 hw_mask(u32 m) { return (m & 0xFFFFu) | (u64)(m >> 16 & ((1u << SND_FX_CHANNELS) - 1u)) << SND_ALL_CHANNELS; }
+static int surrounds(int ch) { return s_surround > 0 && (ch >= SND_ALL_CHANNELS || (0xFFF5FFF5u >> ch & 1u)); }
+
 /* ------------------------------------------------------------------ shared work (guest memory) */
 static u32 var_addr(const Player *p, int var)
 {
@@ -162,12 +168,16 @@ static u32 var_addr(const Player *p, int var)
 
 static void update_shared_work(void)
 {
+    s_fx_status = 0;
+    for (int i = 0; i < SND_FX_CHANNELS; i++) if (snd_hw_active(SND_ALL_CHANNELS + i)) s_fx_status |= 1u << i;
     if (!s_shared) return;
     u32 m = 0;
     for (int i = 0; i < SND_CHANNELS; i++) if (snd_hw_active(i)) m |= 1u << i;
     wr16(s_shared + 8u, m);
     wr16(s_shared + 0xAu, 0);               /* capture status: capture not modelled */
 }
+
+u32 sasr_snd_fx_status(void) { return s_fx_status; }
 
 /* ------------------------------------------------------------------ hardware channel setup (SND_channel) */
 static int surround_decay(int vol, int pan)
@@ -182,7 +192,7 @@ static void hw_setup(int ch, u32 fmt_bits, int pan, int vol, int div)
     s_org_pan[ch] = (u8)pan;
     if (s_master_pan >= 0) pan = s_master_pan;
     s_org_vol[ch] = (u8)vol;
-    if (s_surround > 0 && (0xFFF5FFF5u >> ch & 1u)) vol = surround_decay(vol, pan);
+    if (surrounds(ch)) vol = surround_decay(vol, pan);
     snd_hw_write_cnt(ch, fmt_bits | ((u32)pan << 16) | ((u32)div << 8) | (u32)vol);
 }
 
@@ -215,7 +225,7 @@ static void stop_channel(int ch, int hold)
 static void set_channel_volume(int ch, int vol, int div)
 {
     s_org_vol[ch] = (u8)vol;
-    if (s_surround > 0 && (0xFFF5FFF5u >> ch & 1u)) vol = surround_decay(vol, (int)((snd_hw_cnt(ch) >> 16) & 0x7Fu));
+    if (surrounds(ch)) vol = surround_decay(vol, (int)((snd_hw_cnt(ch) >> 16) & 0x7Fu));
     snd_hw_write_cnt(ch, (snd_hw_cnt(ch) & 0xFFFF0000u) | (((u32)div << 8) | (u32)vol));
 }
 
@@ -226,14 +236,14 @@ static void set_channel_pan(int ch, int pan)
     s_org_pan[ch] = (u8)pan;
     if (s_master_pan >= 0) pan = s_master_pan;
     u32 c = (snd_hw_cnt(ch) & ~0x00FF0000u) | ((u32)(pan & 0xFF) << 16);
-    if (s_surround > 0 && (0xFFF5FFF5u >> ch & 1u)) c = (c & ~0xFFu) | (u32)(surround_decay(s_org_vol[ch], pan) & 0xFF);
+    if (surrounds(ch)) c = (c & ~0xFFu) | (u32)(surround_decay(s_org_vol[ch], pan) & 0xFF);
     snd_hw_write_cnt(ch, c);
 }
 
 static void set_master_pan(int pan)
 {
     s_master_pan = pan;
-    for (int i = 0; i < SND_ALL_CHANNELS; i++) {
+    for (int i = 0; i < SND_HW_CHANNELS; i++) {
         u32 p = pan >= 0 ? (u32)pan : s_org_pan[i];
         snd_hw_write_cnt(i, (snd_hw_cnt(i) & ~0x00FF0000u) | ((p & 0xFFu) << 16));
     }
@@ -242,8 +252,8 @@ static void set_master_pan(int pan)
 static void set_surround_decay(int decay)
 {
     s_surround = decay;
-    for (int i = 0; i < SND_ALL_CHANNELS; i++) {
-        if (!(0xFFF5FFF5u >> i & 1u)) continue;
+    for (int i = 0; i < SND_HW_CHANNELS; i++) {
+        if (i < SND_ALL_CHANNELS && !(0xFFF5FFF5u >> i & 1u)) continue;
         int pan = (int)((snd_hw_cnt(i) >> 16) & 0x7Fu);
         snd_hw_write_cnt(i, (snd_hw_cnt(i) & ~0xFFu) | (u32)(surround_decay(s_org_vol[i], pan) & 0xFF));
     }
@@ -1236,8 +1246,9 @@ static void read_driver_info(u32 dst)
 /* ------------------------------------------------------------------ commands */
 static void start_timer(u32 chmask, u32 capmask, u32 almask)
 {
-    for (int i = 0; i < SND_CHANNELS && chmask; i++, chmask >>= 1)
-        if (chmask & 1u) snd_hw_write_cnt(i, snd_hw_cnt(i) | SND_CNT_START);
+    u64 channels = hw_mask(chmask);
+    for (int i = 0; i < SND_HW_CHANNELS && channels; i++, channels >>= 1)
+        if (channels & 1u) snd_hw_write_cnt(i, snd_hw_cnt(i) | SND_CNT_START);
     if (capmask) sasr_log_once(0x5DCA0000u, "SND: sound capture started (mask %X): not modelled", capmask);
     for (int i = 0; i < ALARMS && almask; i++, almask >>= 1) if (almask & 1u) start_alarm(i);
     alarm_resched();
@@ -1248,7 +1259,8 @@ static void stop_timer(u32 chmask, u32 capmask, u32 almask, u32 hold)
 {
     for (int i = 0; i < ALARMS && almask; i++, almask >>= 1) if (almask & 1u) stop_alarm(i);
     alarm_resched();
-    for (int i = 0; i < SND_CHANNELS && chmask; i++, chmask >>= 1) if (chmask & 1u) stop_channel(i, (int)hold);
+    u64 channels = hw_mask(chmask);
+    for (int i = 0; i < SND_HW_CHANNELS && channels; i++, channels >>= 1) if (channels & 1u) stop_channel(i, (int)hold);
     (void)capmask;
     update_shared_work();
 }
@@ -1289,20 +1301,20 @@ static void command(u32 id, u32 a0, u32 a1, u32 a2, u32 a3)
     case 12: start_timer(a0, a1, a2); break;
     case 13: stop_timer(a0, a1, a2, a3); break;
     case 14:                                                                            /* SETUP_CHANNEL_PCM */
-        snd_hw_set_mute(snd_hw_mute() & ~(1u << (a0 & 15u)));                          /* direct use */
-        setup_channel_pcm((int)(a0 & 15u), a1 & 0x0FFFFFFFu, (int)(a3 >> 24) & 3, (int)(a3 >> 26) & 3, (int)(a3 & 0xFFFFu),
+        snd_hw_set_mute(snd_hw_mute() & ~(1ull << hw_channel(a0 & 0xFFFFu)));             /* direct use */
+        setup_channel_pcm(hw_channel(a0 & 0xFFFFu), a1 & 0x0FFFFFFFu, (int)(a3 >> 24) & 3, (int)(a3 >> 26) & 3, (int)(a3 & 0xFFFFu),
                           (int)(a2 & 0x3FFFFFu), (int)(a2 >> 24) & 0x7F, (int)(a2 >> 22) & 3, (int)(a0 >> 16) & 0xFFFF,
                           (int)(a3 >> 16) & 0x7F);
         break;
-    case 15: snd_hw_set_mute(snd_hw_mute() & ~(1u << (a0 & 15u)));
+    case 15: snd_hw_set_mute(snd_hw_mute() & ~(1ull << (a0 & 15u)));
         setup_channel_psg((int)(a0 & 15u), (int)a3, (int)a1 & 0x7F, (int)(a1 >> 8) & 3, (int)(a2 >> 8) & 0xFFFF, (int)a2 & 0x7F); break;
-    case 16: snd_hw_set_mute(snd_hw_mute() & ~(1u << (a0 & 15u)));
+    case 16: snd_hw_set_mute(snd_hw_mute() & ~(1ull << (a0 & 15u)));
         setup_channel_noise((int)(a0 & 15u), (int)a1 & 0x7F, (int)(a1 >> 8) & 3, (int)(a2 >> 8) & 0xFFFF, (int)a2 & 0x7F); break;
     case 17: sasr_log_once(0x5D110000u, "SND: SETUP_CAPTURE %08X %08X %08X: capture not modelled", a0, a1, a2); break;
     case 18: setup_alarm(a0, a1, a2, a3); break;
-    case 19: for (int i = 0; i < SND_CHANNELS; i++) if (a0 & (1u << i)) set_channel_timer(i, (int)a1); break;
-    case 20: for (int i = 0; i < SND_CHANNELS; i++) if (a0 & (1u << i)) set_channel_volume(i, (int)a1, (int)a2); break;
-    case 21: for (int i = 0; i < SND_CHANNELS; i++) if (a0 & (1u << i)) set_channel_pan(i, (int)a1); break;
+    case 19: for (int i = 0; i < SND_HW_CHANNELS; i++) if (hw_mask(a0) >> i & 1u) set_channel_timer(i, (int)a1); break;
+    case 20: for (int i = 0; i < SND_HW_CHANNELS; i++) if (hw_mask(a0) >> i & 1u) set_channel_volume(i, (int)a1, (int)a2); break;
+    case 21: for (int i = 0; i < SND_HW_CHANNELS; i++) if (hw_mask(a0) >> i & 1u) set_channel_pan(i, (int)a1); break;
     case 22: set_surround_decay((int)a0); break;
     case 23: snd_hw_set_master((snd_hw_master() & ~0x7Fu) | (a0 & 0x7Fu)); break;
     case 24: set_master_pan((int)a0); break;
@@ -1328,15 +1340,16 @@ static void update_music_mute(void)
 {
     static int solo = -1;               /* SASR_SND_SOLO=1: only an imported song is heard, for measuring */
     if (solo < 0) solo = getenv("SASR_SND_SOLO") != NULL;
-    u32 m = snd_hw_mute();
+    u64 m = snd_hw_mute();
     for (int i = 0; i < SND_ALL_CHANNELS; i++) {
         const ExChan *c = &s_ch[i];
         if (c->cbTrack >= 0) {
             int pl = s_tr_owner[(int)c->cbTrack];
-            if (pl >= 0 && snd_music_replaces(pl)) m |= 1u << i; else m &= ~(1u << i);
-        } else if (!snd_hw_active(i)) m &= ~(1u << i);
-        if (solo && i < SND_CHANNELS) m |= 1u << i;
+            if (pl >= 0 && snd_music_replaces(pl)) m |= 1ull << i; else m &= ~(1ull << i);
+        } else if (!snd_hw_active(i)) m &= ~(1ull << i);
+        if (solo && i < SND_CHANNELS) m |= 1ull << i;
     }
+    if (solo) m |= ~0ull << SND_ALL_CHANNELS;
     snd_hw_set_mute(m);
 }
 
@@ -1390,6 +1403,7 @@ void sasr_snd_reset(void)
     s_rand_state = 0x12345678u;
     s_master_pan = -1;
     s_surround = 0;
+    s_fx_status = 0;
     memset(s_org_vol, 0, sizeof s_org_vol);
     memset(s_org_pan, 0, sizeof s_org_pan);
     snd_hw_reset();

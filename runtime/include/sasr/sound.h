@@ -18,6 +18,8 @@ void sasr_snd_fifo(u32 data);               /* PXI tag 7 word (data bits) from t
 void sasr_snd_frame_event(void);            /* EV_SND_FRAME: one driver interval (2728 OS ticks) */
 void sasr_snd_alarm_event(void);            /* EV_SND_ALARM: SND_SetupAlarm alarms */
 
+u32 sasr_snd_fx_status(void);               /* the additional effect channels that play, bit 0 = channel 16 (hle/sound_voices.c) */
+
 /* ---- output configuration (before boot) ----
  * rate: output sample rate in Hz. live_target_frames: > 0 when a real-time consumer drains the
  * ring; the producer then adjusts its rate by up to +-0.5% to keep this many frames queued.

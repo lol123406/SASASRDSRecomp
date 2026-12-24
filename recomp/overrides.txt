@@ -79,3 +79,12 @@
 0x020D7518  hle_dc_flush            # DC_FlushRange
 0x020D8458  hle_spin_wait           # OS_SpinWait(cycles)
 0x020D6EB4  hle_os_sleep            # OS_Sleep(ms): not between the chunks of a front-end scene
+# --- Sound effect channels (runtime/src/hle/sound_voices.c): 16 instead of 8, right volume from the start.
+0x02057180  hle_audio_base_ctor     # iSAL1_AudioManager ctor: makes a table of 24 channels
+0x020599A4  hle_audio_ds_ctor       # its DS class: replaced that by a table of 8
+0x020D91A0  hle_snd_setup_pcm       # SND_SetupChannelPcm: the volume divider the game leaves out
+0x020D97FC  hle_snd_channel_status  # SND_GetChannelStatus: with channels 16..23
+# --- Racers close together (runtime/src/hle/racer_reactions.c): one voice per hit, gestures play to their end.
+0x02028D84  hle_racer_hit_voice       # STRacer::TriggerCHVOAttack(attacker, victim)
+0x0202F0AC  hle_racer_react_positive  # STRacerAnimation::ReactPositive
+0x0202F218  hle_racer_react_negative  # STRacerAnimation::ReactNegative

@@ -98,6 +98,8 @@ add_library(sasr_runtime STATIC
   runtime/src/hle/hq_track.c
   runtime/src/hle/hq_racer.c
   runtime/src/hle/scene_light.c
+  runtime/src/hle/sound_voices.c
+  runtime/src/hle/racer_reactions.c
   runtime/src/hle/shiny.c
   runtime/src/log.c
   runtime/src/coro.c
