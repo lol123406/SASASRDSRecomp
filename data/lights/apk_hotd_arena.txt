@@ -1,0 +1,19 @@
+# Mansion gardens arena. Lamps, burning sky.
+# The official APK's model of it. Made by scripts/track_lamps.py --apk: change that, not this.
+ambient 0.84 0.78 0.96
+gain 1.4
+steps 24
+
+# from the DS file
+light  -1360   -23  -2945  1000   0.95 0.65 0.10   flicker 6 0.72 0
+light    639   -23   -420  1000   0.64 0.36 0.03   flicker 6 0.72 5
+light  -1008   -25   -578  1000   0.64 0.36 0.03   flicker 6 0.72 15
+light  -1558   -30  -2455  1000   0.64 0.36 0.03   flicker 6 0.72 25
+light     65   -18  -3299  1000   0.64 0.36 0.03   flicker 6 0.72 35
+light   1496   -10  -2107  1000   0.64 0.36 0.03   flicker 6 0.72 45
+light  -2182   -14  -1928  1000   0.64 0.36 0.03   flicker 6 0.72 50
+# HODIP_GLOW
+light   -602    -24  -1658   800   0.90 0.45 0.08   flicker 6 0.72 0
+light   -295    -19  -2322   800   0.90 0.45 0.08   flicker 6 0.72 1
+light    104    -28  -1139   800   0.90 0.45 0.08   flicker 6 0.72 2
+light    570    -25  -1896   800   0.90 0.45 0.08   flicker 6 0.72 3

@@ -30,6 +30,8 @@ void sasr_hqtrack_scene_begin(void);
 u8 sasr_hqtrack_inst_begin(u32 inst);
 void sasr_hqtrack_inst_end(void);
 
+/* Is the track drawn with the APK model? */
+int sasr_hqtrack_on(void);
 /* Is this instance a chunk (or low-detail stand-in) of the track? */
 int sasr_hqtrack_is_chunk(u32 inst);
 /* The game's current camera: world units (fx32 / 4096) to view space, row vectors. */

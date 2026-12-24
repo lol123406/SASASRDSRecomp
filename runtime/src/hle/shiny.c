@@ -19,6 +19,7 @@
 #define MDL_SPHERE   0x1Cu          /* centre xyz, radius: fx32, world units (track chunks) */
 #define MDL_BATCHES  0x2Cu          /* 16 bytes each: hash of the material name, ... */
 #define MDL_NBATCH   0x42Cu
+#define MDL_CARDS    0x434u         /* bit n: node n (= matrix stack slot n) is a picture turned to the camera */
 #define MAX_BATCH    64
 #define MDL_OBJECTS  0x41Cu         /* 'TOB' + version: a pack track's objects (hle/track_objects.c) */
 #define MAX_MATERIALS 512
@@ -258,23 +259,23 @@ int sasr_shiny_inst_begin(u32 inst)
     classes(d, cls, &any);
     if (any) {
         if (!(g_sasr_shiny & (SASR_SHINY_RACERS | SASR_SHINY_SHINE))) return 0;
-        sasr_gx_mesh_begin(SASR_MESH_RACER);
+        sasr_gx_mesh_begin(SASR_MESH_RACER, 0);
         return 1;
     }
     if (!(g_sasr_shiny & SASR_SHINY_TRACK)) return 0;
     if (!sasr_hqtrack_is_chunk(inst)) {
         if (!casts(inst, d)) return 0;
-        sasr_gx_mesh_begin(SASR_MESH_PROP);
-    } else if ((rd32(d + MDL_OBJECTS) & 0xFFFFFFu) == 0x424F54u) sasr_gx_mesh_begin(SASR_MESH_PROPS);
+        sasr_gx_mesh_begin(SASR_MESH_PROP | SASR_MESH_ID(inst), rd32(d + MDL_CARDS));
+    } else if ((rd32(d + MDL_OBJECTS) & 0xFFFFFFu) == 0x424F54u) sasr_gx_mesh_begin(SASR_MESH_PROPS | SASR_MESH_ID(inst), 0);
     else {
         int n = s_p.ncast ? chunk_regions(d, reg) : 0;
         if (!in_map(d)) {
             if (!n) return 0;
-            sasr_gx_mesh_begin(SASR_MESH_TRACK);
+            sasr_gx_mesh_begin(SASR_MESH_TRACK, 0);
             sasr_gx_mesh_filter(reg, n);
             return 1;
         }
-        sasr_gx_mesh_begin(SASR_MESH_TRACK);
+        sasr_gx_mesh_begin(SASR_MESH_TRACK | SASR_MESH_ID(inst), 0);
         sasr_gx_mesh_filter(reg, n);
     }
     sasr_gx_mesh_casts(view_up());
@@ -311,15 +312,27 @@ int sasr_shiny_latch(const SasrGxNative *cam, SasrShinyFrame *out)
         out->sun[c] = 8.0f * (s_p.sun[0] * M[c] + s_p.sun[1] * M[4 + c] + s_p.sun[2] * M[8 + c]);
         out->up[c] = 8.0f * M[4 + c];
     }
-    /* Two axes across the sun, the first level. */
-    float a[3], b[3];
-    sun_axes(a, b);
-    out->at[0] = out->at[1] = out->at[2] = 0.0f;
-    for (int c = 0; c < 3; c++) {
-        out->side[c] = 8.0f * (a[0] * M[c] + a[1] * M[4 + c] + a[2] * M[8 + c]);
-        out->fore[c] = 8.0f * (b[0] * M[c] + b[1] * M[4 + c] + b[2] * M[8 + c]);
-        out->at[0] += out->side[c] * M[12 + c]; out->at[1] += out->fore[c] * M[12 + c]; out->at[2] += out->sun[c] * M[12 + c];
+    /* Two axes across the sun, the first level: as functions of the view-space position. With the camera matrix's true
+     * inverse, not its transpose: its rows are only 12 bits, which far from the world's origin is most of a texel of the
+     * shadow map, another part in every frame the camera turns (shadows of things standing still flickered). */
+    float a[2][3], *ax[2] = { out->side, out->fore };
+    double I[3][3], det = 0.0;
+    sun_axes(a[0], a[1]);
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) {
+        int r = 4 * ((j + 1) % 3), q = 4 * ((j + 2) % 3), c = (i + 1) % 3, d = (i + 2) % 3;
+        I[i][j] = (double)M[r + c] * M[q + d] - (double)M[r + d] * M[q + c];
     }
+    for (int i = 0; i < 3; i++) det += M[i] * I[i][0];
+    if (det == 0.0) return 0;
+    for (int k = 0; k < 2; k++) {
+        double at = 0.0;
+        for (int c = 0; c < 3; c++) {
+            double v = (I[c][0] * a[k][0] + I[c][1] * a[k][1] + I[c][2] * a[k][2]) / (8.0 * det);
+            ax[k][c] = (float)v; at += v * M[12 + c];
+        }
+        out->at[k] = (float)at;
+    }
+    out->at[2] = out->sun[0] * M[12] + out->sun[1] * M[13] + out->sun[2] * M[14];
     memcpy(out->suncol, s_p.suncol, sizeof out->suncol);
     memcpy(out->shadow, s_p.shadow, sizeof out->shadow);
     out->reflect = s_p.reflect;

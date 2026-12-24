@@ -1,0 +1,47 @@
+# JSRF_easy: open daylight, only its lamps shine.
+# The official APK's model of it. Made by scripts/track_lamps.py --apk: change that, not this.
+ambient 1 1 1
+gain 1.2
+steps 24
+
+# from the DS file
+
+# JSRDS_LANT
+light  -3002    128   2510   420   0.90 0.45 0.08   flicker 6 0.72 0
+light  -2967    101    756   420   0.90 0.45 0.08   flicker 6 0.72 1
+light  -2965    134   1354   420   0.90 0.45 0.08   flicker 6 0.72 2
+light  -2961    115   2096   420   0.90 0.45 0.08   flicker 6 0.72 3
+light  -2806     73   1290   420   0.90 0.45 0.08   flicker 6 0.72 4
+light  -2781    147   2514   420   0.90 0.45 0.08   flicker 6 0.72 5
+light  -2764    133    128   420   0.90 0.45 0.08   flicker 6 0.72 0
+light  -2743    144    841   420   0.90 0.45 0.08   flicker 6 0.72 1
+light  -2742    170   2220   420   0.90 0.45 0.08   flicker 6 0.72 2
+light  -2646    104    316   420   0.90 0.45 0.08   flicker 6 0.72 3
+light  -2287    101   -219   420   0.90 0.45 0.08   flicker 6 0.72 4
+light  -2037    227   -650   420   0.90 0.45 0.08   flicker 6 0.72 5
+light  -2024    115   -204   420   0.90 0.45 0.08   flicker 6 0.72 0
+light  -1884    285   -449   420   0.90 0.45 0.08   flicker 6 0.72 1
+light  -1708    106  -2704   420   0.90 0.45 0.08   flicker 6 0.72 2
+light  -1641    118  -1010   420   0.90 0.45 0.08   flicker 6 0.72 3
+light  -1621     95   -740   420   0.90 0.45 0.08   flicker 6 0.72 4
+light  -1464    157  -1665   420   0.90 0.45 0.08   flicker 6 0.72 5
+light  -1345    109  -2705   420   0.90 0.45 0.08   flicker 6 0.72 0
+light  -1288    138  -1333   420   0.90 0.45 0.08   flicker 6 0.72 1
+light  -1237    244  -1915   420   0.90 0.45 0.08   flicker 6 0.72 2
+light  -1217    123  -1655   420   0.90 0.45 0.08   flicker 6 0.72 3
+light  -1048    179  -2749   420   0.90 0.45 0.08   flicker 6 0.72 4
+# JSRDS_LOGSG
+light  -1148    368   3614   560   0.85 0.18 0.03   pulse 120 0.60 11
+light   2107    561    163   560   0.85 0.19 0.03   pulse 120 0.60 48
+# JSRDS_NEO_02
+light   2079    228   3904   560   0.38 0.12 0.85   pulse 120 0.60 85
+# JSRDS_NEO_03
+light   2060     82   3882   560   0.09 0.81 0.85   pulse 120 0.60 2
+# JSRDS_TN01
+light   1942     62    592   520   0.80 0.76 0.66
+light   2281     44    631   520   0.80 0.76 0.66
+# JSRDS_TRAF1
+light  -3087     78   3089   260   0.08 0.85 0.12
+light  -2834     76   2633   260   0.08 0.85 0.12
+# JSRIP_NEONSTRIP
+light    449     95   4154   560   0.85 0.22 0.24   pulse 120 0.60 67

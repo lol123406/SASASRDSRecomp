@@ -1,0 +1,20 @@
+# SDA_medium: open daylight, only its lamps shine.
+# The official APK's model of it. Made by scripts/track_lamps.py --apk: change that, not this.
+ambient 1 1 1
+gain 1.2
+steps 24
+
+# from the DS file
+
+# LIGHT
+light  -9571    290  -1658   480   0.95 0.65 0.15
+light  -9345    140  -1933   480   0.95 0.65 0.15
+light  -5600     76  -5147   480   0.95 0.65 0.15
+light  -5331   -119  -5452   480   0.95 0.65 0.15
+light   -612    -55  -2391   480   0.95 0.65 0.15
+light   -406   -255  -2638   480   0.95 0.65 0.15
+# SDA_LGHT
+light  -6948    -73  -6663   620   0.85 0.80 0.15   beat 60 0.45 42
+light  -4179      2   5913   620   0.85 0.80 0.15   beat 60 0.45 19
+light  -3943   -175  -4336   620   0.85 0.80 0.15   beat 60 0.45 56
+light  -2128   -257  -3957   620   0.85 0.80 0.15   beat 60 0.45 33

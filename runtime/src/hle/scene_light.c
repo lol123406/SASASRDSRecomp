@@ -48,7 +48,8 @@ static volatile int s_dirty;
 static int s_loaded, s_n, s_marked;     /* loaded: the file has lighting (not only "night") */
 static int s_night;                     /* the NIGHT mood applies on this track */
 static Light s_light[MAX_LIGHTS];
-static float s_ambient[3], s_steps, s_gain;
+static float s_ambient[3], s_keep[3], s_steps, s_gain;
+static int s_apk;                       /* the data is for the APK model of the track */
 static float s_flash[3], s_flash_len;
 static u32 s_flash_at, s_last_fade;     /* tick of the last lightning (0 = none), fader strength */
 #define BOX_COLOUR { 0.95f, 0.72f, 0.22f }
@@ -106,14 +107,15 @@ static int parse_light(const char *p, Light *L)
 static void load(void)
 {
     s_loaded = 0; s_night = 0; s_n = 0; s_steps = 0.0f; s_gain = 1.0f;
-    s_ambient[0] = s_ambient[1] = s_ambient[2] = 1.0f;
+    s_ambient[0] = s_ambient[1] = s_ambient[2] = s_keep[0] = s_keep[1] = s_keep[2] = 1.0f;
     s_npiece = 0; s_piece_file = 0;
     s_flash_len = 0.0f; s_flash_at = 0; s_last_fade = ~0u;
     char path[832], line[256];
     FILE *f = NULL;
-    for (int i = 0; i < 2 && !f && s_track[0]; i++) {
-        if (!s_dir[i][0]) continue;
-        snprintf(path, sizeof path, "%s/%s.txt", s_dir[i], s_track);
+    /* The APK's models have other lamps than the DS tracks: data of their own, if there is any. */
+    for (int i = s_apk ? 0 : 2; i < 4 && !f && s_track[0]; i++) {
+        if (!s_dir[i & 1][0]) continue;
+        snprintf(path, sizeof path, "%s/%s%s.txt", s_dir[i & 1], i < 2 ? "apk_" : "", s_track);
         f = fopen(path, "r");
     }
     if (!f) { SLOG_I("lighting: no data for track %s", s_track); return; }
@@ -128,6 +130,7 @@ static void load(void)
         if (sscanf(p, "night %d", &night) == 1) continue;
         if (sscanf(p, "flash %f %f %f %f", &s_flash[0], &s_flash[1], &s_flash[2], &s_flash_len) == 4) continue;
         if (sscanf(p, "gain %f", &s_gain) == 1) continue;
+        if (sscanf(p, "keep %f %f %f", &s_keep[0], &s_keep[1], &s_keep[2]) == 3) continue;
         if (sscanf(p, "steps %f", &s_steps) == 1) continue;
         if (s_n < MAX_LIGHTS && !strncmp(p, "light ", 6) && parse_light(p + 6, &s_light[s_n])) { s_n++; continue; }
         int used = 0;
@@ -273,6 +276,7 @@ void sasr_light_scene_begin(void)
     s_nflame_obj = 0;
     s_nglow = 0;
     if (!g_sasr_light_level) return;
+    if (s_apk != sasr_hqtrack_on()) { s_apk = !s_apk; s_dirty = 1; }
     if (s_dirty) { s_dirty = 0; load(); }
     find_flame_objects();
     u32 step = rd32(STEP_COUNT), d = step - s_last_step, race = rd32(RACE_PTR);
@@ -463,6 +467,7 @@ int sasr_light_latch(const SasrGxNative *cam, SasrLightFrame *out)
     float fl = flash_level(), amb[3] = { s_ambient[0], s_ambient[1], s_ambient[2] };
     for (int c = 0; c < 3; c++) out->keep[c] = 1.0f;
     if (night) night_ambient(amb, out->keep);
+    for (int c = 0; c < 3; c++) out->keep[c] *= s_keep[c];
     for (int c = 0; c < 3; c++) out->ambient[c] = fminf(1.9f, amb[c] + s_flash[c] * fl);    /* < 2: lowp in the shaders */
     int n = 0, at = 0;
     for (int i = 0; i < nflames; i++) consider(best, &n, FLAME_LIGHTS, M, F[i].pos, F[i].radius, F[i].col, 1.0f);

@@ -91,8 +91,9 @@ static const char *k_fs_shine =
     "}\n";
 
 /* Shadow map (trees, objects): a picture of the casters seen from the sun, MAP_SIZE square, MAP_HALF around a point ahead of
- * the camera, its texels fixed in the world. rg = the way from the sun (16 bits), b = how far the shadow goes on from there
- * (units of MAP_LONG / 255): not through the ground onto a road below. */
+ * the camera, its texels fixed in the world. rg = the way from the sun to the first caster, ba = to where the last shadow ends
+ * (16 bits each): not through the ground onto a road below. Two passes: with only the first caster's own end, something small
+ * high up took away the shadow of a roof under it. */
 #define MAP_SIZE  1024
 #define MAP_HALF  (SASR_SHINY_MAP_HALF / 8.0f)
 #define MAP_DEPTH (8192.0f / 8.0f)
@@ -101,26 +102,42 @@ static const char *k_fs_shine =
 #define CUT_PAD   (300.0f / 8.0f)       /* and below a polygon's, where the object is not known */
 #define CUT_HIGH  (40.0f / 8.0f)        /* cut-out polygons of the course lower than this are edges of the road and its verge */
 static const char *k_vs_map =
-    "attribute vec4 a_pos; attribute vec2 a_uv; varying HP vec2 v_uv; varying HP vec2 v_d;\n"
-    "void main() { gl_Position = vec4(a_pos.xy, a_pos.z * 2.0 - 1.0, 1.0); v_uv = a_uv; v_d = a_pos.zw; }\n";
+    "attribute vec4 a_pos; attribute vec2 a_uv; varying HP vec2 v_uv; varying HP float v_d; uniform HP vec4 u_end;\n"
+    "void main() { v_d = min(a_pos.z + a_pos.w * u_end.x, 0.999); gl_Position = vec4(a_pos.xy, v_d * u_end.y - u_end.z, 1.0); v_uv = a_uv; }\n";
 static const char *k_fs_map =
-    "varying HP vec2 v_uv; varying HP vec2 v_d; uniform sampler2D u_tex;\n"
+    "varying HP vec2 v_uv; varying HP float v_d; uniform sampler2D u_tex;\n"
     "void main() {\n"
     "  if (texture2D(u_tex, v_uv).a < 0.5) discard;\n"
-    "  HP float d = v_d.x * 255.0; HP float i = floor(d);\n"
-    "  gl_FragColor = vec4(i / 255.0, d - i, v_d.y, 1.0);\n"
+    "  HP float d = v_d * 255.0; HP float i = floor(d);\n"
+    "  gl_FragColor = vec4(i / 255.0, d - i, i / 255.0, d - i);\n"
     "}\n";
 static const char *k_vs_receive =
     "invariant gl_Position;\n"
     "attribute vec4 a_pos; uniform HP vec4 u_sh[3]; varying HP vec3 v_sh;\n"
     "void main() { gl_Position = a_pos; HP vec4 c = vec4(a_pos.xyw, 1.0); v_sh = vec3(dot(u_sh[0], c), dot(u_sh[1], c), dot(u_sh[2], c)); }\n";
-const char *const k_shiny_fs_receive =
-    "varying HP vec3 v_sh; uniform sampler2D u_tex;\n"
+/* The picture is multiplied by the result. One pixel of a road seen from low down covers a long strip of the map: the shadow
+ * is averaged along it. One look-up per pixel hits a leaf or a gap by chance, another one in every frame: flicker. */
+#define SHADOW_TAPS "4"
+static const char *const k_shiny_fs_receive =
+    "varying HP vec3 v_sh; uniform sampler2D u_tex; uniform lowp vec4 u_shc;\n"
+    "mediump float dark(HP vec3 p) {\n"
+    "  HP vec4 t = texture2D(u_tex, p.xy); t.rb = floor(t.rb * 255.0 + 0.5);\n"
+    "  HP float d = p.z * 255.0;\n"        /* in 1/255 of MAP_DEPTH; 0.31 = 10 world units */
+    "  return step(t.r + t.g + 0.3113, d) * step(d, t.b + t.a);\n"
+    "}\n"
     "void main() {\n"
-    "  mediump vec3 t = texture2D(u_tex, v_sh.xy).rgb;\n"
-    "  HP float d = v_sh.z * 255.0 - (floor(t.r * 255.0 + 0.5) + t.g);\n"     /* in 1/255 of MAP_DEPTH; 0.31 = 10 world units, 63.75 = MAP_LONG */
-    "  if (d < 0.3113 || d > t.b * 63.75 || max(abs(v_sh.x - 0.5), abs(v_sh.y - 0.5)) > 0.499) discard;\n"
-    "  gl_FragColor = vec4(0.0);\n"
+    "  if (max(abs(v_sh.x - 0.5), abs(v_sh.y - 0.5)) > 0.499) discard;\n"
+    "#ifdef DERIV\n"
+    "  HP vec3 a = dFdx(v_sh); HP vec3 b = dFdy(v_sh);\n"
+    "  a = (dot(a.xy, a.xy) > dot(b.xy, b.xy) ? a : b) / " SHADOW_TAPS ".0;\n"
+    "  mediump float k = 0.0;\n"
+    "  for (int i = 0; i < " SHADOW_TAPS "; i++) k += dark(v_sh + a * (float(i) + 0.5 - 0.5 * " SHADOW_TAPS ".0));\n"
+    "  k /= " SHADOW_TAPS ".0;\n"
+    "#else\n"
+    "  mediump float k = dark(v_sh);\n"
+    "#endif\n"
+    "  if (k == 0.0) discard;\n"
+    "  gl_FragColor = vec4(mix(vec3(1.0), u_shc.rgb, k), 1.0);\n"
     "}\n";
 
 static ShinyLink s_link, s_link_deriv;
@@ -128,7 +145,7 @@ static int s_built;                     /* 0 not yet, 1 ready, -1 failed */
 static GLuint s_pvol, s_penv, s_pshine[2] /* in blocks, filtered */, s_env_tex, s_env_fbo;
 static GLuint s_pmap, s_precv, s_map_tex, s_map_fbo, s_map_depth;
 static int s_map_state;                 /* 0 not yet, 1 ready, -1 failed */
-static GLint u_rrows;
+static GLint u_rrows, u_rcol, u_mend;
 static GLint u_vcol, u_eproj, u_esun, u_eused, u_ssun[2];
 #define N_RING 3
 static GLuint s_vbo[N_RING][2];
@@ -156,7 +173,18 @@ typedef struct { void *tex; u32 teximage, first, count; } MapBatch;
 static MapVtx s_map[MAX_MAP];
 static MapBatch s_mapb[MAX_MAPB];
 static u32 s_nmap, s_nmapb;
-static float s_rows[12];
+static void cook(void);
+static void keep_casters(ShinyTex tex);
+static void map_axes(float A[3][4]);
+/* The casters of a list by the map's axes, from the world's origin (view units): x, y across the sun, d away from it. The
+ * game leaves out what is outside the picture, though its shadow may lie in it: those are taken over from the list before. */
+typedef struct { MapVtx v[4]; u32 tex, pltt; void *t; u8 count, hole; } CastPoly;
+typedef struct { u32 id, first, count; float mid[3], r; int moves; } CastObj;
+#define KEEP_STILL (2.0f / 8.0f)        /* what moves more than this from list to list is not kept */
+#define KEEP_OBJS  (2 * SASR_GX_MESH_OBJS)
+static struct { CastObj obj[KEEP_OBJS]; CastPoly poly[SASR_GX_MESH_POLYS]; u32 nobj, npoly; } s_cast[2];
+static int s_cur, s_cooked;
+static float s_rows[16];               /* and the shadow's colour */
 /* The map in GRID x GRID cells: the depths the casters in a cell can shadow, near to far. */
 #define GRID 32
 static float s_grid[GRID][GRID][2];
@@ -229,10 +257,13 @@ int shiny_replaces_drop_shadow(s32 w) { return s.on && s.stencil && (s.f.parts &
 void shiny_latch(const SasrGxFrame *F, float wmin, int stencil, ShinyTex tex, ShinyBind bind)
 {
     const SasrGxNative *C = NULL;
-    s.on = 0;
+    if (s.on && !s_cooked) cook();                  /* a list that was not drawn */
+    int kept = s.on;
+    s.on = 0; s_cooked = 1;
     for (u32 i = 0; i < F->nnative; i++) if (F->native[i].kind == SASR_GXN_SHINY) C = &F->native[i];
     if (!C || wmin <= 0.0f || !F->nmobj || !s_link || s_built < 0 || C->proj[0] == 0.0f || C->proj[5] == 0.0f) return;
     if (!sasr_shiny_latch(C, &s.f)) return;
+    if (!kept || !(s.f.parts & SASR_SHINY_TRACK)) s_cast[s_cur].nobj = s_cast[s_cur].npoly = 0;
     /* clip = view * P; the viewport is folded in as gl_renderer.c does: x' = x sx + w ox. */
     float vw = (float)(C->vp[2] - C->vp[0] + 1), vh = (float)(C->vp[3] - C->vp[1] + 1);
     s.sx = vw / 256.0f; s.ox = (2.0f * C->vp[0] + vw) / 256.0f - 1.0f;
@@ -256,7 +287,8 @@ void shiny_latch(const SasrGxFrame *F, float wmin, int stencil, ShinyTex tex, Sh
         s_hole[i] = !solid;
     }
     s_bind = bind;
-    s.on = 1; s.shine = 0; s_nmap = 0;
+    s.on = 1; s.shine = 0; s_nmap = 0; s_cooked = 0;
+    keep_casters(tex);
 }
 
 /* ------------------------------------------------------------------ shadow volumes */
@@ -420,15 +452,23 @@ static const Ground *ground_of(const float c[3], const Ground *G, int n)
     return best;
 }
 
+GLuint shiny_link_receive(const char *vs, const char *const *attribs, int nattr)
+{
+    GLuint p = s_link_deriv ? s_link_deriv(vs, k_shiny_fs_receive, attribs, nattr) : 0;
+    return linked(p) ? p : s_link(vs, k_shiny_fs_receive, attribs, nattr);
+}
+
 static int map_ready(void)
 {
     static const char *const a2[] = { "a_pos", "a_uv" }, *const a1[] = { "a_pos" };
     if (s_map_state) return s_map_state > 0;
     s_map_state = -1;
     s_pmap = s_link(k_vs_map, k_fs_map, a2, 2);
-    s_precv = s_link(k_vs_receive, k_shiny_fs_receive, a1, 1);
+    s_precv = shiny_link_receive(k_vs_receive, a1, 1);
     if (!linked(s_pmap) || !linked(s_precv)) { SLOG_W("GL: shadow map programs failed: no shadows of trees and objects"); return 0; }
     u_rrows = p_glGetUniformLocation(s_precv, "u_sh");
+    u_rcol = p_glGetUniformLocation(s_precv, "u_shc");
+    u_mend = p_glGetUniformLocation(s_pmap, "u_end");
     p_glUseProgram(s_pmap); p_glUniform1i(p_glGetUniformLocation(s_pmap, "u_tex"), 0);
     p_glUseProgram(s_precv); p_glUniform1i(p_glGetUniformLocation(s_precv, "u_tex"), 0);
     p_glActiveTexture(GL_TEXTURE0);
@@ -473,8 +513,6 @@ static void map_axes(float A[3][4])
     A[2][3] = 0.5f + dot3(f->sun, ahead) / MAP_DEPTH;
 }
 
-static float row(const float r[4], const float p[3]) { return r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3]; }
-
 /* s_rows: clip x, y, w (as drawn) -> map texture coordinates and depth. */
 static void map_rows(float A[3][4])
 {
@@ -498,6 +536,8 @@ static void map_rows(float A[3][4])
         for (int i = 0; i < 4; i++) o[i] *= k;
         if (r < 2) o[3] += 0.5f;
     }
+    memcpy(&s_rows[12], s.f.shadow, sizeof s.f.shadow);
+    s_rows[15] = 1.0f;
 }
 
 static int cmp_mapb(const void *a, const void *b)
@@ -506,29 +546,24 @@ static int cmp_mapb(const void *a, const void *b)
     return x->tex != y->tex ? (x->tex < y->tex ? -1 : 1) : x->first < y->first ? -1 : 1;
 }
 
-/* A picture of a tree that is turned to the camera shows the sun its whole width too, or its shadow would turn as
- * the camera does: turned about its upright axis to face the sun. Such cards lie along the picture's level exactly. */
-static void card_to_sun(float p[4][3], int n)
+/* A picture of a tree that is turned to the camera (SasrGxMeshPoly.card) shows the sun its whole width too, or its shadow
+ * would turn as the camera does: turned about its upright axis to face the sun. Which way it faces now is read off the picture:
+ * the game turns it by the camera of the frame before, so in a bend that is not quite the screen's. */
+static void card_to_sun(float p[4][3], int n, const s32 pivot[3])
 {
-    float e[3], level[3] = { 1.0f, 0.0f, 0.0f }, k = s.f.up[0], mid[3] = { 0 };
-    for (int c = 0; c < 3; c++) level[c] -= k * s.f.up[c];
-    float ll = sqrtf(dot3(level, level)), width = 0.0f;
-    if (ll < 0.1f) return;
-    for (int c = 0; c < 3; c++) level[c] /= ll;
-    for (int i = 0; i < n; i++) for (int c = 0; c < 3; c++) mid[c] += p[i][c] / (float)n;
-    /* Every corner must lie in the plane of the level and up. */
+    const float *up = s.f.up;
+    float a[3], b[3], at[3];
+    for (int c = 0; c < 3; c++) { a[c] = p[1][c] - p[0][c]; b[c] = p[2][c] - p[0][c]; at[c] = (float)pivot[c] / 4096.0f; }
+    float m[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+    float level[3] = { up[1] * m[2] - up[2] * m[1], up[2] * m[0] - up[0] * m[2], up[0] * m[1] - up[1] * m[0] };
+    float l = sqrtf(dot3(level, level));
+    if (l <= 0.1f * sqrtf(dot3(m, m))) return;      /* lies flat */
+    if (level[0] < 0.0f) l = -l;
     for (int i = 0; i < n; i++) {
-        for (int c = 0; c < 3; c++) e[c] = p[i][c] - mid[c];
-        float a = dot3(e, level), b = dot3(e, s.f.up), off = dot3(e, e) - a * a - b * b;
-        if (off > 2e-5f * dot3(e, e) + 1e-4f) return;
-        width = fmaxf(width, fabsf(a));
-    }
-    if (width < 0.5f) return;
-    float turn = dot3(s.f.side, level) < 0.0f ? -1.0f : 1.0f;
-    for (int i = 0; i < n; i++) {
-        for (int c = 0; c < 3; c++) e[c] = p[i][c] - mid[c];
-        float a = dot3(e, level);
-        for (int c = 0; c < 3; c++) p[i][c] += a * (turn * s.f.side[c] - level[c]);
+        float e[3];
+        for (int c = 0; c < 3; c++) e[c] = p[i][c] - at[c];
+        float x = dot3(e, level) / l, y = dot3(e, up);
+        for (int c = 0; c < 3; c++) p[i][c] = at[c] + x * s.f.side[c] + y * up[c];
     }
 }
 
@@ -571,50 +606,129 @@ int shiny_reaches(const float lo[3], const float hi[3])
     return 0;
 }
 
-void shiny_map(void)
+/* All corners beyond the same edge of the picture (or a hair inside: they are not exactly where the game's own were). */
+static int outside(const CastPoly *P, u32 n)
 {
-    s_nmap = s_nmapb = 0;
-    if (!s.on || !s.stencil || !(s.f.parts & SASR_SHINY_TRACK)) return;
-    float A[3][4], over = 1.0f / fmaxf(dot3(s.f.sun, s.f.up), 0.2f);
+    int all = 31;
+    for (u32 i = 0; i < n && all; i++) for (int k = 0; k < P[i].count; k++) {
+        const MapVtx *V = &P[i].v[k];
+        float p[3];
+        for (int c = 0; c < 3; c++) p[c] = s.f.side[c] * (V->x + s.f.at[0]) + s.f.fore[c] * (V->y + s.f.at[1]) + s.f.sun[c] * (s.f.at[2] - V->d);
+        VolVtx q = clip_of(p);
+        float e = 0.97f * q.w;
+        all &= (q.x < -e) | (q.x > e) << 1 | (q.y < -e) << 2 | (q.y > e) << 3 | (q.w < s.wmin) << 4;
+    }
+    return all != 0;
+}
+/* Of the list before: the casters this one lacks because they are outside the picture. Something missing inside it is gone. */
+static void keep_casters(ShinyTex tex)
+{
+    const int old = s_cur;
+    float A[3][4];
     map_axes(A);
-    for (int y = 0; y < GRID; y++) for (int x = 0; x < GRID; x++) { s_grid[y][x][0] = 1e30f; s_grid[y][x][1] = -1e30f; }
+    s_cur ^= 1;
+    s_cast[s_cur].nobj = s_cast[s_cur].npoly = 0;
+    for (u32 o = 0; o < s_cast[old].nobj; o++) {
+        const CastObj *O = &s_cast[old].obj[o];
+        int here = !O->id || O->moves || s_cast[s_cur].nobj >= KEEP_OBJS / 2;
+        for (u32 k = 0; k < s.nobj && !here; k++) here = s_obj[k].id == O->id;
+        for (int c = 0; c < 2; c++) here |= fabsf(O->mid[c] / MAP_HALF + A[c][3] + s.f.at[c] / MAP_HALF) > 1.2f + O->r / MAP_HALF;
+        if (here) continue;
+        if (!outside(&s_cast[old].poly[O->first], O->count)) continue;
+        CastObj *N = &s_cast[s_cur].obj[s_cast[s_cur].nobj++];
+        *N = *O;
+        N->first = s_cast[s_cur].npoly;
+        for (u32 i = 0; i < O->count; i++) {
+            CastPoly *Q = &s_cast[s_cur].poly[s_cast[s_cur].npoly++];
+            *Q = s_cast[old].poly[O->first + i];
+            if (!Q->hole) continue;
+            float su, sv;
+            int solid;
+            if (i && Q[-1].hole && Q[-1].tex == Q->tex && Q[-1].pltt == Q->pltt) Q->t = Q[-1].t;
+            else Q->t = tex(Q->tex, Q->pltt, &solid, &su, &sv);
+        }
+    }
+}
+
+/* The list's own casters. */
+static void cook(void)
+{
+    s_cooked = 1;
+    if (!(s.f.parts & SASR_SHINY_TRACK)) return;
+    const float over = 1.0f / fmaxf(dot3(s.f.sun, s.f.up), 0.2f);
     for (u32 o = 0; o < s.nobj; o++) {
         const SasrGxMeshObj *O = &s_obj[o];
         int prop = O->kind == SASR_MESH_PROP;
         if (!prop && O->kind != SASR_MESH_PROPS && O->kind != SASR_MESH_TRACK) continue;
-        float base = 1e30f, p[4][3];
+        if (s_cast[s_cur].nobj >= KEEP_OBJS) break;
+        CastObj *N = &s_cast[s_cur].obj[s_cast[s_cur].nobj];
+        float base = 1e30f, p[4][3], lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f }, r = 0.0f;
+        N->id = O->id; N->first = s_cast[s_cur].npoly; N->moves = 0;
         if (prop) for (u32 i = O->first; i < O->first + O->count; i++)
             for (int k = 0; k < s_poly[i].count; k++) { vpos(&s_mv[s_poly[i].first + (u32)k], p[0]); base = fminf(base, dot3(s.f.up, p[0])); }
-        for (u32 i = O->first; i < O->first + O->count; i++) {
+        for (u32 i = O->first; i < O->first + O->count && s_cast[s_cur].npoly < SASR_GX_MESH_POLYS; i++) {
             const SasrGxMeshPoly *P = &s_poly[i];
             if (P->trans || (O->kind == SASR_MESH_TRACK && (P->cls != SASR_MESH_CUTOUT || !s_hole[i]))) continue;
-            MapVtx v[4];
-            float lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f }, low = 1e30f, up[4];
-            for (int k = 0; k < P->count; k++) vpos(&s_mv[P->first + (u32)k], p[k]);
-            if (s_hole[i]) card_to_sun(p, P->count);
+            float low = 1e30f, up[4];
+            for (int k = 0; k < P->count; k++) {
+                vpos(&s_mv[P->first + (u32)k], p[k]);
+                up[k] = dot3(s.f.up, p[k]); low = fminf(low, up[k]);
+            }
+            if (O->kind == SASR_MESH_TRACK && stands(p, up, P->count) < CUT_HIGH) continue;
+            if (P->card && s_hole[i]) card_to_sun(p, P->count, P->pivot);
+            CastPoly *Q = &s_cast[s_cur].poly[s_cast[s_cur].npoly++];
+            Q->tex = P->tex; Q->pltt = P->pltt; Q->hole = s_hole[i]; Q->t = s_hole[i] ? s_ptex[i].t : NULL; Q->count = P->count;
+            float end = prop ? base - PROP_PAD : low - CUT_PAD;
             for (int k = 0; k < P->count; k++) {
                 const SasrGxMeshVertex *V = &s_mv[P->first + (u32)k];
-                v[k].x = row(A[0], p[k]); v[k].y = row(A[1], p[k]); v[k].d = row(A[2], p[k]);
-                v[k].s = (float)V->s * s_ptex[i].su; v[k].t = (float)V->t * s_ptex[i].sv;
-                up[k] = dot3(s.f.up, p[k]);
-                low = fminf(low, up[k]);
-                lo[0] = fminf(lo[0], v[k].x); hi[0] = fmaxf(hi[0], v[k].x); lo[1] = fminf(lo[1], v[k].y); hi[1] = fmaxf(hi[1], v[k].y);
+                float w[3] = { dot3(s.f.side, p[k]) - s.f.at[0], dot3(s.f.fore, p[k]) - s.f.at[1], s.f.at[2] - dot3(s.f.sun, p[k]) };
+                Q->v[k].x = w[0]; Q->v[k].y = w[1]; Q->v[k].d = w[2];
+                Q->v[k].s = (float)V->s * s_ptex[i].su; Q->v[k].t = (float)V->t * s_ptex[i].sv;
+                Q->v[k].reach = fminf(1.0f, (up[k] - end) * over / MAP_LONG);
+                for (int c = 0; c < 3; c++) { lo[c] = fminf(lo[c], w[c]); hi[c] = fmaxf(hi[c], w[c]); }
             }
-            if (lo[0] > 1.0f || lo[1] > 1.0f || hi[0] < -1.0f || hi[1] < -1.0f) continue;
-            if (O->kind == SASR_MESH_TRACK && stands(p, up, P->count) < CUT_HIGH) continue;
-            float end = prop ? base - PROP_PAD : low - CUT_PAD;
-            for (int k = 0; k < P->count; k++) v[k].reach = fminf(1.0f, (up[k] - end) * over / MAP_LONG);
-            void *tex = s_hole[i] ? s_ptex[i].t : NULL;
-            MapBatch *B = s_nmapb ? &s_mapb[s_nmapb - 1] : NULL;
-            if (!B || B->tex != tex || (tex && B->teximage != P->tex)) {
-                if (s_nmapb >= MAX_MAPB) break;
-                B = &s_mapb[s_nmapb++];
-                B->tex = tex; B->teximage = P->tex; B->first = s_nmap; B->count = 0;
-            }
-            grid_add(v, P->count, lo, hi);
-            for (int t = 0; t + 2 < P->count && s_nmap + 3 <= MAX_MAP; t++) {
-                s_map[s_nmap++] = v[0]; s_map[s_nmap++] = v[t + 1]; s_map[s_nmap++] = v[t + 2]; B->count += 3;
-            }
+        }
+        N->count = s_cast[s_cur].npoly - N->first;
+        if (!N->count) continue;
+        for (int c = 0; c < 3; c++) { N->mid[c] = 0.5f * (lo[c] + hi[c]); r += (hi[c] - lo[c]) * (hi[c] - lo[c]); }
+        N->r = 0.5f * sqrtf(r);
+        for (u32 k = 0; prop && k < s_cast[s_cur ^ 1].nobj; k++) {
+            const CastObj *B = &s_cast[s_cur ^ 1].obj[k];
+            if (B->id != N->id) continue;
+            for (int c = 0; c < 3; c++) if (fabsf(B->mid[c] - N->mid[c]) > KEEP_STILL) N->moves = 1;
+        }
+        s_cast[s_cur].nobj++;
+    }
+}
+
+void shiny_map(void)
+{
+    s_nmap = s_nmapb = 0;
+    if (!s.on || !s.stencil || !(s.f.parts & SASR_SHINY_TRACK)) return;
+    if (!s_cooked) cook();
+    float A[3][4], from[3];
+    map_axes(A);
+    from[0] = A[0][3] + s.f.at[0] / MAP_HALF; from[1] = A[1][3] + s.f.at[1] / MAP_HALF; from[2] = A[2][3] - s.f.at[2] / MAP_DEPTH;
+    for (int y = 0; y < GRID; y++) for (int x = 0; x < GRID; x++) { s_grid[y][x][0] = 1e30f; s_grid[y][x][1] = -1e30f; }
+    for (u32 i = 0; i < s_cast[s_cur].npoly; i++) {
+        const CastPoly *P = &s_cast[s_cur].poly[i];
+        MapVtx v[4];
+        float lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f };
+        for (int k = 0; k < P->count; k++) {
+            v[k] = P->v[k];
+            v[k].x = v[k].x / MAP_HALF + from[0]; v[k].y = v[k].y / MAP_HALF + from[1]; v[k].d = v[k].d / MAP_DEPTH + from[2];
+            lo[0] = fminf(lo[0], v[k].x); hi[0] = fmaxf(hi[0], v[k].x); lo[1] = fminf(lo[1], v[k].y); hi[1] = fmaxf(hi[1], v[k].y);
+        }
+        if (lo[0] > 1.0f || lo[1] > 1.0f || hi[0] < -1.0f || hi[1] < -1.0f) continue;
+        MapBatch *B = s_nmapb ? &s_mapb[s_nmapb - 1] : NULL;
+        if (!B || B->tex != P->t || (P->t && B->teximage != P->tex)) {
+            if (s_nmapb >= MAX_MAPB) break;
+            B = &s_mapb[s_nmapb++];
+            B->tex = P->t; B->teximage = P->tex; B->first = s_nmap; B->count = 0;
+        }
+        grid_add(v, P->count, lo, hi);
+        for (int t = 0; t + 2 < P->count && s_nmap + 3 <= MAX_MAP; t++) {
+            s_map[s_nmap++] = v[0]; s_map[s_nmap++] = v[t + 1]; s_map[s_nmap++] = v[t + 2]; B->count += 3;
         }
     }
     if (!s_nmap || !map_ready()) { s_nmap = 0; return; }
@@ -624,8 +738,8 @@ void shiny_map(void)
     p_glViewport(0, 0, MAP_SIZE, MAP_SIZE);
     p_glDisable(GL_BLEND);
     p_glDepthMask(GL_TRUE);
-    p_glClearColor(1.0f, 1.0f, 0.0f, 1.0f);
-    p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    p_glClearColor(1.0f, 1.0f, 0.0f, 0.0f);
+    p_glClear(GL_COLOR_BUFFER_BIT);
     p_glEnable(GL_DEPTH_TEST);
     p_glDepthFunc(GL_LESS);
     p_glUseProgram(s_pmap);
@@ -636,10 +750,17 @@ void shiny_map(void)
     p_glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof s_map[0], (const void *)0);
     p_glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof s_map[0], (const void *)offsetof(MapVtx, s));
     p_glActiveTexture(GL_TEXTURE0);
-    for (u32 i = 0; i < s_nmapb; i++) {
-        s_bind(s_mapb[i].tex, s_mapb[i].teximage);
-        p_glDrawArrays(GL_TRIANGLES, (GLint)s_mapb[i].first, (GLsizei)s_mapb[i].count);
+    for (int end = 0; end < 2; end++) {
+        p_glClear(GL_DEPTH_BUFFER_BIT);
+        p_glColorMask(!end, !end, (GLboolean)end, (GLboolean)end);
+        if (end) p_glUniform4f(u_mend, MAP_LONG / MAP_DEPTH, -2.0f, -1.0f, 0.0f);     /* the farthest in front */
+        else p_glUniform4f(u_mend, 0.0f, 2.0f, 1.0f, 0.0f);
+        for (u32 i = 0; i < s_nmapb; i++) {
+            s_bind(s_mapb[i].tex, s_mapb[i].teximage);
+            p_glDrawArrays(GL_TRIANGLES, (GLint)s_mapb[i].first, (GLsizei)s_mapb[i].count);
+        }
     }
+    p_glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     p_glDepthFunc(GL_LEQUAL);
     p_glDisable(GL_DEPTH_TEST);
     p_glDisableVertexAttribArray(0); p_glDisableVertexAttribArray(1);
@@ -737,25 +858,29 @@ void shiny_shadows(void (*receivers)(const float rows[12]))
         p_glStencilOpSeparate(GL_BACK, GL_KEEP, GL_INCR_WRAP, GL_KEEP);
         p_glDrawArrays(GL_TRIANGLES, (GLint)nr, (GLsizei)(s_nvol - nr));
     }
+    p_glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    p_glEnable(GL_BLEND);
+    p_glBlendFuncSeparate(GL_DST_COLOR, GL_ZERO, GL_ZERO, GL_ONE);
+    p_glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    if (s_nvol) {
+        p_glDisable(GL_DEPTH_TEST);
+        p_glStencilFunc(GL_NOTEQUAL, 0, 0xFFu);
+        screen_quad(1.0f);
+        p_glEnable(GL_DEPTH_TEST);
+    }
     if (s_nmap) {
-        /* Trees and objects: whatever they shadow is marked too. */
+        /* Trees and objects, where nothing is dark yet, each pixel once. */
         p_glDepthFunc(GL_EQUAL);
+        p_glStencilFunc(GL_EQUAL, 0, 0xFFu);
         p_glStencilOp(GL_KEEP, GL_KEEP, GL_INCR_WRAP);
         p_glActiveTexture(GL_TEXTURE0);
         p_glBindTexture(GL_TEXTURE_2D, s_map_tex);
         p_glUseProgram(s_precv);
         p_glUniform4fv(u_rrows, 3, s_rows);
+        p_glUniform4fv(u_rcol, 1, s_rows + 12);
         receivers(s_rows);
-        p_glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
         p_glDepthFunc(GL_LEQUAL);
-        p_glUseProgram(s_pvol);
     }
-    p_glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    p_glDisable(GL_DEPTH_TEST);
-    p_glStencilFunc(GL_NOTEQUAL, 0, 0xFFu);
-    p_glEnable(GL_BLEND);
-    p_glBlendFuncSeparate(GL_DST_COLOR, GL_ZERO, GL_ZERO, GL_ONE);
-    screen_quad(1.0f);
     p_glDisable(GL_BLEND);
     p_glDisable(GL_STENCIL_TEST);
     p_glClear(GL_STENCIL_BUFFER_BIT);

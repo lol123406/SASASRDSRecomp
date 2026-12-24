@@ -27,14 +27,15 @@ void shiny_env(GLuint last_picture, float used_u);
 /* Before the 3D target is bound: the shadow map of trees and objects. */
 void shiny_map(void);
 /* The opaque scene is in the bound target, stencil cleared: darkens what the casters shadow. Leaves the
- * stencil cleared. receivers() draws the opaque scene again but for GXP_CASTER polygons (depth test EQUAL is set):
+ * stencil cleared. receivers() draws the opaque scene again but for GXP_CASTER polygons (depth test EQUAL and blending are set):
  * the list's vertices with the bound program (position = attribute 0), the APK track with
- * k_shiny_fs_receive and rows as HqdLight.rows. */
+ * shiny_link_receive and rows as HqdLight.rows. */
 /* Can a shadow of the map fall into this box (of v_sh)? Drawing again only what says yes matters on the Shield: its
  * GPU and CPU share the memory's bandwidth (the whole scene again made the game thread 1.5 ms slower). */
 int shiny_reaches(const float lo[3], const float hi[3]);
-extern const char *const k_shiny_fs_receive;    /* v_sh = rows * (clip x, y, w, 1) */
-void shiny_shadows(void (*receivers)(const float rows[12]));
+/* The program for it: vs has to set HP vec3 v_sh = rows * (clip x, y, w, 1); u_shc = rows[3], the shadow's colour. */
+GLuint shiny_link_receive(const char *vs, const char *const *attribs, int nattr);
+void shiny_shadows(void (*receivers)(const float rows[16]));
 /* Then (after the scene lighting): highlights and reflections over the racers' visible pixels. */
 void shiny_shine(void);
 

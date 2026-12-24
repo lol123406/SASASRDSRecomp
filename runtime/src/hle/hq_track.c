@@ -27,6 +27,7 @@
 #define STEP_COUNT  0x021141E8u      /* logic steps run (frame tick 0x02016788: [0x021141D4 + 0x14]++) */
 #define RACE_PTR    0x027E006Cu      /* race object: +0x78C != 0 = paused (or a hint box up) */
 #define RACE_PAUSED 0x78Cu
+#define RACE_SKY    8u               /* the owner of the sky dome's instance is the race object + this */
 #define NNS_GLB_CAM 0x027E00F0u      /* NNS_G3dGlb camera matrix (MtxFx43, glb + 0x54; checked: unit rows,
                                        camera ~300 units behind the start line in BH_easy) */
 
@@ -75,8 +76,69 @@ const char *sasr_hqtrack_apk_name(const char *ds_dir)
     return NULL;
 }
 
+/* Ocean Ruin's loop: Sumo's stands up to 167 units inside the DS one, with either model (the car drove through rock and
+ * under a see-through road). Points of the APK's own racing line {x, y, z} and the way from there to the DS line {y, z}:
+ * all that stands around the loop moves along, less the farther away. */
+static const float k_loop[][5] = {
+    { 1915, -1359, 7085, 0, -0 }, { 1891, -1304, 6905, 3, 1 }, { 1870, -1216, 6737, -3, -3 }, { 1848, -1116, 6577, -15, -12 },
+    { 1823, -995, 6432, -24, -26 }, { 1802, -847, 6314, -33, -48 }, { 1784, -684, 6217, -40, -78 }, { 1760, -511, 6141, -33, -108 },
+    { 1743, -325, 6104, -17, -137 }, { 1726, -136, 6095, -1, -163 }, { 1715, 54, 6103, 19, -165 }, { 1703, 241, 6138, 40, -145 },
+    { 1662, 415, 6204, 61, -130 }, { 1639, 583, 6290, 69, -105 }, { 1618, 733, 6405, 63, -71 }, { 1598, 870, 6535, 30, -25 },
+    { 1577, 984, 6686, -3, 4 }, { 1560, 1068, 6856, -27, 13 }, { 1544, 1130, 7035, -47, 15 }, { 1525, 1172, 7220, -63, 10 },
+    { 1513, 1178, 7410, -65, -2 }, { 1518, 1161, 7600, -65, -10 }, { 1481, 1122, 7782, -59, -17 }, { 1466, 1046, 7956, -30, -14 },
+    { 1448, 954, 8122, -8, -5 }, { 1450, 838, 8273, -1, -1 }, { 1446, 701, 8405, -0, -0 },
+};
+#define LOOP_N    ((int)(sizeof k_loop / sizeof k_loop[0]))
+#define LOOP_NEAR 500.0f                /* moves all the way; */
+#define LOOP_FAR  1100.0f               /* not at all */
+#define LOOP_BIG  21000.0f              /* sea, sky and ground (radius) stay */
+
+static void bend_loop(SasrForestModel *m)
+{
+    for (int i = 0; i < m->nprim; i++) {
+        SasrFoPrim *P = &m->prim[i];
+        if (P->node >= 0 || P->radius > LOOP_BIG) continue;
+        float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f }, r = 0.0f;
+        int moved = 0;
+        for (u32 v = P->vfirst; v < P->vfirst + P->nvtx; v++) {
+            float *p = &m->vtx[v].x, best = LOOP_FAR * LOOP_FAR, dy = 0.0f, dz = 0.0f;
+            for (int s = 0; s + 1 < LOOP_N; s++) {
+                const float *a = k_loop[s], *b = k_loop[s + 1];
+                float u[3], w[3], uu = 0.0f, wu = 0.0f, d2 = 0.0f;
+                for (int k = 0; k < 3; k++) { u[k] = b[k] - a[k]; w[k] = p[k] - a[k]; uu += u[k] * u[k]; wu += w[k] * u[k]; }
+                float f = fmaxf(0.0f, fminf(1.0f, wu / uu));
+                for (int k = 0; k < 3; k++) d2 += (w[k] - f * u[k]) * (w[k] - f * u[k]);
+                if (d2 >= best) continue;
+                best = d2; dy = a[3] + f * (b[3] - a[3]); dz = a[4] + f * (b[4] - a[4]);
+            }
+            float k = fmaxf(0.0f, fminf(1.0f, (LOOP_FAR - sqrtf(best)) / (LOOP_FAR - LOOP_NEAR)));
+            k = k * k * (3.0f - 2.0f * k);
+            if (k > 0.0f) { p[1] += k * dy; p[2] += k * dz; moved = 1; }
+            for (int c = 0; c < 3; c++) { lo[c] = fminf(lo[c], p[c]); hi[c] = fmaxf(hi[c], p[c]); }
+        }
+        if (!moved) continue;
+        for (int c = 0; c < 3; c++) { P->centre[c] = 0.5f * (lo[c] + hi[c]); r += 0.25f * (hi[c] - lo[c]) * (hi[c] - lo[c]); }
+        P->radius = sqrtf(r);
+    }
+}
+
+static int s_sky;                       /* the model has a sky of its own (Highway Zero has none) */
+
+static int has_sky(const SasrForestModel *m)
+{
+    for (int i = 0; i < m->nprim; i++) {
+        const SasrFoPrim *P = &m->prim[i];
+        float lo = 1e30f, hi = -1e30f;
+        if (P->radius < 10000.0f || P->mode >= SASR_FO_MULTIPLY) continue;
+        for (u32 v = P->vfirst; v < P->vfirst + P->nvtx; v++) { lo = fminf(lo, m->vtx[v].y); hi = fmaxf(hi, m->vtx[v].y); }
+        if (hi > 4000.0f && hi - lo > 0.2f * P->radius) return 1;
+    }
+    return 0;
+}
+
 static void set_model(SasrForestModel *m)
 {
+    s_sky = m && has_sky(m);
     SasrForestModel *old = s_model;
     __atomic_store_n(&s_model, m, __ATOMIC_RELEASE);
     __atomic_store_n(&s_model_gen, m ? m->gen : 0, __ATOMIC_RELEASE);
@@ -99,6 +161,7 @@ static void sync_model(void)
         char base[96];
         snprintf(base, sizeof base, "tracks/%s", name);
         m = sasr_forest_load_apk(base);
+        if (m && ieq(s_dir, "SSH_easy")) bend_loop(m);
     }
     SLOG_I("hq tracks: %s -> %s%s", s_dir, name ? name : "(no APK model: DS track)", name && !m ? " (load failed: DS track)" : "");
     set_model(m);
@@ -486,9 +549,12 @@ u8 sasr_hqtrack_inst_begin(u32 inst)
     if (!sasr_hq_active(SASR_HQ_TRACKS)) return 0;
     u32 owner = 0;
     int kind = inst_kind(inst, &owner);
-    if (kind == K_OTHER) return 0;
+    /* The DS sky dome, a nearer one than the APK's: it covered parts of that. */
+    int sky = kind == K_OTHER && owner == rd32(RACE_PTR) + RACE_SKY;
+    if (kind == K_OTHER && !sky) return 0;
     if (strcmp(s_dir, s_loaded_dir)) sync_model();       /* switched on after the track was read */
     if (!s_model) return 0;
+    if (sky) return s_sky ? GXP_REPLACED_PROP : 0;
     if (kind == K_CHUNK) { s_cur_kind = K_CHUNK; return GXP_REPLACED; }
     if (s_props_gen != s_model->gen) { s_props_gen = s_model->gen; s_nprops = 0; }
     u32 lt = rd32(inst + INST_LODTAB), model = sasr_is_ram(lt) ? rd32(lt) : 0;
@@ -503,6 +569,11 @@ u8 sasr_hqtrack_inst_begin(u32 inst)
     s_cur_poly = sasr_gx_poly_count();
     sasr_gx_capture_begin(s_cap, CAP_VERTS);
     return 0;
+}
+
+int sasr_hqtrack_on(void)
+{
+    return s_model && sasr_hq_active(SASR_HQ_TRACKS) && !strcmp(s_dir, s_loaded_dir);
 }
 
 int sasr_hqtrack_is_chunk(u32 inst)

@@ -284,6 +284,9 @@ static int s_mesh_nreg;
 static const float *s_mesh_up;
 static int s_mesh_live;             /* the vertices being sent may belong to a polygon that is kept */
 static int s_mesh_nrm;              /* normals are wanted (racers: reflections) */
+static u32 s_mesh_cards;            /* sasr_gx_mesh_begin's cards */
+static u32 s_mesh_part;             /* bit n: the last matrix restored since the start was n */
+static u32 s_mesh_push;             /* the object's first polygon since the last MTX_PUSH */
 static u8 s_mesh_tag;               /* GXP_CASTER for the polygon being sent */
 
 /* Texture with see-through texels on an opaque polygon. */
@@ -322,12 +325,18 @@ static int mesh_region(const SasrGxVertex *in, int n)
     return 0;
 }
 
-void sasr_gx_mesh_begin(u32 kind)
+void sasr_gx_mesh_begin(u32 kind, u32 cards)
 {
     SasrGxFrame *F = s_build;
-    REC(GXR_MESH_BEGIN, &kind, sizeof kind);
+    u32 rec[2] = { kind, cards };
+    REC(GXR_MESH_BEGIN, rec, sizeof rec);
     s_mesh = F->nmobj < SASR_GX_MESH_OBJS;
+    s_mesh_cards = cards; s_mesh_part = 0;
+    s_mesh_push = F->nmpoly;
+    u32 id = kind >> 12;
+    kind &= 0xFFFu;
     if (!s_mesh) return;
+    F->mobj[F->nmobj].id = id;
     F->mobj[F->nmobj].first = F->nmpoly; F->mobj[F->nmobj].count = 0; F->mobj[F->nmobj].kind = kind; F->mobj[F->nmobj].rep = s_rep;
     s_mesh_mat = 0;
     s_mesh_nreg = 0;
@@ -397,6 +406,8 @@ static void mesh_polygon(const SasrGxVertex *in, int n)
     P->first = F->nmvtx; P->count = (u8)n; P->cls = reg ? (u8)reg : s_mesh_mat;
     P->sides = (u8)((s_attr_latched >> 6) & 3u);
     P->trans = alpha < 31 ? 2 : fmt == 1 || fmt == 6;
+    P->card = (s_mesh_cards & s_mesh_part) != 0;
+    memcpy(P->pivot, s_pos + 12, sizeof P->pivot);
     P->tex = s_teximage; P->pltt = s_pltt;
     for (int i = 0; i < n; i++) F->mvtx[F->nmvtx++] = s_mesh_v[in[i].pad & 7u];
 }
@@ -584,7 +595,7 @@ static void add_vertex(void)
     X(s_prim_type) X(s_prim_n) X(s_strip_odd) X(s_prim) X(s_vtx_count) X(s_list_full) X(s_strip_new) X(s_strip_prev_ok) \
     X(s_light_vec) X(s_half_vec) X(s_light_col) X(s_dif) X(s_amb) X(s_spe) X(s_emi) X(s_shine_table_on) X(s_shine) \
     X(s_pos_result) X(s_vec_result) X(s_box_result) X(s_mesh) X(s_mesh_mat) X(s_nrm) X(s_mesh_v) X(s_mesh_slot) \
-    X(s_mesh_reg) X(s_mesh_nreg) X(s_mesh_up) X(s_mesh_live) X(s_mesh_nrm) X(s_mesh_tag) X(g_sasr_gx_tag) X(s_cap) X(s_build)
+    X(s_mesh_reg) X(s_mesh_nreg) X(s_mesh_up) X(s_mesh_live) X(s_mesh_nrm) X(s_mesh_tag) X(s_mesh_cards) X(s_mesh_part) X(s_mesh_push) X(g_sasr_gx_tag) X(s_cap) X(s_build)
 typedef struct {
 #define X(v) __typeof__(v) v##_;
     GX_STATE(X)
@@ -674,9 +685,11 @@ static GX_NOINLINE void exec_slow(u32 cmd, const u32 *p)
             memcpy(s_pos_stack[s_pos_sp & 31], s_pos, sizeof(Mtx));
             memcpy(s_vec_stack[s_pos_sp & 31], s_vec, sizeof(Mtx));
             s_pos_sp = (s_pos_sp + 1) & 63;
+            s_mesh_push = s_build->nmpoly;
         }
         break;
     case 0x12: {  /* MTX_POP */
+        if (s_mesh && (p[0] & SASR_GX_POP_CARD)) for (u32 i = s_mesh_push; i < s_build->nmpoly; i++) s_build->mpoly[i].card = 1;
         if (s_mtx_mode == 0) { if (s_proj_sp > 0) s_proj_sp--; memcpy(s_proj, s_proj_stack, sizeof(Mtx)); s_proj_x = s_proj_stack_x; s_clip_dirty = 1; }
         else if (s_mtx_mode == 3) { memcpy(s_tex, s_tex_stack, sizeof(Mtx)); }
         else {
@@ -706,6 +719,7 @@ static GX_NOINLINE void exec_slow(u32 cmd, const u32 *p)
         else {
             u32 i = p[0] & 31u;
             if (i == 31) IO32(0x600) |= 0x8000u;
+            s_mesh_part = 1u << i;
             memcpy(s_pos, s_pos_stack[i], sizeof(Mtx));
             memcpy(s_vec, s_vec_stack[i], sizeof(Mtx));
             s_clip_dirty = 1;

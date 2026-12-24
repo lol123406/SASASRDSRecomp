@@ -517,7 +517,7 @@ static int build_mid(SasrGxFrame *out)
             break;
         }
         case GXR_TAG: g_sasr_gx_tag = *(const u8 *)d; break;
-        case GXR_MESH_BEGIN: sasr_gx_mesh_begin(*(const u32 *)d); break;
+        case GXR_MESH_BEGIN: sasr_gx_mesh_begin(((const u32 *)d)[0], ((const u32 *)d)[1]); break;
         case GXR_MESH_FILTER: {
             u32 n = bytes / sizeof reg[0];
             if (n > 64) n = 64;

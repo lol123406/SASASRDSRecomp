@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sasr/runtime.h"
+#include "sasr/gx.h"
 #include "sasr/track_registry.h"
 #include "sasr/scene_light.h"
 
@@ -752,13 +753,13 @@ static void dust_step(u32 tick)
 }
 
 /* A piece at a matrix (rows x, y, z, place; world) into the room of the list; 0: full. */
-static int put(u32 file, u32 list, u32 pieces, u32 piece, u32 room, const s32 *m, const s32 *cam, u32 *at)
+static int put(u32 file, u32 list, u32 pieces, u32 piece, u32 room, const s32 *m, const s32 *cam, int turns /* to the camera */, u32 *at)
 {
     u32 from = rd32(pieces + 8u * piece), size = rd32(pieces + 8u * piece + 4u) - from;
     u8 *dst = sasr_ram_ptr(list + *at), *src = sasr_ram_ptr(list + from);
     s32 view[12];
     if (!dst || !src || *at + size + 60u > room) return 0;
-    const u32 open = 0x1711u, close[2] = { 0x12u, 1u };
+    const u32 open = 0x1711u, close[2] = { 0x12u, 1u | (turns ? SASR_GX_POP_CARD : 0u) };
     memcpy(dst, &open, 4);
     seen(m, cam, view);
     memcpy(dst + 4, view, 48);
@@ -870,7 +871,7 @@ void sasr_track_objects(u32 file, u32 tick)
                 memcpy(w, m, sizeof w);
                 w[9] = (s32)(g->x * 4096.0f); w[10] = (s32)(g->y * 4096.0f); w[11] = (s32)(g->z * 4096.0f);
                 facing(&q, face, w);
-                if (piece + look >= npiece || !put(file, list, pieces, piece + look, room, w, cam, &at)) break;
+                if (piece + look >= npiece || !put(file, list, pieces, piece + look, room, w, cam, 1, &at)) break;
             }
             continue;
         } else if (kind == PART) {      /* its own pose in the space of the object it hangs on */
@@ -916,7 +917,8 @@ void sasr_track_objects(u32 file, u32 tick)
         u32 flip = rd32(o + 172u);
         if (flip && rd32(o + 148u) != CHOMP) piece += tick / (flip >> 8) % (flip & 255u);
         if (piece >= npiece) continue;
-        if (!put(file, list, pieces, piece, room, m, cam, &at)) break;
+        u32 base = kind == PART ? rd32(first + 4u * OBJ_WORDS * rd32(o + 108u)) : kind;
+        if (!put(file, list, pieces, piece, room, m, cam, base != STILL && base != WATER, &at)) break;
     }
     if (!at) { wr32(list, 0); at = 4u; }
     wr32(file + LIST_SIZE, at);

@@ -206,6 +206,8 @@ slabs on Treetops, a wall in front of Shibuya's shops). From `VisManager` (Ghidr
      same branch name (SNOWY1-4, DS_BALL#, ring#, chand#, GUNS, ...; 139 DS nodes match). The APK's own branch +8
      hash is a different function: hash the name string;
    - distant scenery (`do_d`, owned by STTrack) and props >= 20000 units (Turbine Loop's sky): the APK has a backdrop;
+   - the race's sky dome (instance owner = race object + 8, not STTrack): hidden when the model has a dome (`has_sky`; all but Highway Zero).
+     It is drawn at half the race view's w, so it stood in front of parts of the APK sky and hid the racers' drop shadows;
    - geometry: surface distance (solid), yaw-free match against blended APK geometry (DS billboards face the camera,
      APK ones are fixed quads), or box overlap with APK named objects (animated props);
    - animated props the remake modelled anew (Turbine Loop's robot arms, Eggman hologram, turrets; Lava Lair's jaw):
@@ -213,6 +215,9 @@ slabs on Treetops, a wall in front of Shibuya's shops). From `VisManager` (Ghidr
      animation (and >= 25% in those boxes). True duplicates 0.62-0.99, wrong-model tests at most 0.20.
    Branch names: `g_*`, `lodGroup#`, `lod#`, `group#` are exporter containers; any other name is an object
    (Anim_Tree_#, TURRET#, CLAW_#, chand#, ...). Kept: props the APK lacks (flames, light quads) and tiny props.
+3b. Ocean Ruin's loop: Sumo's (full and `_low`) stands up to 167 units inside the DS one; `bend_loop` moves the model's vertices near it at load
+   (table: APK nav point -> DS nav line, full within 500 units, none beyond 1100). Checked for all 19 by the distance from the DS nav line to the
+   nearest surface, DS against APK: elsewhere at most 52 units, at Jump Parade's jump (nav 228-229) and Bingo Party (164: 36), nothing visible.
 4. Materials: modes above (done), texture matrices (done, 4c), camera facing and lit materials (done, below).
 4b. Branch animation (done, see Animation): `forest.c` keeps one node per branch of each animated tree (default local
    pose, default world and its inverse, channel offsets checked at load); prims under a moving branch carry its node.

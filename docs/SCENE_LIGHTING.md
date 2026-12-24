@@ -133,6 +133,17 @@ User's art direction: it must fit the low-fidelity DS picture and **not** look l
   LOW 55.4 / 54.4 (two runs). Curien Mansion medium (one run): off 58.0, LOW 57.3, LOW + NIGHT + BLOOM 54.9. Thor and Odin 3 with everything on,
   incl. two Mario Kart courses on the Odin: 59.8. Not measured: Mario Kart courses on the Shield (no pack on it).
 
+## The official APK's track models (2026-12-23, user request)
+
+- While the APK model of a course is drawn (`sasr_hqtrack_on`), `apk_<track>.txt` replaces `<track>.txt`, also when the setting changes during a race.
+  A course without one uses the DS file (13 have one; Icicle Valley and Ocean Ruin need none, the 2 Monkey Ball courses and 2 arenas have no lamps at all).
+- Made by `track_lamps.py all --write --tracks extract/files/Tracks --apk extract/apk_pack/tracks`, never by hand: lamps from the model's own glowing
+  textures (`GLOWS` by name in any case, plus `APK_GLOWS`); a hand-placed DS light stays only where the model has surfaces of its colour (boost pads always).
+  Turbine Loop's cyan gate and signal lamps and Lava Lair's torches do not exist there. `APK_HEAD` has their moods.
+- `keep R G B`: what bright texels keep. Turbine Loop's and Lava Lair's APK skies are bright day clouds: dimmed / tinted to dusk (lava is red, so it stays).
+- Materials: nearly all are plain white, the look is texture x vertex colour, so the relighting is right for them as it is. The "self-illuminated"
+  flag does not mark glowing things.
+
 ## Boost flames, night, bloom (2026-12-23, user request)
 - **Boost flames are lights** (`read_flames` in `hle/scene_light.c`, every track, whenever LIGHTING is on). The game's `0x0202D9C8` (racer) sets
   the flame from the drift charge racer+0x85C against Boost Time 1..3 (+0x720/724/728) and the boost state +0x814: size +0x77C (fx32; 1 and 2

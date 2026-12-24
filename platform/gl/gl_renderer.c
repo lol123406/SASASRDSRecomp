@@ -1725,7 +1725,7 @@ static u32 s_recv_nb;
 static GLuint s_recv_vbo[N_VBO];
 static int s_recv_hq;
 static float s_recv[MAX_GL_VTX][4];
-static void shadow_receivers(const float rows[12])
+static void shadow_receivers(const float rows[16])
 {
     u32 n = 0;
     for (u32 b = 0; b < s_recv_nb && !s_batch[b].trans; b++) {

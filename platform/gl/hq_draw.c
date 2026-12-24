@@ -75,7 +75,7 @@ static const char *k_fs_tail =
     "}\n";
 
 /* Programs: plain, then the scene lighting variants, built on first use (HQD_LIT_*). */
-typedef struct { GLuint p; int state; GLint mvp, vp, wb, mat, cfg, uvs, uvt, wv, lpos, lcol, amb, keep, sh; } HqProg;
+typedef struct { GLuint p; int state; GLint mvp, vp, wb, mat, cfg, uvs, uvt, wv, lpos, lcol, amb, keep, sh, shc; } HqProg;
 static HqProg s_pr[HQD_LIT_COUNT];
 static HqdLinkFn s_link;
 static const char *s_lit_vs, *s_lit_decl, *s_lit_body;
@@ -118,15 +118,14 @@ static int prog_build(int var)
     else if (var == HQD_LIT_SAMPLE) snprintf(def, sizeof def, "#define LSAMP\n#define NL %d\n", HQD_LIGHTS);
     else if (var) snprintf(def, sizeof def, "#define LIT %d\n%s", HQD_LIGHTS, var == HQD_LIT_BUFFER ? "#define LBUF\n" : "");
     snprintf(vs, sizeof vs, "%s%s%s", def, lit ? s_lit_vs : "", k_vs);
-    if (var == HQD_SHADOW) snprintf(fs, sizeof fs, "%s", k_shiny_fs_receive);
-    else snprintf(fs, sizeof fs, "%s%s%s%s%s", def, var ? s_lit_decl : "", k_fs_head, var ? s_lit_body : "", k_fs_tail);
-    P->p = s_link(vs, fs, attribs, lit ? 4 : 3);
+    if (var != HQD_SHADOW) snprintf(fs, sizeof fs, "%s%s%s%s%s", def, var ? s_lit_decl : "", k_fs_head, var ? s_lit_body : "", k_fs_tail);
+    P->p = var == HQD_SHADOW ? shiny_link_receive(vs, attribs, 3) : s_link(vs, fs, attribs, lit ? 4 : 3);
     if (P->p) p_glGetProgramiv(P->p, GL_LINK_STATUS, &ok);
     P->state = ok ? 1 : -1;
     if (!ok) { SLOG_W("hq draw: program %d failed", var); return 0; }
 #define U(f, name) P->f = p_glGetUniformLocation(P->p, name)
     U(mvp, "u_mvp"); U(vp, "u_vp"); U(wb, "u_wb"); U(mat, "u_mat"); U(cfg, "u_cfg"); U(uvs, "u_uvs"); U(uvt, "u_uvt");
-    U(wv, "u_wv"); U(lpos, "u_lpos"); U(lcol, "u_lcol"); U(amb, "u_amb"); U(keep, "u_keep"); U(sh, "u_sh");
+    U(wv, "u_wv"); U(lpos, "u_lpos"); U(lcol, "u_lcol"); U(amb, "u_amb"); U(keep, "u_keep"); U(sh, "u_sh"); U(shc, "u_shc");
 #undef U
     p_glUseProgram(P->p);
     p_glUniform1i(p_glGetUniformLocation(P->p, "u_tex"), 0);
@@ -444,7 +443,7 @@ static const HqProg *use_prog(int var, const SasrGxNative *n, float wmin, const 
     p_glUniform4f(P->wb, wmin, 0.0f, 0.0f, 0.0f);
     p_glUniform4f(P->vp, vw / 256.0f, (2.0f * n->vp[0] + vw) / 256.0f - 1.0f, vh / 192.0f, (2.0f * n->vp[1] + vh) / 192.0f - 1.0f);
     if (!var) return P;
-    if (var == HQD_SHADOW) { p_glUniform4fv(P->sh, 3, L->rows); return P; }
+    if (var == HQD_SHADOW) { p_glUniform4fv(P->sh, 3, L->rows); p_glUniform4fv(P->shc, 1, L->rows + 12); return P; }
     p_glUniform4f(P->amb, L->f->ambient[0], L->f->ambient[1], L->f->ambient[2], L->f->steps);
     p_glUniform3f(P->keep, L->f->keep[0], L->f->keep[1], L->f->keep[2]);
     p_glUniform4fv(P->lpos, HQD_LIGHTS, &L->f->pos[0][0]);
@@ -599,7 +598,7 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight 
         if (c != cull) { if (c) p_glEnable(GL_CULL_FACE); else p_glDisable(GL_CULL_FACE); cull = c; }
         if (P->mode != mode) {
             mode = P->mode;
-            switch (mode) {
+            if (var != HQD_SHADOW) switch (mode) {      /* (it multiplies) */
             case SASR_FO_BLEND: p_glEnable(GL_BLEND); p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); break;
             case SASR_FO_MULTIPLY: p_glEnable(GL_BLEND); p_glBlendFunc(GL_DST_COLOR, GL_ZERO); break;
             case SASR_FO_ADDITIVE: p_glEnable(GL_BLEND); p_glBlendFunc(GL_SRC_ALPHA, GL_ONE); break;

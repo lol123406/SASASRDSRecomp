@@ -9,6 +9,7 @@
  *
  * Data file, one item per line, '#' comments, colours 0..1 (lights may exceed 1), world units:
  *   ambient R G B            multiplies the baked picture; bright texels (signs, glows) keep theirs
+ *   keep R G B               multiplies what those bright texels keep (default 1 1 1)
  *   gain G                   multiplies every light's colour (default 1)
  *   steps N                  light is quantised to N levels, the DS look (0 = smooth)
  *   night 0|1                whether the NIGHT mood applies here. Default: yes, unless the ambient is

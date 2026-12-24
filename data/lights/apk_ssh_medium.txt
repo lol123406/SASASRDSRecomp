@@ -1,0 +1,13 @@
+# SSH_medium: open daylight, only its lamps shine.
+# The official APK's model of it. Made by scripts/track_lamps.py --apk: change that, not this.
+ambient 1 1 1
+gain 1.2
+steps 24
+
+# from the DS file
+
+# GOD
+light  -8325   -284  -3289   600   0.80 0.76 0.66
+light  -8052    -78  -3063   600   0.80 0.76 0.66
+light  -7467   -243  -4379   600   0.80 0.76 0.66
+light  -7254    126  -4176   600   0.80 0.76 0.66

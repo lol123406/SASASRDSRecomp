@@ -1,0 +1,30 @@
+# Sunshine Tour. Sunny streets; stage lights in the TV studio.
+# The official APK's model of it. Made by scripts/track_lamps.py --apk: change that, not this.
+ambient 1.00 1.00 1.00
+gain 1.5
+steps 24
+
+# from the DS file
+light   6190  -348    147  1000   0.64 0.36 0.03
+light   6251  -356   1058  1000   0.95 0.65 0.10   beat 60 0.45 37
+light   7077  -355   1554  1000   0.95 0.07 0.03   pulse 120 0.60 74
+light   8421  -271   1839  1000   0.64 0.36 0.03
+light   9102  -216   2121  1000   0.95 0.65 0.10   beat 60 0.45 5
+light   9004  -206   2745  1000   0.64 0.36 0.03
+light   8702  -223   3228  1000   0.64 0.36 0.03
+light   8311  -278   3406  1000   0.64 0.36 0.03
+# ADISC
+light   7425   -708   1698   560   0.85 0.73 0.04   pulse 120 0.60 0
+# ALIGHT
+light   1209     12   -237   520   0.80 0.76 0.66
+light   1209     12    218   520   0.80 0.76 0.66
+light   2297   -254    239   520   0.80 0.76 0.66
+light   2297   -256   -227   520   0.80 0.76 0.66
+light   3862   -594   -220   520   0.80 0.76 0.66
+light   3862   -588    241   520   0.80 0.76 0.66
+# LIGHT
+light   6763   -357   3998   520   0.80 0.76 0.66
+light   6878   -592   3786   520   0.80 0.76 0.66
+light   7299   -490    940   520   0.80 0.76 0.66
+light   8336   -192   1537   520   0.80 0.76 0.66
+light   8748   -439   3433   520   0.80 0.76 0.66

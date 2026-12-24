@@ -120,6 +120,10 @@ typedef struct {
 enum { SASR_MESH_RACER = 1, SASR_MESH_TRACK /* scenery, through a filter */, SASR_MESH_GROUND /* a racer's drop shadow quad: the ground under it */,
        SASR_MESH_PROP /* an object: casts into the shadow map */, SASR_MESH_PROPS /* many objects in one list, likewise */ };
 #define SASR_MESH_CUTOUT 255
+#define SASR_MESH_ID(inst) (((inst) >> 2) << 12)    /* added: which instance it is, from list to list (SasrGxMeshObj.id) */
+/* In the parameter of the MTX_POP that ends an object of PROPS (the hardware reads the low 6 bits only): since the last
+ * MTX_PUSH it was such a picture. */
+#define SASR_GX_POP_CARD 0x100u
 #define SASR_GX_MESH_OBJS 128
 #define SASR_GX_MESH_POLYS 8192
 #define SASR_GX_MESH_VERTS (SASR_GX_MESH_POLYS * 4)
@@ -137,9 +141,11 @@ typedef struct {
                                TRACK: number of the region it lies in, SASR_MESH_CUTOUT = none, but it has holes */
     u8 sides;               /* bit 1 front side drawn, bit 0 back side drawn */
     u8 trans;               /* translucent: 1 only by its texture, 2 polygon alpha */
+    u8 card;                /* PROP, PROPS: a picture turned to the camera, about the upright axis through pivot */
+    s32 pivot[3];           /* view space, 20.12; only for a card */
     u32 tex, pltt;
 } SasrGxMeshPoly;
-typedef struct { u32 first, count; u32 kind, rep; } SasrGxMeshObj;     /* polygons; rep as SasrGxPoly.rep */
+typedef struct { u32 first, count; u32 kind, rep, id; } SasrGxMeshObj; /* polygons; rep as SasrGxPoly.rep; id 0 = not known */
 
 typedef struct {
     u32 npoly, nvtx;
@@ -201,8 +207,9 @@ void sasr_gx_side_end(void);
 u32 sasr_gx_param_count(u32 cmd);       /* parameter words of a geometry command */
 
 /* See SasrGxMeshObj. cls: material class per DIF_AMB command sent since the start (= the batches of
- * the game's display lists, in order); NULL = 0. */
-void sasr_gx_mesh_begin(u32 kind);
+ * the game's display lists, in order); NULL = 0. cards: bit n = the part drawn with the matrix restored from slot n is a picture
+ * the game turns to the camera. */
+void sasr_gx_mesh_begin(u32 kind, u32 cards);
 /* After a begin of kind TRACK: keep only polygons with their middle in one of n spheres (view space
  * centre, radius) and at least one vertex above that sphere's plane (view space normal, distance). Read
  * until the end. */

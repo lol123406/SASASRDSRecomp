@@ -26,12 +26,26 @@ Host: `-shiny N` (sum of the bits), F9 steps through off, 1, 3, 7, 15 and re-rea
   ends just under the plane of the game's own shadow blob, which is then not drawn. A racer gets no shadow from
   other racers (their pixels are cleared), but does get the landmarks'.
 - **Landmarks:** `cast` lines pick spheres of the track; polygons in them that rise 40 units over the ground cast.
-- **Trees and objects (shadow map, `shiny_map`):** drawn from the sun into a 1024x1024 map (r, g = depth, b = how far down the shadow
-  reaches) with their textures' holes, 1700 world units each way around a point ahead of the camera, its texels fixed in the world. Then
-  the opaque scene is drawn again over itself (depth EQUAL) and marks the same stencil as the volumes, so one multiply
-  darkens everything once.
+- **Trees and objects (shadow map, `shiny_map`):** drawn from the sun into a 1024x1024 map (r, g = the first caster's depth, b, a = where the
+  last shadow ends) with their textures' holes, 1700 world units each way around a point ahead of the camera, its texels fixed in the world. Then
+  the opaque scene is drawn again over itself (depth EQUAL), multiplied by the shadow where the volumes'
+  stencil is 0, so everything is darkened once.
   - Casters: props, item boxes, thrown items and hazards by the class of their owner (`casts()` in `hle/shiny.c`; size 6..1500), a Mario
     Kart pack's object chunk (`TOB`), and upright polygons with see-through textures in the course itself (trees, fences, chains).
+    Steady from frame to frame (2026-12-24), each of these flickered:
+    - The texel grid is placed with the camera matrix's true inverse (its transpose is most of a texel off far from the origin,
+      differently in every frame of a turn).
+    - Pictures turned to the camera are turned to the sun by what they are (`SasrGxMeshPoly.card`), never by their angle: DS props by
+      the node mask at model +0x434 (bit n = the part drawn after MTX_RESTORE n), a pack's objects by a mark in the MTX_POP that ends
+      them (`SASR_GX_POP_CARD`), course chunks never. The game turns them by the camera of the frame *before*, so in a bend they are
+      degrees off the screen's axis: `card_to_sun` reads the axis off the picture and turns about the matrix's origin.
+    - One pixel of a road seen from low down covers many texels: the shadow is averaged over 4 samples along the longer screen
+      derivative (`SHADOW_TAPS`; one sample without derivatives) and multiplied in, instead of a yes or no in the stencil.
+    - The game leaves out what is outside the picture although its shadow lies in it. The renderer keeps such casters from the list
+      before (`keep_casters`, by instance: `SASR_MESH_ID`), in the map's world axes; missing *inside* the picture = gone. Things that
+      move are not kept. Drawing more in the game instead changes the race (what is drawn feeds back).
+    - The map holds the nearest caster and the farthest end of a shadow (two passes): with the nearest one's end only, a flag high up
+      took away the shadow of the roof under it, on and off as the flag came and went.
     Edges of the road under 40 units high (its slope taken off, `stands()`) do not cast. Glows and translucent polygons neither.
   - Upright caster polygons (`GXP_CASTER`) take no shadow from the map; tree pictures that turn to the camera are turned to the sun.
   - **Only polygons a shadow can reach are drawn again** (`shiny_reaches`: 32x32 cells of the map with the depths they shadow; the APK
