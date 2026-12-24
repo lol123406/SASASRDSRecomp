@@ -40,7 +40,11 @@ Host: `-shiny N` (sum of the bits), F9 steps through off, 1, 3, 7, 15 and re-rea
       them (`SASR_GX_POP_CARD`), course chunks never. The game turns them by the camera of the frame *before*, so in a bend they are
       degrees off the screen's axis: `card_to_sun` reads the axis off the picture and turns about the matrix's origin.
     - One pixel of a road seen from low down covers many texels: the shadow is averaged over 4 samples along the longer screen
-      derivative (`SHADOW_TAPS`; one sample without derivatives) and multiplied in, instead of a yes or no in the stencil.
+      derivative (`SHADOW_TAPS`; one sample without derivatives) and multiplied in, instead of a yes or no in the stencil. Only where it is
+      needed: near the camera one look-up per pixel is as steady, and the averaging is what costs the Shield. `shiny_far` gives the
+      height of the picture from which a triangle's pixels cover more than `NEAR_TEXELS`; it is drawn by the near program below that
+      line and by the far one above it (scissor, in eighths of the picture). The APK track does it per
+      cluster, by the plane it lies in (`draw_reached`).
     - The game leaves out what is outside the picture although its shadow lies in it. The renderer keeps such casters from the list
       before (`keep_casters`, by instance: `SASR_MESH_ID`), in the map's world axes; missing *inside* the picture = gone. Things that
       move are not kept. Drawing more in the game instead changes the race (what is drawn feeds back).
@@ -78,6 +82,15 @@ the track's geometry is final, then check it in the game (not done for any pack 
   is not considered.
 
 ## Cost
+**2026-12-24, after the flicker fixes** (Ocean Ruin `SSH_easy`, Shield 720p, frames 4800-7200, one run each, runs differ by up to 1 fps):
+| | Off | TRACK SHADOWS | + racer shadows |
+|---|---|---|---|
+| DS track: before the fixes / all pixels averaged / near and far apart | 59.8 | 58.1 / 52.0 / 55.2 | 56.7 / 51.9 / 54.4-54.9 |
+| APK track models: before the fixes / near and far apart | 59.8 | 59.6 / 57.3 | 58.6 / 55.6 |
+
+APK track, parts: no averaging at all 58.6, map in one pass too 58.8, nothing drawn again 59.7. So what is left is the averaging of the
+far road, not the map. Thor and Odin 3: 59.8 with both.
+
 **2026-12-23, with the shadow map** (autopilot race frames 4800-7200):
 | | Racer shadows only | + TRACK SHADOWS | All parts |
 |---|---|---|---|

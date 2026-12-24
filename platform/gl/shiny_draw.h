@@ -29,13 +29,17 @@ void shiny_map(void);
 /* The opaque scene is in the bound target, stencil cleared: darkens what the casters shadow. Leaves the
  * stencil cleared. receivers() draws the opaque scene again but for GXP_CASTER polygons (depth test EQUAL and blending are set):
  * the list's vertices with the bound program (position = attribute 0), the APK track with
- * shiny_link_receive and rows as HqdLight.rows. */
+ * shiny_link_receive and rows as HqdLight.rows. Called with the near program, then the far one (shiny_far), width x height = the picture. */
 /* Can a shadow of the map fall into this box (of v_sh)? Drawing again only what says yes matters on the Shield: its
  * GPU and CPU share the memory's bandwidth (the whole scene again made the game thread 1.5 ms slower). */
 int shiny_reaches(const float lo[3], const float hi[3]);
 /* The program for it: vs has to set HP vec3 v_sh = rows * (clip x, y, w, 1); u_shc = rows[3], the shadow's colour. */
-GLuint shiny_link_receive(const char *vs, const char *const *attribs, int nattr);
-void shiny_shadows(void (*receivers)(const float rows[16]));
+GLuint shiny_link_receive(const char *vs, const char *const *attribs, int nattr, int distant);
+/* From which height of the picture (-1..1) up the pixels of a triangle (3 x clip x, y, z, w) cover several texels of the map
+ * and want the far program, which averages; 2 = none. The near one looks up once: averaging the whole road
+ * cost the Shield 3 fps more. */
+float shiny_far(const float v[3][4], const float rows[17]);
+void shiny_shadows(int width, int height, void (*receivers)(const float rows[17], int distant));
 /* Then (after the scene lighting): highlights and reflections over the racers' visible pixels. */
 void shiny_shine(void);
 

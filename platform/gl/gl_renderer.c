@@ -1627,7 +1627,7 @@ static void lb_draw(int nb, float aref)
  * track, their see-through parts over the track's. */
 static int hq_pass(int track, int translucent, int var)
 {
-    HqdLight L = { var, &s_light.f, NULL };
+    HqdLight L = { var, &s_light.f, NULL, { 0, 0 } };
     int n = 0;
     if (!translucent) n += hqr_draw(0, s_l3.hq_wmin, var ? &L : NULL);
     if (track) n += hqd_draw(&s_l3.hq, translucent, s_l3.hq_wmin, var ? &L : NULL);
@@ -1725,33 +1725,56 @@ static u32 s_recv_nb;
 static GLuint s_recv_vbo[N_VBO];
 static int s_recv_hq;
 static float s_recv[MAX_GL_VTX][4];
-static void shadow_receivers(const float rows[16])
+#define RECV_BANDS 8                        /* of the picture's height: where the far program begins for a triangle; the last: nowhere */
+static void shadow_receivers(const float rows[17], int distant)
 {
-    u32 n = 0;
-    for (u32 b = 0; b < s_recv_nb && !s_batch[b].trans; b++) {
-        const Batch *B = &s_batch[b];
-        if (B->caster) continue;
-        for (u32 i = B->first; i + 3 <= B->first + B->count; i += 3) {
-            float lo[3], hi[3];
-            for (int r = 0; r < 3; r++) {
-                const float *R = rows + 4 * r;
-                float q[3];
-                for (u32 k = 0; k < 3; k++) q[k] = R[0] * s_vtx[i + k].x + R[1] * s_vtx[i + k].y + R[2] * s_vtx[i + k].w + R[3];
-                lo[r] = q[0] < q[1] ? q[0] : q[1]; if (q[2] < lo[r]) lo[r] = q[2];
-                hi[r] = q[0] > q[1] ? q[0] : q[1]; if (q[2] > hi[r]) hi[r] = q[2];
+    static u32 first[RECV_BANDS + 2];
+    static u8 band[MAX_GL_VTX / 3];
+    static u32 from[MAX_GL_VTX / 3];
+    if (!distant) {
+        u32 n = 0, at[RECV_BANDS + 1];
+        memset(first, 0, sizeof first);
+        for (u32 b = 0; b < s_recv_nb && !s_batch[b].trans; b++) {
+            const Batch *B = &s_batch[b];
+            if (B->caster) continue;
+            for (u32 i = B->first; i + 3 <= B->first + B->count; i += 3) {
+                float lo[3], hi[3], v[3][4];
+                for (int r = 0; r < 3; r++) {
+                    const float *R = rows + 4 * r;
+                    float q[3];
+                    for (u32 k = 0; k < 3; k++) q[k] = R[0] * s_vtx[i + k].x + R[1] * s_vtx[i + k].y + R[2] * s_vtx[i + k].w + R[3];
+                    lo[r] = q[0] < q[1] ? q[0] : q[1]; if (q[2] < lo[r]) lo[r] = q[2];
+                    hi[r] = q[0] > q[1] ? q[0] : q[1]; if (q[2] > hi[r]) hi[r] = q[2];
+                }
+                if (!shiny_reaches(lo, hi)) continue;
+                for (u32 k = 0; k < 3; k++) memcpy(v[k], &s_vtx[i + k].x, sizeof v[k]);
+                float y = (shiny_far((const float (*)[4])v, rows) * 0.5f + 0.5f) * RECV_BANDS;
+                from[n] = i;
+                band[n] = (u8)(y <= 0.0f ? 0 : y >= RECV_BANDS ? RECV_BANDS : (int)y);
+                first[band[n++] + 1] += 3;
             }
-            if (!shiny_reaches(lo, hi)) continue;
-            for (u32 k = 0; k < 3; k++) memcpy(s_recv[n++], &s_vtx[i + k].x, sizeof s_recv[0]);
+        }
+        for (int b = 0; b <= RECV_BANDS; b++) { at[b] = first[b]; first[b + 1] += first[b]; }
+        for (u32 i = 0; i < n; i++) for (u32 k = 0; k < 3; k++) memcpy(s_recv[at[band[i]]++], &s_vtx[from[i] + k].x, sizeof s_recv[0]);
+        if (n) {
+            p_glBindBuffer(GL_ARRAY_BUFFER, s_recv_vbo[list_vbo()]);
+            p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(3u * n * sizeof s_recv[0]), s_recv, GL_STREAM_DRAW);
         }
     }
-    if (n) {
+    if (first[RECV_BANDS + 1]) {
         p_glBindBuffer(GL_ARRAY_BUFFER, s_recv_vbo[list_vbo()]);
-        p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(n * sizeof s_recv[0]), s_recv, GL_STREAM_DRAW);
         p_glEnableVertexAttribArray(0); p_glDisableVertexAttribArray(1); p_glDisableVertexAttribArray(2);
         p_glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof s_recv[0], (const void *)0);
-        p_glDrawArrays(GL_TRIANGLES, 0, (GLsizei)n);
+        p_glEnable(GL_SCISSOR_TEST);
+        for (int b = distant ? 0 : 1; b <= RECV_BANDS - distant; b++) {
+            int y = s_h3d * b / RECV_BANDS;
+            if (first[b + 1] == first[b]) continue;
+            p_glScissor(0, distant ? y : 0, s_w3d, distant ? s_h3d - y : y);
+            p_glDrawArrays(GL_TRIANGLES, (GLint)first[b], (GLsizei)(first[b + 1] - first[b]));
+        }
+        p_glDisable(GL_SCISSOR_TEST);
     }
-    if (s_recv_hq) { HqdLight L = { HQD_SHADOW, NULL, rows }; hqd_draw(&s_l3.hq, 0, s_l3.hq_wmin, &L); }
+    if (s_recv_hq) { HqdLight L = { distant ? HQD_SHADOW_FAR : HQD_SHADOW, NULL, rows, { s_w3d, s_h3d } }; hqd_draw(&s_l3.hq, 0, s_l3.hq_wmin, &L); }
 }
 
 static void draw_3d(void)
@@ -1826,7 +1849,7 @@ static void draw_3d(void)
             /* Shiny mode: the opaque scene is complete, its shadows; light and glass go over them. */
             shade = 0;
             if (s_lit_live) p_glDisableVertexAttribArray(3);
-            shiny_shadows(shadow_receivers);
+            shiny_shadows(T->used_w, s_h3d, shadow_receivers);
             shiny_restore();
         }
         if (level == SASR_LIGHT_LOW && !relit && opaque_done) {

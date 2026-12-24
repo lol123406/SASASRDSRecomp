@@ -118,6 +118,7 @@ static const char *k_vs_receive =
 /* The picture is multiplied by the result. One pixel of a road seen from low down covers a long strip of the map: the shadow
  * is averaged along it. One look-up per pixel hits a leaf or a gap by chance, another one in every frame: flicker. */
 #define SHADOW_TAPS "4"
+#define NEAR_TEXELS 1.5f                /* a pixel no longer than this: one look-up */
 static const char *const k_shiny_fs_receive =
     "varying HP vec3 v_sh; uniform sampler2D u_tex; uniform lowp vec4 u_shc;\n"
     "mediump float dark(HP vec3 p) {\n"
@@ -143,9 +144,9 @@ static const char *const k_shiny_fs_receive =
 static ShinyLink s_link, s_link_deriv;
 static int s_built;                     /* 0 not yet, 1 ready, -1 failed */
 static GLuint s_pvol, s_penv, s_pshine[2] /* in blocks, filtered */, s_env_tex, s_env_fbo;
-static GLuint s_pmap, s_precv, s_map_tex, s_map_fbo, s_map_depth;
+static GLuint s_pmap, s_precv[2] /* near, far */, s_map_tex, s_map_fbo, s_map_depth;
 static int s_map_state;                 /* 0 not yet, 1 ready, -1 failed */
-static GLint u_rrows, u_rcol, u_mend;
+static GLint u_rrows[2], u_rcol[2], u_mend;
 static GLint u_vcol, u_eproj, u_esun, u_eused, u_ssun[2];
 #define N_RING 3
 static GLuint s_vbo[N_RING][2];
@@ -184,7 +185,8 @@ typedef struct { u32 id, first, count; float mid[3], r; int moves; } CastObj;
 #define KEEP_OBJS  (2 * SASR_GX_MESH_OBJS)
 static struct { CastObj obj[KEEP_OBJS]; CastPoly poly[SASR_GX_MESH_POLYS]; u32 nobj, npoly; } s_cast[2];
 static int s_cur, s_cooked;
-static float s_rows[16];               /* and the shadow's colour */
+static float s_half[2];                 /* the picture's size / 2 */
+static float s_rows[17];               /* and the shadow's colour; world units a near pixel may cover x half the picture's height */
 /* The map in GRID x GRID cells: the depths the casters in a cell can shadow, near to far. */
 #define GRID 32
 static float s_grid[GRID][GRID][2];
@@ -452,10 +454,45 @@ static const Ground *ground_of(const float c[3], const Ground *G, int n)
     return best;
 }
 
-GLuint shiny_link_receive(const char *vs, const char *const *attribs, int nattr)
+GLuint shiny_link_receive(const char *vs, const char *const *attribs, int nattr, int far)
 {
-    GLuint p = s_link_deriv ? s_link_deriv(vs, k_shiny_fs_receive, attribs, nattr) : 0;
+    GLuint p = far && s_link_deriv ? s_link_deriv(vs, k_shiny_fs_receive, attribs, nattr) : 0;
     return linked(p) ? p : s_link(vs, k_shiny_fs_receive, attribs, nattr);
+}
+
+float shiny_far(const float v[3][4], const float rows[17])
+{
+    /* 1 / w and coordinate / w change evenly over the screen; the rest is the quotient rule at every corner. */
+    float x[3], y[3], z[3], f[3] = { 0 }, q[2][3];
+    for (int k = 0; k < 3; k++) {
+        if (v[k][3] <= 0.0f) return -1.0f;
+        z[k] = 1.0f / v[k][3]; x[k] = v[k][0] * z[k] * s_half[0]; y[k] = v[k][1] * z[k] * s_half[1];
+        for (int r = 0; r < 2; r++) q[r][k] = rows[4 * r] * v[k][0] + rows[4 * r + 1] * v[k][1] + rows[4 * r + 2] * v[k][3] + rows[4 * r + 3];
+    }
+    float x1 = x[1] - x[0], y1 = y[1] - y[0], x2 = x[2] - x[0], y2 = y[2] - y[0], det = x1 * y2 - x2 * y1;
+    if (fabsf(det) < 1e-3f) return 2.0f;            /* no pixels */
+    det = 1.0f / det;
+#define GRAD(a) { ((a[1] - a[0]) * y2 - (a[2] - a[0]) * y1) * det, ((a[2] - a[0]) * x1 - (a[1] - a[0]) * x2) * det }
+    float gz[2] = GRAD(z);
+    for (int r = 0; r < 2; r++) {
+        float o[3] = { q[r][0] * z[0], q[r][1] * z[1], q[r][2] * z[2] }, g[2] = GRAD(o);
+        for (int k = 0; k < 3; k++) for (int d = 0; d < 2; d++)
+            f[k] = fmaxf(f[k], fabsf(g[d] - q[r][k] * gz[d]) * v[k][3] * (MAP_SIZE / NEAR_TEXELS));
+    }
+    if (f[0] <= 1.0f && f[1] <= 1.0f && f[2] <= 1.0f) return 2.0f;
+    /* On the ground a pixel's length grows with w^2: 1 / its root changes evenly over the screen too, and is 1 on a line across
+     * it. The line's lowest point inside the picture, for the corners often lie far outside. */
+    float e[3], bottom = fminf(y[0], fminf(y[1], y[2])), x0 = fminf(x[0], fminf(x[1], x[2])), x3 = fmaxf(x[0], fmaxf(x[1], x[2]));
+    for (int k = 0; k < 3; k++) e[k] = 1.0f / sqrtf(fmaxf(f[k], 1e-6f));
+    float ge[2] = GRAD(e);
+#undef GRAD
+    x0 = fmaxf(x0, -s_half[0]); x3 = fminf(x3, s_half[0]);
+    if (x0 > x3) return 2.0f;
+    if (ge[1] < 0.0f) {
+        float a = y[0] + (1.0f - e[0] - ge[0] * (x0 - x[0])) / ge[1], b = y[0] + (1.0f - e[0] - ge[0] * (x3 - x[0])) / ge[1];
+        bottom = fmaxf(bottom, fminf(a, b));
+    }
+    return bottom / s_half[1];
 }
 
 static int map_ready(void)
@@ -464,13 +501,15 @@ static int map_ready(void)
     if (s_map_state) return s_map_state > 0;
     s_map_state = -1;
     s_pmap = s_link(k_vs_map, k_fs_map, a2, 2);
-    s_precv = shiny_link_receive(k_vs_receive, a1, 1);
-    if (!linked(s_pmap) || !linked(s_precv)) { SLOG_W("GL: shadow map programs failed: no shadows of trees and objects"); return 0; }
-    u_rrows = p_glGetUniformLocation(s_precv, "u_sh");
-    u_rcol = p_glGetUniformLocation(s_precv, "u_shc");
+    for (int i = 0; i < 2; i++) s_precv[i] = shiny_link_receive(k_vs_receive, a1, 1, i);
+    if (!linked(s_pmap) || !linked(s_precv[0]) || !linked(s_precv[1])) { SLOG_W("GL: shadow map programs failed: no shadows of trees and objects"); return 0; }
+    for (int i = 0; i < 2; i++) {
+        u_rrows[i] = p_glGetUniformLocation(s_precv[i], "u_sh");
+        u_rcol[i] = p_glGetUniformLocation(s_precv[i], "u_shc");
+        p_glUseProgram(s_precv[i]); p_glUniform1i(p_glGetUniformLocation(s_precv[i], "u_tex"), 0);
+    }
     u_mend = p_glGetUniformLocation(s_pmap, "u_end");
     p_glUseProgram(s_pmap); p_glUniform1i(p_glGetUniformLocation(s_pmap, "u_tex"), 0);
-    p_glUseProgram(s_precv); p_glUniform1i(p_glGetUniformLocation(s_precv, "u_tex"), 0);
     p_glActiveTexture(GL_TEXTURE0);
     p_glGenTextures(1, &s_map_tex);
     p_glBindTexture(GL_TEXTURE_2D, s_map_tex);
@@ -784,8 +823,10 @@ static void vol_attribs(GLuint vbo, const void *data, u32 bytes, int stride)
     p_glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, stride, (const void *)0);
 }
 
-void shiny_shadows(void (*receivers)(const float rows[12]))
+void shiny_shadows(int width, int height, void (*receivers)(const float rows[17], int far))
 {
+    s_half[0] = 0.5f * (float)width; s_half[1] = 0.5f * (float)height;
+    s_rows[16] = NEAR_TEXELS * 2.0f * SASR_SHINY_MAP_HALF / MAP_SIZE * s_half[1];
     if (!s.on || !s.stencil || s_built <= 0 || !(s.f.parts & (SASR_SHINY_RACERS | SASR_SHINY_TRACK))) return;
     int racers = s.f.parts & SASR_SHINY_RACERS;
     static Ground G[SASR_GX_MESH_OBJS];
@@ -875,10 +916,14 @@ void shiny_shadows(void (*receivers)(const float rows[12]))
         p_glStencilOp(GL_KEEP, GL_KEEP, GL_INCR_WRAP);
         p_glActiveTexture(GL_TEXTURE0);
         p_glBindTexture(GL_TEXTURE_2D, s_map_tex);
-        p_glUseProgram(s_precv);
-        p_glUniform4fv(u_rrows, 3, s_rows);
-        p_glUniform4fv(u_rcol, 1, s_rows + 12);
-        receivers(s_rows);
+        for (int far = 0; far < 2; far++) {
+            p_glUseProgram(s_precv[far]);
+            p_glUniform4fv(u_rrows[far], 3, s_rows);
+            p_glUniform4fv(u_rcol[far], 1, s_rows + 12);
+            receivers(s_rows, far);
+            p_glEnable(GL_BLEND);
+            p_glBlendFuncSeparate(GL_DST_COLOR, GL_ZERO, GL_ZERO, GL_ONE);
+        }
         p_glDepthFunc(GL_LEQUAL);
     }
     p_glDisable(GL_BLEND);

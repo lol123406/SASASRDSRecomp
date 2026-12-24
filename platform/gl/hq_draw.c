@@ -89,7 +89,7 @@ static int s_abs;            /* indices rebased to the whole buffer (model < 655
 /* For HQD_SHADOW: the primitives' triangles sorted into cells of the world, as the same index ranges in a buffer of
  * their own, so that a shadow draws the ground around it again and not the whole hillside. */
 #define CELL 256.0f
-typedef struct { float c[3], h[3]; u32 first, count; } Cluster;      /* box: middle, half size; indices */
+typedef struct { float c[3], h[3], n[3]; u32 first, count; } Cluster;        /* box: middle, half size; its plane's normal, 0 = not flat; indices */
 static Cluster *s_cl;
 static u32 *s_cl_of;            /* per primitive: its first cluster; [nprim] = the end */
 static GLuint s_cibo;
@@ -113,13 +113,13 @@ static int prog_build(int var)
     HqProg *P = &s_pr[var];
     char def[64] = "";
     GLint ok = 0;
-    int lit = var && var != HQD_SHADOW;
-    if (var == HQD_SHADOW) snprintf(def, sizeof def, "#define SHD\n");
+    int lit = var && var < HQD_SHADOW;
+    if (var >= HQD_SHADOW) snprintf(def, sizeof def, "#define SHD\n");
     else if (var == HQD_LIT_SAMPLE) snprintf(def, sizeof def, "#define LSAMP\n#define NL %d\n", HQD_LIGHTS);
     else if (var) snprintf(def, sizeof def, "#define LIT %d\n%s", HQD_LIGHTS, var == HQD_LIT_BUFFER ? "#define LBUF\n" : "");
     snprintf(vs, sizeof vs, "%s%s%s", def, lit ? s_lit_vs : "", k_vs);
-    if (var != HQD_SHADOW) snprintf(fs, sizeof fs, "%s%s%s%s%s", def, var ? s_lit_decl : "", k_fs_head, var ? s_lit_body : "", k_fs_tail);
-    P->p = var == HQD_SHADOW ? shiny_link_receive(vs, attribs, 3) : s_link(vs, fs, attribs, lit ? 4 : 3);
+    if (var < HQD_SHADOW) snprintf(fs, sizeof fs, "%s%s%s%s%s", def, var ? s_lit_decl : "", k_fs_head, var ? s_lit_body : "", k_fs_tail);
+    P->p = var >= HQD_SHADOW ? shiny_link_receive(vs, attribs, 3, var == HQD_SHADOW_FAR) : s_link(vs, fs, attribs, lit ? 4 : 3);
     if (P->p) p_glGetProgramiv(P->p, GL_LINK_STATUS, &ok);
     P->state = ok ? 1 : -1;
     if (!ok) { SLOG_W("hq draw: program %d failed", var); return 0; }
@@ -186,11 +186,19 @@ static int cmp_cell(const void *a, const void *b)
     const CellTri *x = a, *y = b;
     return x->key != y->key ? (x->key < y->key ? -1 : 1) : x->tri < y->tri ? -1 : x->tri > y->tri;
 }
+/* The sum of a cluster's triangles' normals -> the normal of its plane, if they agree within some 15 degrees. */
+static void flatten(Cluster *C, float area)
+{
+    if (!C) return;
+    float len = sqrtf(C->n[0] * C->n[0] + C->n[1] * C->n[1] + C->n[2] * C->n[2]), k = len > 0.0f && len > 0.97f * area ? 1.0f / len : 0.0f;
+    for (int i = 0; i < 3; i++) C->n[i] *= k;
+}
 static int clusters(const SasrForestModel *m)
 {
     if (s_cibo) return 1;
     clusters_free();
     u32 ntri = m->nidx / 3u, n = 0;
+    float area = 0.0f;
     CellTri *T = malloc((ntri + 1u) * sizeof *T);
     u16 *ix = malloc(m->nidx * 2u + 2u);
     s_cl = malloc((ntri + 1u) * sizeof *s_cl);
@@ -214,9 +222,15 @@ static int clusters(const SasrForestModel *m)
             if (!t || T[t].key != last) {
                 C = &s_cl[n++]; last = T[t].key;
                 C->first = P->ifirst + 3 * t; C->count = 0;
+                flatten(n > 1 ? C - 1 : NULL, area);
+                area = C->n[0] = C->n[1] = C->n[2] = 0.0f;
                 for (int k = 0; k < 3; k++) { C->c[k] = 1e30f; C->h[k] = -1e30f; }      /* low, high for now */
             }
             C->count += 3;
+            const float *a = &V[I[3 * T[t].tri]].x, *b = &V[I[3 * T[t].tri + 1]].x, *c = &V[I[3 * T[t].tri + 2]].x;
+            float nx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]), ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
+                  nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            C->n[0] += nx; C->n[1] += ny; C->n[2] += nz; area += sqrtf(nx * nx + ny * ny + nz * nz);
             for (u32 k = 0; k < 3; k++) {
                 u16 v = I[3 * T[t].tri + k];
                 const float *p = &V[v].x;
@@ -226,6 +240,7 @@ static int clusters(const SasrForestModel *m)
         }
     }
     s_cl_of[m->nprim] = n;
+    flatten(n ? &s_cl[n - 1] : NULL, area);
     for (u32 i = 0; i < n; i++) for (int q = 0; q < 3; q++) {
         float lo = s_cl[i].c[q], hi = s_cl[i].h[q];
         s_cl[i].c[q] = 0.5f * (lo + hi); s_cl[i].h[q] = 0.5f * (hi - lo);
@@ -241,25 +256,66 @@ static int clusters(const SasrForestModel *m)
     return 1;
 }
 
+/* What draw_reached needs to know of the picture. */
+typedef struct {
+    float reach[3][4], cam[3], fwd[2] /* where it looks, x and z */, limit, up[4], w[4] /* world -> height in the picture, its w */;
+    int far, size[2];
+} Reach;
+
+/* The row of the picture where the plane of a cluster is `depth` away, in 16 steps. */
+static int plane_row(const Reach *R, const Cluster *C, float depth)
+{
+    float x = R->cam[0] + R->fwd[0] * depth, z = R->cam[2] + R->fwd[1] * depth;
+    float y = C->c[1] - (C->n[0] * (x - C->c[0]) + C->n[2] * (z - C->c[2])) / C->n[1];
+    float w = R->w[0] * x + R->w[1] * y + R->w[2] * z + R->w[3];
+    if (w <= 0.0f) return 0;
+    float at = ((R->up[0] * x + R->up[1] * y + R->up[2] * z + R->up[3]) / w * 0.5f + 0.5f) * 16.0f;
+    return R->size[1] * (at <= 0.0f ? 0 : at >= 16.0f ? 16 : (int)at) / 16;
+}
+
+static void draw_range(const Reach *R, u32 first, u32 end, int row)
+{
+    if (!end) return;
+    int whole = row == (R->far ? 0 : R->size[1]);
+    if (!whole) {
+        p_glEnable(GL_SCISSOR_TEST);
+        p_glScissor(0, R->far ? row : 0, R->size[0], R->far ? R->size[1] - row : row);
+    }
+    p_glDrawElements(GL_TRIANGLES, (GLsizei)(end - first), GL_UNSIGNED_SHORT, (const void *)(size_t)(first * 2u));
+    if (!whole) p_glDisable(GL_SCISSOR_TEST);
+}
+
 /* Draws the clusters of a primitive that stands still a shadow can reach; close ones together. */
-static void draw_reached(int prim, const float reach[3][4])
+static void draw_reached(int prim, const Reach *R)
 {
     u32 first = 0, end = 0;
+    int row = 0;
     for (u32 i = s_cl_of[prim]; i < s_cl_of[prim + 1]; i++) {
         const Cluster *C = &s_cl[i];
         float lo[3], hi[3];
         for (int r = 0; r < 3; r++) {
-            const float *G = reach[r];
+            const float *G = R->reach[r];
             float m = G[0] * C->c[0] + G[1] * C->c[1] + G[2] * C->c[2] + G[3];
             float h = fabsf(G[0]) * C->h[0] + fabsf(G[1]) * C->h[1] + fabsf(G[2]) * C->h[2];
             lo[r] = m - h; hi[r] = m + h;
         }
         if (!shiny_reaches(lo, hi)) continue;
-        if (end && C->first <= end + 48u) { end = C->first + C->count; continue; }
-        if (end) p_glDrawElements(GL_TRIANGLES, (GLsizei)(end - first), GL_UNSIGNED_SHORT, (const void *)(size_t)(first * 2u));
-        first = C->first; end = first + C->count;
+        /* As shiny_far, by the cluster's plane: a pixel's length on it = distance^2 / (the eye's distance from the plane x focal
+         * length). The far program draws above the row where that is the limit, the near one below; walls and what is not flat go
+         * to the far one, unless near altogether. */
+        float dx = C->c[0] - R->cam[0], dy = C->c[1] - R->cam[1], dz = C->c[2] - R->cam[2];
+        float near2 = R->limit * fabsf(C->n[0] * dx + C->n[1] * dy + C->n[2] * dz);
+        dx = fabsf(dx); dy = fabsf(dy) + C->h[1]; dz = fabsf(dz);
+        float nx = fmaxf(dx - C->h[0], 0.0f), nz = fmaxf(dz - C->h[2], 0.0f);
+        dx += C->h[0]; dz += C->h[2];
+        int at = nx * nx + nz * nz >= near2 ? 0 : dx * dx + dy * dy + dz * dz <= near2 ? R->size[1]
+               : fabsf(C->n[1]) > 0.8f ? plane_row(R, C, sqrtf(near2)) : 0;
+        if (at == (R->far ? R->size[1] : 0)) continue;
+        if (end && at == row && C->first <= end + 48u) { end = C->first + C->count; continue; }
+        draw_range(R, first, end, row);
+        first = C->first; end = first + C->count; row = at;
     }
-    if (end) p_glDrawElements(GL_TRIANGLES, (GLsizei)(end - first), GL_UNSIGNED_SHORT, (const void *)(size_t)(first * 2u));
+    draw_range(R, first, end, row);
 }
 
 static int normals(SasrForestModel *m)
@@ -443,7 +499,7 @@ static const HqProg *use_prog(int var, const SasrGxNative *n, float wmin, const 
     p_glUniform4f(P->wb, wmin, 0.0f, 0.0f, 0.0f);
     p_glUniform4f(P->vp, vw / 256.0f, (2.0f * n->vp[0] + vw) / 256.0f - 1.0f, vh / 192.0f, (2.0f * n->vp[1] + vh) / 192.0f - 1.0f);
     if (!var) return P;
-    if (var == HQD_SHADOW) { p_glUniform4fv(P->sh, 3, L->rows); p_glUniform4fv(P->shc, 1, L->rows + 12); return P; }
+    if (var >= HQD_SHADOW) { p_glUniform4fv(P->sh, 3, L->rows); p_glUniform4fv(P->shc, 1, L->rows + 12); return P; }
     p_glUniform4f(P->amb, L->f->ambient[0], L->f->ambient[1], L->f->ambient[2], L->f->steps);
     p_glUniform3f(P->keep, L->f->keep[0], L->f->keep[1], L->f->keep[2]);
     p_glUniform4fv(P->lpos, HQD_LIGHTS, &L->f->pos[0][0]);
@@ -455,13 +511,13 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight 
 {
     SasrForestModel *m = s_model;
     if (!m || s_pr[HQD_LIT_NONE].state <= 0 || n->arg != m->gen) return 0;
-    int var = L ? L->var : HQD_LIT_NONE, need_n = var != HQD_LIT_NONE && var != HQD_SHADOW;
+    int var = L ? L->var : HQD_LIT_NONE, need_n = var != HQD_LIT_NONE && var < HQD_SHADOW;
     if (var && !s_pr[var].state) prog_build(var);
     if (var && (s_pr[var].state < 0 || (need_n && !normals(m)))) {
-        if (var == HQD_LIT_BUFFER || var == HQD_SHADOW) return 0;
+        if (var == HQD_LIT_BUFFER || var >= HQD_SHADOW) return 0;
         var = HQD_LIT_NONE; need_n = 0;
     }
-    if (var == HQD_SHADOW && !clusters(m)) return 0;
+    if (var >= HQD_SHADOW && !clusters(m)) return 0;
     float mvp[16];
     mat_mul(n->world_to_view, n->proj, mvp);
     /* Frustum planes (clip = p * M): columns of M. */
@@ -486,8 +542,9 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight 
         s_uv_ticks = n->anim_ticks; s_uv_frac = n->anim_frac; s_uv_set = 1;
     }
     if (anim && !++s_stamp) { memset(s_node_stamp, 0, sizeof(u32) * (size_t)(m->nnode + m->nface)); s_stamp = 1; }
-    float reach[3][4], span[3] = { 0 };         /* world -> v_sh, and how much it changes over a world unit */
-    if (var == HQD_SHADOW) {
+    Reach near_far = { 0 };
+    float (*reach)[4] = near_far.reach, span[3] = { 0 };         /* world -> v_sh, and how much it changes over a world unit */
+    if (var >= HQD_SHADOW) {
         float vw = (float)(n->vp[2] - n->vp[0] + 1), vh = (float)(n->vp[3] - n->vp[1] + 1);
         float vp[4] = { vw / 256.0f, (2.0f * n->vp[0] + vw) / 256.0f - 1.0f, vh / 192.0f, (2.0f * n->vp[1] + vh) / 192.0f - 1.0f };
         for (int r = 0; r < 3; r++) {
@@ -499,6 +556,14 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight 
             reach[r][3] += R[3];
             span[r] = sqrtf(reach[r][0] * reach[r][0] + reach[r][1] * reach[r][1] + reach[r][2] * reach[r][2]);
         }
+        const float *V = n->world_to_view;
+        float len = sqrtf(V[2] * V[2] + V[10] * V[10]);
+        near_far.fwd[0] = len > 0.0f ? -V[2] / len : 0.0f; near_far.fwd[1] = len > 0.0f ? -V[10] / len : 0.0f;
+        for (int i = 0; i < 4; i++) { near_far.up[i] = mvp[4 * i + 1] * vp[2] + mvp[4 * i + 3] * vp[3]; near_far.w[i] = mvp[4 * i + 3]; }
+        memcpy(near_far.cam, cam, sizeof cam);
+        near_far.limit = L->rows[16] * n->proj[5];
+        near_far.far = var == HQD_SHADOW_FAR;
+        near_far.size[0] = L->size[0]; near_far.size[1] = L->size[1];
     }
     /* LOD picks: entry i while the camera is closer than dist[i]. */
     u8 pick[256];
@@ -538,7 +603,7 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight 
         for (int k = 0; k < 6 && !out; k++)
             out = pl[k][0] * c[0] + pl[k][1] * c[1] + pl[k][2] * c[2] + pl[k][3] < -rad;
         if (out) continue;
-        if (var == HQD_SHADOW) {
+        if (var >= HQD_SHADOW) {
             float lo[3], hi[3];
             for (int r = 0; r < 3; r++) {
                 float m = reach[r][0] * c[0] + reach[r][1] * c[1] + reach[r][2] * c[2] + reach[r][3];
@@ -561,11 +626,11 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight 
 
     p_glActiveTexture(GL_TEXTURE0);
     p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo);
-    p_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, var == HQD_SHADOW ? s_cibo : s_ibo);
+    p_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, var >= HQD_SHADOW ? s_cibo : s_ibo);
     p_glEnableVertexAttribArray(0); p_glEnableVertexAttribArray(1); p_glEnableVertexAttribArray(2);
     p_glFrontFace(GL_CCW);
     p_glCullFace(GL_BACK);
-    p_glDepthFunc(var == HQD_SHADOW ? GL_EQUAL : GL_LESS);
+    p_glDepthFunc(var >= HQD_SHADOW ? GL_EQUAL : GL_LESS);
     int cull = -1, mode = -1, cur_node = -2, cur_uvx = -2, cur_var = -1;
     const HqProg *Q = NULL;
     float cfg_x = -2.0f, cfg_y = -2.0f;
@@ -598,13 +663,13 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight 
         if (c != cull) { if (c) p_glEnable(GL_CULL_FACE); else p_glDisable(GL_CULL_FACE); cull = c; }
         if (P->mode != mode) {
             mode = P->mode;
-            if (var != HQD_SHADOW) switch (mode) {      /* (it multiplies) */
+            if (var < HQD_SHADOW) switch (mode) {      /* (it multiplies) */
             case SASR_FO_BLEND: p_glEnable(GL_BLEND); p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); break;
             case SASR_FO_MULTIPLY: p_glEnable(GL_BLEND); p_glBlendFunc(GL_DST_COLOR, GL_ZERO); break;
             case SASR_FO_ADDITIVE: p_glEnable(GL_BLEND); p_glBlendFunc(GL_SRC_ALPHA, GL_ONE); break;
             default: p_glDisable(GL_BLEND); break;
             }
-            p_glDepthMask(mode >= SASR_FO_BLEND || var == HQD_SHADOW ? GL_FALSE : GL_TRUE);
+            p_glDepthMask(mode >= SASR_FO_BLEND || var >= HQD_SHADOW ? GL_FALSE : GL_TRUE);
         }
         float cx = P->mode == SASR_FO_ALPHATEST ? 0.5f : P->mode >= SASR_FO_BLEND ? P->aref : -1.0f;
         float cy = P->mode < SASR_FO_BLEND ? 1.0f : 0.0f;
@@ -614,9 +679,9 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight 
             p_glUniform4f(Q->mat, P->rgba[0] / 255.0f, P->rgba[1] / 255.0f, P->rgba[2] / 255.0f, P->rgba[3] / 255.0f);
             rgba = col; have_rgba = 1;
         }
-        GLuint tex = var == HQD_SHADOW ? bound : s_white;
+        GLuint tex = var >= HQD_SHADOW ? bound : s_white;
         /* The light buffer needs textures only for their holes. */
-        if (var != HQD_SHADOW && P->tex >= 0 && P->tex < s_ntex && !(g_sasr_glr_exp & 0x80000) && (v != HQD_LIT_BUFFER || P->mode == SASR_FO_ALPHATEST)) {
+        if (var < HQD_SHADOW && P->tex >= 0 && P->tex < s_ntex && !(g_sasr_glr_exp & 0x80000) && (v != HQD_LIT_BUFFER || P->mode == SASR_FO_ALPHATEST)) {
             tex = s_tex[P->tex];
             if (tex != bound || (s_tex_wrap[P->tex] != 0xFF && s_tex_wrap[P->tex] != (0x10u | P->wrap))) hqd_bind(s_tex, s_tex_wrap, P->tex, P->wrap);
             bound = tex;
@@ -652,14 +717,15 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight 
             p_glUniform3f(Q->uvt, u[3], u[4], u[5]);
             cur_uvx = want_uvx;
         }
-        if (var == HQD_SHADOW && want_node < 0) { draw_reached(s_order[k], reach); continue; }
+        if (var >= HQD_SHADOW && want_node < 0) { draw_reached(s_order[k], &near_far); continue; }
+        if (var == HQD_SHADOW) continue;            /* moving parts: with the far ones */
         p_glDrawElements(GL_TRIANGLES, (GLsizei)P->nidx, GL_UNSIGNED_SHORT, (const void *)(size_t)(P->ifirst * 2u));
     }
     if (need_n) p_glDisableVertexAttribArray(3);
     p_glDisable(GL_CULL_FACE);
     p_glDisable(GL_BLEND);
     p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    if (var != HQD_SHADOW) p_glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    if (var < HQD_SHADOW) p_glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     p_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     p_glBindBuffer(GL_ARRAY_BUFFER, 0);
     p_glUseProgram(0);
