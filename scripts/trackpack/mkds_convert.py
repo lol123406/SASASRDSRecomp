@@ -34,9 +34,16 @@ JUMP_PAD = 18
 # ramp's edge the launcher sits (it takes racers higher than 10 below it). MKDS units.
 RAMP_JUMPS = {'4C': (75, 79, 80), '5E': (39, 41, 50)}
 NOT_FLOOR = (*WALL, *FALL, 14)
-# Ground that slows karts down (MKDS mSurfaceSpeedLimitFactors 0.8, 0.5, 0.25, 0.9): kind -> class 1 to 4, which the port reads from
-# the lowest bits of the face's colour (track_registry.c, slow_ground).
-SLOW = {2: 1, 3: 2, 5: 3, 6: 4}
+# Ground -> share of the top speed and of the sideways slide that is stopped each step (kartphysicalparam.bin, the standard kart:
+# mSurfaceSpeedLimitFactors, mUnk_38); the road stops 0.854 of it, more than SASR ever does.
+DRIVE = {1: (1, 0.049), 2: (0.8, 0.244), 3: (0.5, 0.171), 5: (0.25, 0.122), 6: (0.9, 0.012)}
+OFFROAD = (2, 3, 5)
+# Its sound under the wheels: row of the sound table by kind and variant (arm9 0x0215A6FC), sound of a row (0x0216CA64)
+SOUND_ROWS = {0: (0, 3, 4, 1, 10, 9, 12, 14), 1: (5, 3, 7, 8, 9), 2: (5, 8, 9, 3), 3: (3, 16, 7, 5, 11, 9), 5: (3, 16, 7, 5, 7), 6: (6, 16),
+              13: (0, 5, 1, 2, 4, 14, 10, 8), 17: (8, 8, 8), 20: (7, 11, 15, 7, 17, 5, 3)}
+ROLLING = {3: 0x72, 4: 0x75, 5: 0x76, 7: 0x73, 8: 0x74, 9: 0x79, 11: 0x78, 16: 0x77}
+# What flies off the wheels: effect of a kind's variants (0x02154A64 on)
+DUST = {6: (0, 5), 17: (4, 4, 4), 1: (0, 0, 0, 4), 2: (2, 4, 7, 1), 3: (1, 5, 3, 2, 6, 7), 5: (1, 5, 3, 2, 8)}
 # Mario Kart pulls karts down by 0x2B9/0x1000 = 0.17 a step at a top speed of about 7.5 units (kartphysicalparam.bin,
 # InitKart in the decomp). SASR: 0.18 at about 15, on tracks scaled by --scale. Same jumps = same speed^2 / gravity.
 MK_GRAVITY = 0.17
@@ -77,6 +84,17 @@ def xyz(data, offset=0):
     return mul(struct.unpack_from('<iii', data, offset), 1 / FX)
 
 
+class Kind(int):
+    """Kind of a face, with its variant."""
+    variant = 0
+
+
+def ground(kind):
+    """What the port has to know about a floor: (speed, grip, sound, dust), see hle_racer_handling."""
+    at = lambda table: (table.get(kind, ()) + (0,) * 8)[getattr(kind, 'variant', 0)]
+    return (*DRIVE.get(kind, (1, 1)), ROLLING.get(at(SOUND_ROWS), 0), at(DUST))
+
+
 def collision(data, skip=(4, 14, CANNON, 22), variants=False):
     """Faces (triangle, normal, kind), kind + 32 * variant with variants=True."""
     a, b, c, end = struct.unpack_from('<4I', data)
@@ -96,7 +114,10 @@ def collision(data, skip=(4, 14, CANNON, 22), variants=False):
         r = add(p, mul(v, length / FX / dv))
         if dot(cross(sub(q, p), sub(r, p)), n) < 0:
             q, r = r, q
-        yield (p, q, r), n, kind + ((attr >> 5 & 7) * 32 if variants else 0)
+        if not variants:
+            kind = Kind(kind)
+            kind.variant = attr >> 5 & 7
+        yield (p, q, r), n, kind + (attr >> 5 & 7) * 32 if variants else kind
 
 
 def panels(data, scale, gravity):
@@ -605,7 +626,7 @@ def convert(job):
         faces = clear_roofs(faces, floors)
     faces += safety_net(floors)
     nav, points = navigation(s, floors, scale, [(t, n) for t, n, k in faces if k == LOOP],
-                             [(t, n) for t, n, k in faces if k not in NOT_FLOOR and n[1] > 0.3 and SLOW.get(k, 4) == 4])
+                             [(t, n) for t, n, k in faces if k not in NOT_FLOOR and n[1] > 0.3 and k not in OFFROAD])
     line = [mul(p, 1/scale) for p in points]
     faces = pits(faces, line)
     faces += mkds_objects.walls(props, DONORS)
@@ -616,13 +637,16 @@ def convert(job):
     if rom == 'ctgp' and source in RAMP_JUMPS:
         ramp, landing, under = RAMP_JUMPS[source]
         leaps.append((add(line[ramp], (0, -under, 0)), add(line[landing], (0, 10, 0))))
-    tris = []
+    tris, grounds = [], [(1, 1, 0, 0)]
     for t, n, k in faces:
         if k == mkds_objects.MOVING:
             continue
         surf = 0x2FE if k in FALL else 0x1FE if k in WALL or (k == EDGE and n[1] < 0.5) else 0
-        slow = SLOW.get(k, 0)
-        colour = 0x4210 | (slow & 1) | (slow & 2) << 4 | (slow & 4) << 8
+        g = ground(k) if surf == 0 else grounds[0]
+        if g not in grounds:
+            grounds.append(g)
+        g = grounds.index(g)                    # in the lowest bits of the colour, which tints karts, and its unused one
+        colour = 0x4210 | (g & 1) | (g & 2) << 4 | (g & 4) << 8 | (g & 8) << 12
         for part in split(t, BIGGEST):
             tri = [tuple(round(v*scale*FX) for v in p) for p in part]
             tris.append((*tri, surf, colour, tuple(round(v*FX) for v in n)))
@@ -630,6 +654,7 @@ def convert(job):
     for _, t, reach in mkds_objects.moving(props):
         moving[len(tris)] = tuple(v * scale * FX for v in reach)
         tris.append((*(tuple(round(v*scale*FX) for v in p) for p in t), 0, 0x4210))
+    props += mkds_objects.dust(sorted({g[3] for g in grounds} - {0}), (max(abs(c) for t, *_ in floors for p in t for c in p), 0, 0))
     raw = m.tc_build.build(tris, nav, [(0,len(nav))], [], moving=moving)
     tc = m.tc_build.lz11_compress(raw)
     if lz_decompress(tc) != raw:
@@ -664,6 +689,10 @@ def convert(job):
         if fog:
             f.write(f'fog {fog[3].hex()}\n')
     (mods / 'Audio/tracks' / (name + '.xml')).write_text(NO_SOUNDS, newline='\r\n')
+    if len(grounds) > 16:
+        raise ValueError(f'{len(grounds)} sorts of ground')
+    (mods / 'Expansions' / (name + '.gnd')).write_bytes(b'GRND' + struct.pack('<I', len(grounds))
+                                                        + b''.join(struct.pack('<2f2I', *g) for g in grounds))
     pads = panels(kcl, scale, gravity)
     (mods / 'Expansions' / (name + '.pad')).write_bytes(pads)
     around = [c for kind, pos, *_ in mkds_objects.rows(s) for c in mkds_sounds.ambience(kind, pos, source)]

@@ -22,8 +22,9 @@ from mmkr_convert import FX, mul
 
 MAGIC = 0x34424F54          # 'TOB4'
 MARK = 0x41C                # tNd header: magic, offset of the table in the list (last material entry, never used)
-STILL, CARD, WATER, SWAY, FACE, PART, TRAIL = range(7) # track_objects.c; FACE turns to the camera on every axis, PART hangs on its
-# owner, TRAIL is left behind by it
+STILL, CARD, WATER, SWAY, FACE, PART, TRAIL, DUST = range(8)   # track_objects.c; FACE turns to the camera on every axis, PART hangs on its
+# owner, TRAIL is left behind by it, DUST is any number of particles off the wheels (parameters: effect, pictures, half of the life)
+DUST_MOST = 48              # particles at once
 SPHERE, POST, BOX = 1, 2, 3             # hit shapes: radius; radius and half height; half sizes along the object's axes
 SPIN, SOLID, BUMP, CRUSH = 1, 2, 3, 4   # what they do to a racer; CRUSH spins those below it and stops the others
 KNOCKED, FLAT, BROKEN, HEAD, GONE = 1, 2, 3, 4, 5       # what becomes of the object, for Hit.back steps (0: for good)
@@ -126,6 +127,11 @@ def collect(folder, s, donors, faces=(), falls=()):
     out += splashes(folder, s, falls)
     out = [q for p in out for q in rig(p, folder)]
     return out + [q for p in out for q in shadow(p, ground, s)]
+
+
+def dust(effects, far):
+    """What the wheels throw up on the course's sorts of ground; far: a point as far out as the course goes, for the chunk's bounds."""
+    return [Prop(0, file, DUST, far, mo_scale(1), 0, (n, len(mkds_sparks.SPARKS[file][1]), half)) for n in effects for file, half in mkds_sparks.DUST[n]]
 
 
 def splashes(folder, s, falls):
@@ -753,7 +759,7 @@ def write(objects, folder, scale, images, pals, letters, first_floor=0):
     models[''] = 0xFFFF, 1, 1.0, 0.0        # nothing to see
     # room for the list the port builds: 15 words of matrix per object + its pieces
     words = lambda file: max(sum(batch_words(b) for b in batches[a:e]) for a, e in spans[models[file][0]:models[file][0] + models[file][1]]) if file else 0
-    room = sum(15 + words(o.file) for o in objects) + 1
+    room = sum(15 + words(o.file) for o in objects) + 1 + DUST_MOST * max([15 + words(o.file) for o in objects if o.behaviour == DUST], default=0)
     far = [max(abs(c) for c in o.pos) + models[o.file][3] * max(math.hypot(*a) for a in o.axes) + (o.params[0] if o.behaviour == WATER else 0)
            + max((max(abs(c) for c in p[:3]) for p in o.poses or () if p), default=0) for o in objects]
     edge = max(far) * scale

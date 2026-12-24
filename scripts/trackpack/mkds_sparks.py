@@ -30,6 +30,17 @@ SPARKS = {'ef_drop': (9, [(31, 31, 31)] * LOOKS, fade(31, 200)), 'ef_spray': (9,
           'ef_sun': (21, [(31, 29, 20)]), 'ef_spit': (23, [(31, 30, 19)]),
           'ef_flame': (22, [(31, 27, 9), (31, 22, 7), (31, 17, 5), (31, 11, 3), (30, 5, 1), (30, 0, 0)]),
           'ef_puff': (22, [(31, 5, 0)])}
+# What the wheels throw up on grass, sand, mud ...: effects 0xF, 0x1C, 0x20, 0x1E, 0x18 (two pictures, one after the other), 0x28, 0x26,
+# 0x23 (three colours, one per leaf). Their motion is in track_objects.c (k_dust), by the same numbers. -> [(file, half of the life: 0 = all)]
+white = [(31, 31, 31)]
+mud = [tuple(round(over(a, [(0, 31), (128/255, m), (1, e)])) for m, e in ((25, 16), (25, 8), (13, 2))) for a in ages]
+puff = lambda most: [round(most * over(a, [(0, 1), (48/255, 1), (1, 4/31)])) for a in ages]
+SPARKS |= {'ef_dust1': (6, [(26, 23, 9)] * LOOKS, puff(26)), 'ef_dust2': (6, [(27, 26, 8)] * LOOKS, puff(20)), 'ef_dust3': (10, white),
+           'ef_dust4': (9, white * LOOKS, [round(30 * over(a, [(0, 1), (136/255, 1), (1, 2/31)])) for a in ages]),
+           'ef_dust5': (28, mud[:4], [30] * 4), 'ef_dust5b': (9, mud[4:], [30] * 4),
+           'ef_dust6': (13, white, [30]), 'ef_dust7': (12, white), 'ef_dust8': (11, [(31, 17, 4), (31, 27, 4), (31, 31, 0)])}
+DUST = {n: [(f'ef_dust{n}', 0)] for n in range(1, 9)} | {5: [('ef_dust5', 1), ('ef_dust5b', 2)]}
+
 SIZE = 16               # MKDS units per unit of an effect's scale, from the middle to the edge
 
 # What flies when something breaks the surface of water or lava: file, how many, evenly around a circle of this radius, speed outwards
@@ -80,9 +91,11 @@ def texture(path, n):
     for _ in range(n):
         at += struct.unpack_from('<I', d, at + 28)[0]
     magic, p, texels, colours, size = struct.unpack_from('<4s4I', d, at)
-    if magic != b' TPS' or p & 15 not in (1, 6) or texels != 64 << (p >> 4 & 15) + (p >> 8 & 15):
-        raise ValueError(f'{path.name}: picture {n} is not one of 8 bits a texel')
+    if magic != b' TPS' or p & 15 not in (1, 3, 6) or texels != (64 << (p >> 4 & 15) + (p >> 8 & 15)) // (2 if p & 15 == 3 else 1):
+        raise ValueError(f'{path.name}: picture {n} has another format')
     wide, high, texels = 8 << (p >> 4 & 15), 8 << (p >> 8 & 15), d[at + 32:at + 32 + texels]
+    if p & 15 == 3:                     # 16 colours -> 256
+        texels, p = bytes(v for b in texels for v in (b & 15, b >> 4)), p + 1
     if p >> 14 & 1:                     # half of a picture, or a quarter: the other side is its mirror image
         texels = b''.join(row + row[::-1] for row in (texels[y * wide:(y + 1) * wide] for y in range(high)))
         wide, p = wide * 2, p + 0x10

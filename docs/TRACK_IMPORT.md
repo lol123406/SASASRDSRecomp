@@ -286,12 +286,22 @@ built-in menus: regenerate.)
   The list keeps the normals (`env` in `write_tnd`), a table 'TENV' after 'TANM' names the texture matrices, `sasr_track_anim` fills them
   from the camera matrix each frame. The picture may turn (`mkds_anim._spin`: 52's river). An older app ignores the table and draws those
   parts in one colour. Map objects with such a texture (7D) stay plain.
-- **Ground that slows karts (2026-12-23):** MKDS kinds 2, 3, 5, 6 = 0.8, 0.5, 0.25, 0.9 of the top speed (kartphysicalparam.bin, standard
-  kart). SASR has no such ground: all its floors are one kind. The converter puts the class in the lowest bit of each channel of the face's
-  colour in `tc` (`SLOW`); the game copies that colour to racer +0x1F4 (`ground_kind`), and `slow_ground` scales the top speed (+0x6A8)
-  for the handling call. As in MKDS the limit falls 5 % a step, is back at once on the road, and boosts and stars drive over it. For all racers.
-  `lane_widths` counts only road, so the AI does not drive on the grass. The racer log (`SASR_LOG_RACER`) shows `kind`.
-  Not done: less grip on kinds 1 and 6 (ice), dust and sounds of the ground.
+- **Ground (2026-12-23):** SASR's floors are all one kind. The converter gives each course up to 16 sorts (`ground()` in mkds_convert.py),
+  file `Expansions/<name>.gnd`: 'GRND', count, {f32 speed, f32 grip, u32 sound, u32 dust}; 0 = road. A floor's sort is hidden in its colour in
+  `tc`: the lowest bit of each channel and bit 15 (the colour tints karts, a whole-red floor makes them red). The game copies it to racer +0x1F4 (`ground_kind`).
+  - *Speed* (`slow_ground`): MKDS kinds 2, 3, 5, 6 = 0.8, 0.5, 0.25, 0.9 of the top speed (+0x6A8; kartphysicalparam.bin, standard kart),
+    falling 5 % a step, back at once on the road; boosts and stars drive over it. All racers. `lane_widths` counts only road for the AI.
+  - *Grip*: share of the sideways slide stopped each step: MKDS road 0.854, kinds 1 / 2 / 3 / 5 / 6 = 0.049 / 0.244 / 0.171 / 0.122 / 0.012;
+    SASR 0.2 everywhere (+0x704) and 0 in a drift (+0x708). The smaller of both, **players only**: with it the AI slid off every bend (Desert Hills -13 %).
+  - *Sound* (`sasr_track_sounds_roll`): clips 0x72-0x79, pitch +22 semitones up to the top speed, full volume from a third of it on.
+    Not taken: the drift and landing sounds of each ground (SASR has its own), the clicks of planks (0xFFD0, 0xFFD1).
+  - *Dust*: the `dust` number is an effect of RaceEffect.spa (rows at arm9 0x02155908; number d = row d - 1): 1, 2 dust (0xF, 0x1C), 3 grass (0x20),
+    4 spray (0x1E), 5 mud (0x18, two pictures), 6 petals (0x28), 7 snow (0x26), 8 leaves (0x23). The converter puts the pictures, one piece per step
+    of colour/opacity, into the chunk of map objects (`mkds_objects.dust`, behaviour DUST; courses without objects get the chunk for it alone);
+    `track_objects.c` moves up to 48 particles (`k_dust`, `sasr_track_dust`) as Nitro's SPL library does and draws them from the chunk's room.
+    Ours: the places of the wheels (these cars are wider), mud without MKDS's forward push (it hid in front of the car), nothing beyond 500 units from the player.
+    To look at an effect: convert a course with `ground()` patched to give every floor that number.
+  - The racer log (`SASR_LOG_RACER`) shows `kind` = the sort. Unpack MKDS's arm9 (BLZ) before reading its tables.
 - **Map objects shook as the camera turned (user, 2026-12-23), fixed in the app:** the game scales the world by 1/8 before a chunk draws, so
   objects were placed with 9 bits of the camera's direction (up to 8 units off in Sky Garden). `seen()` in track_objects.c loads the finished
   matrix with all 12 bits. No new packs needed.

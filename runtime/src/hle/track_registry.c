@@ -33,7 +33,9 @@
  *     fog      0004080C...        # the 32 densities of the fog (hexadecimal); LevelProperties has its colour and place
  * Next to it, "/Expansions/<name>.pad" (optional): boost panels of any shape and size, painted on the course
  * model: u32 count, then per triangle s32 throw (fx32 upward speed; 0 = boost), s32 forward speed of the throw and
- * 3 x fx32 x,y,z (world).
+ * 3 x fx32 x,y,z (world); "/Expansions/<name>.gnd" (optional): the sorts of ground, 'GRND', count, then per sort
+ * {f32 share of the top speed, f32 share of the sideways slide stopped each step, u32 sound under the wheels (clip of
+ * mk_objects.snd), u32 dust off them (k_dust in track_objects.c)}; a floor's sort is in its colour (ground_kind);
  * and Grand Prix cups of them by "/Expansions/<any>.cup": title, about, picture (GPCup_<..>,
  * Topboximg_grandprix_<..>), order (number, sorts the cups) and "tracks a b c d".
  * <name> (at most 19 characters) is the folder: "Tracks/<name>/Track.pkg". The port's menus
@@ -328,6 +330,8 @@ void O_01FFB00C(Cpu *c);
 #define SPIN_SPEED 0x8000u              /* what the game's traps pass to SpinOut */
 #define R_FLOOR 0x1CCu                  /* the ray down hit something; +0x28 = colour of the face (tc) */
 #define R_TOP_SPEED 0x6A8u              /* without a boost */
+#define R_GRIP 0x704u                   /* share of the sideways slide that stops each update */
+#define R_DRIFT_GRIP 0x708u             /* the same in a drift */
 #define R_BOOST_TIME 0x854u             /* what the game's boost pad sets, see BOOST_FRESH */
 #define BOOST_FRESH 0x800u              /* FUN_0200E708 (BoostPad update) passes this to FUN_02028B70 */
 void F_02028B70(Cpu *c);                /* pad boost (racer, &time): speed, animation, sound */
@@ -466,13 +470,18 @@ void sasr_track_anim(u32 inst)
     }
 }
 
-/* The ground under a racer: 0 = road, 1 to 4 = what slows karts down. The game has only one kind; the converter marks the others in
- * the lowest bits of a face's colour (mkds_convert.py, SLOW). */
+/* The sort of ground under a racer, 0 = road. The game has only one, so the converter hides the number in the face's colour: in the lowest
+ * bit of each channel (the colour tints karts, too little to see) and the unused one. */
+typedef struct { float speed, grip; u32 sound, dust; } Ground;
+static Ground s_ground[16];
+static u32 s_nground;
+
 static u32 ground_kind(u32 r)
 {
     u32 colour = rd32(r + R_FLOOR + 0x28u) & 0xFFFFu;
-    if (!rd8(r + R_FLOOR) || (colour & ~0x0421u) != 0x4210u) return 0;
-    return (colour & 1u) | (colour >> 4 & 2u) | (colour >> 8 & 4u);
+    if (!rd8(r + R_FLOOR) || (colour & 0x7BDEu) != 0x4210u) return 0;
+    u32 g = (colour & 1u) | (colour >> 4 & 2u) | (colour >> 8 & 4u) | (colour >> 12 & 8u);
+    return g < s_nground ? g : 0;
 }
 
 /* SASR_LOG_RACER=N (host): the human racer every N handling updates: drift, airborne, launch state. */
@@ -501,6 +510,20 @@ typedef struct { float up, ahead, x[3], y[3], z[3], x0, x1, z0, z1; } Panel;
 static Panel s_panel[1024];
 static int s_npanel, s_panel_xp = -1;
 
+static void load_ground(const char *name)
+{
+    char p[64];
+    u32 size = 0, n;
+    s_nground = 0;
+    snprintf(p, sizeof p, "/Expansions/%s.gnd", name);
+    const u8 *d = sasr_romfs_file(p, &size);
+    if (!d) return;
+    if (size >= 8) memcpy(&n, d + 4, 4);
+    if (size < 8 || memcmp(d, "GRND", 4) || !n || n > 16u || size != 8u + n * sizeof(Ground)) { SLOG_W("tracks: %s: bad ground file", p); return; }
+    memcpy(s_ground, d + 8, n * sizeof(Ground));
+    s_nground = n;
+}
+
 static void load_panels(int xp)
 {
     char p[64];
@@ -508,6 +531,7 @@ static void load_panels(int xp)
     s_panel_xp = xp;
     s_npanel = 0;
     sasr_track_sounds_load(s_xp[xp].name);
+    load_ground(s_xp[xp].name);
     snprintf(p, sizeof p, "/Expansions/%s.pad", s_xp[xp].name);
     const u8 *d = sasr_romfs_file(p, &size);
     if (!d || size < 4) return;
@@ -602,7 +626,6 @@ static Ride *ride_panels(Cpu *c, u32 r)
  * it at full speed. */
 static float slow_ground(u32 r)
 {
-    static const float share[8] = { 1, 0.8f, 0.5f, 0.25f, 0.9f, 1, 1, 1 };      /* the standard kart's */
     static struct { u32 racer; float goal, now; } seen[16];
     static u32 next;                    /* racers move in memory from race to race: a new one takes the oldest place */
     int a = 0;
@@ -610,7 +633,7 @@ static float slow_ground(u32 r)
     if (a == 16) { a = (int)(next++ % 16u); seen[a].racer = r; seen[a].goal = seen[a].now = 1; }
     u32 star = rd32(r + R_STAR);
     if (star == 1 || star == 2 || (s32)rd32(r + R_PROOF_B) > 0) seen[a].goal = 1;
-    else if (rd8(r + R_GROUND)) seen[a].goal = share[ground_kind(r)];
+    else if (rd8(r + R_GROUND)) { u32 g = ground_kind(r); seen[a].goal = g ? s_ground[g].speed : 1; }
     seen[a].now = fmaxf(seen[a].goal, seen[a].now * 0.951f);
     return seen[a].now;
 }
@@ -716,10 +739,21 @@ void hle_racer_handling(Cpu *c)
         /* Pack tracks carry the donor's gravity, else every crest of theirs becomes a flight into the next bend. */
         u32 own = rd32(r + R_GRAVITY);
         if (!rd8(r + 0x120u) && !rd8(r + R_STICKY)) wr32(r + R_GRAVITY, (u32)(s32)((float)(s32)own * s_xp[xp].gravity));
-        u32 top = rd32(r + R_TOP_SPEED);
+        /* Less grip on ice, sand and such, as mTurnedForwardEaseFactor there: of both games' shares of the slide that stops, the
+         * smaller. Players only: the AI steers for the game's own grip (0.2) and slides off every bend with less. */
+        u32 top = rd32(r + R_TOP_SPEED), star = rd32(r + R_STAR), g = rd8(r + R_GROUND) && s_nground ? ground_kind(r) : 0;
+        s32 grip = (s32)rd32(r + R_GRIP), drift = (s32)rd32(r + R_DRIFT_GRIP), most = g ? (s32)(s_ground[g].grip * 4096.0f) : 4096;
+        if (rd32(r + 0x834u) != 1 && star != 2 && (s32)rd32(r + R_PROOF_B) <= 0) {
+            if (grip > most) wr32(r + R_GRIP, (u32)most);
+            if (drift > most) wr32(r + R_DRIFT_GRIP, (u32)most);
+        }
+        if (g && s_ground[g].dust) sasr_track_dust(r, s_ground[g].dust, anim_clock());
+        if (g && s_ground[g].sound) sasr_track_sounds_roll(r, s_ground[g].sound, anim_clock());
         wr32(r + R_TOP_SPEED, (u32)(s32)((float)(s32)top * slow_ground(r)));
         O_01FFB00C(c);
         wr32(r + R_TOP_SPEED, top);
+        wr32(r + R_GRIP, (u32)grip);
+        wr32(r + R_DRIFT_GRIP, (u32)drift);
         wr32(r + R_GRAVITY, own);
         if (wall == SASR_TOUCH_SOLID || wall == SASR_TOUCH_BUMP) {
             float vx = (float)(s32)rd32(r + R_VEL), vz = (float)(s32)rd32(r + R_VEL + 8u), to = vx * nx + vz * nz;

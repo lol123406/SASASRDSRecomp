@@ -33,8 +33,9 @@
 #define OBJ_WORDS   44u
 #define MOST        160u
 
-enum { STILL, CARD, WATER, SWAY, FACE, PART, TRAIL };    /* PART hangs on the object whose hits it shares, TRAIL is left behind by it:
- * parameters life (steps), head start, rise (fx20 per step squared), size from, to (fx12), pictures over its life */
+enum { STILL, CARD, WATER, SWAY, FACE, PART, TRAIL, DUST };      /* PART hangs on the object whose hits it shares, TRAIL is left behind by it:
+ * parameters life (steps), head start, rise (fx20 per step squared), size from, to (fx12), pictures over its life; DUST: what the wheels throw up: effect,
+ * pictures, half of the life it is for (0: all) */
 enum { SPHERE = 1, POST, BOX };
 enum { SPIN = 1, SOLID, BUMP, CRUSH };
 enum { DISC = 1, LOG, PLATE };
@@ -625,17 +626,152 @@ static void seen(const s32 *m, const s32 *cam, s32 *out)
     }
 }
 
+/* What wheels throw up on grass, sand, mud ... (effects of MKDS's RaceEffect.spa, as Nitro's SPL library moves them). Lengths and speeds
+ * in the effects' unit, 16 of the track's; "own": for the player, else for the others. Emitters: one behind the kart or one per rear wheel. */
+typedef struct {
+    u8 wheels, follows, life, others_life, every, others_every, sizes, vary, in, out, random_angle, push_every;
+    float up, radius, burst, along, carry;              /* emitter: height, size; speed away from its centre, along its axis; share of the kart's */
+    float size, wide, from, mid, to, keep, pull;        /* size over the life: from until in, mid, to from out on (255ths); share of the speed kept */
+    float spin_least, spin_most, push, push_up;         /* 65536 a turn */
+} Effect;
+static const Effect k_dust[9] = {
+    [1] = { 0, 0, 12, 10, 3, 5, 51, 0, 0, 0, 0, 0,      -0.075f, 0.15f, 0.0049f, 0, 0.7f,       0.36f, 1.5f, 1, 0.654f, 1.8f, 0.906f, 0,            0, 0, 0, 0 },
+    [2] = { 0, 0, 12, 10, 3, 5, 51, 0, 0, 0, 0, 0,      -0.075f, 0.15f, 0.0049f, 0, 0.7f,       0.36f, 1.5f, 1, 0.654f, 1.8f, 0.906f, 0,            0, 0, 0, 0 },
+    [3] = { 1, 0, 16, 12, 4, 6, 70, 82, 0, 153, 1, 0,   0, 0.223f, 0.0449f, 0.1116f, 0,         0.15f, 0.6245f, 1, 1, 0, 0.984f, 0.00537f,         -3046, 3045, 0, 0 },
+    [4] = { 1, 0, 14, 11, 7, 11, 76, 54, 0, 0, 1, 0,    0.0745f, 0.1f, 0.0098f, 0.0898f, 0,     0.18f, 1, 1, 1.1f, 1.9f, 0.994f, 0.00586f,         0, 0, 0, 0 },
+    [5] = { 1, 1, 6, 6, 6, 6, 65, 0, 0, 0, 0, 0,        0.1f, 0.1f, 0.001f, 0.0649f, 0,         0.22f, 1.2f, 0.83f, 0.83f, 1.814f, 1.0195f, 0.00195f, 0, 0, 0, 0 },
+    /* mud: MKDS also gives it 0.7 of the speed, which here would hide it in front of the wide cars */
+    [6] = { 1, 0, 20, 20, 7, 7, 65, 0, 130, 130, 1, 4,  0.05f, 0.1f, 0.0198f, 0.0398f, 0,       0.175f, 1, 1.457f, 1, 0.2f, 0.982f, 0,             0, 0, 0.00977f, 0.00977f },
+    [7] = { 1, 0, 12, 12, 6, 6, 65, 0, 0, 153, 0, 0,    0.05f, 0.2f, 0.0298f, 0.0698f, 0,       0.175f, 0.952f, 1, 0.476f, 0.208f, 0.984f, 0.00488f, 0, 0, 0, 0 },
+    [8] = { 0, 0, 24, 24, 6, 6, 19, 31, 0, 0, 1, 12,    0, 0.3f, 0.0598f, 0.1348f, 0.9f,        0.12f, 1, 1, 1, 1, 0.926f, 0.00195f,               1827, 4019, 0.0298f, 0.00977f },
+};
+#define GRAIN (16.0f * UNIT)            /* world units per unit of an effect */
+#define GRAINS 48u                      /* the converter leaves room for as many (DUST_MOST) */
+#define WHEEL_SIDE 9.0f                 /* the rear wheels, world units from the racer's position */
+#define WHEEL_BACK 9.0f
+#define MIDDLE 8.0f                     /* what is thrown up behind the kart starts at its middle's height */
+#define DUST_FAR 500.0f                 /* from the player: farther racers throw up nothing */
+#define SLOW 1.76f                      /* and slower ones, world units a step */
+typedef struct { u32 effect, age, life, look, racer; float x, y, z, vx, vy, vz, size, roll, spin; } Grain;
+static Grain s_grain[GRAINS];
+static struct { u32 racer, effect, tick, since; float x, y, z; } s_wheel[16];
+static u32 s_dust_tick;
+
+static float chance(void)               /* 0..1, not from the game's own dice */
+{
+    static u32 seed = 1;
+    seed = seed * 1664525u + 1013904223u;
+    return (float)(seed >> 8) / 16777216.0f;
+}
+static float either(float most) { return most * (2.0f * chance() - 1.0f); }
+
+/* Racer r (every update) drives over ground that throws up dust. */
+void sasr_track_dust(u32 r, u32 effect, u32 tick)
+{
+    u32 i = 0, old = 0;
+    if (!effect || effect > 8u) return;
+    for (; i < 16u && s_wheel[i].racer != r; i++) if (tick - s_wheel[i].tick > tick - s_wheel[old].tick) old = i;
+    if (i == 16u) { i = old; s_wheel[i].racer = r; s_wheel[i].effect = 0; }
+    if (s_wheel[i].effect != effect || tick - s_wheel[i].tick > 2u) s_wheel[i].since = 0;
+    s_wheel[i].effect = effect;
+    s_wheel[i].tick = tick;
+}
+
+static void throw_up(u32 r, u32 effect, const Effect *e, int own, int side)
+{
+    float at[3], v[3], ax[9], way[3], n, share;
+    u32 k = 0;
+    while (k < GRAINS && s_grain[k].effect) k++;
+    if (k == GRAINS) return;
+    for (u32 i = 0; i < 3; i++) { at[i] = (float)(s32)rd32(r + 4u + 4u * i) / 4096.0f; v[i] = (float)(s32)rd32(r + 0xA60u + 4u * i) / 4096.0f; }
+    for (u32 i = 0; i < 9; i++) ax[i] = (float)(s32)rd32(r + 0xFCu + 4u * i) / 4096.0f;
+    Grain *g = &s_grain[k];
+    do { way[0] = either(1); way[1] = either(1); way[2] = either(1); n = sqrtf(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]); } while (n > 1.0f || n < 0.01f);
+    if (effect <= 3u) { way[1] = 0; n = hypotf(way[0], way[2]) + 0.001f; }       /* a disc */
+    if (effect == 6u || effect == 8u) way[1] = fabsf(way[1]);                   /* half a ball */
+    if (effect == 3u || effect == 8u) { way[0] /= n; way[1] /= n; way[2] /= n; n = 1; }   /* its edge */
+    share = 1.0f + either((float)e->vary / 256.0f);
+    float carry = e->carry, back = e->wheels ? WHEEL_BACK : 5.0f * UNIT;
+    float *p = &g->x, *pv = &g->vx;
+    for (u32 i = 0; i < 3; i++) {
+        float axis = e->wheels ? 0.45f * (float)side * ax[i] + 0.8f * ax[3 + i] - 0.45f * ax[6 + i] : i == 1u ? 1.0f : 0.0f;
+        p[i] = at[i] - back * ax[6 + i] + (e->wheels ? WHEEL_SIDE * (float)side * ax[i] : 0) + GRAIN * (e->radius * way[i] + (i == 1u ? e->up : 0))
+             + (e->wheels || effect == 8u ? 0 : MIDDLE * ax[3 + i]);
+        pv[i] = GRAIN * share * (e->burst * way[i] / n + e->along * axis) + carry * v[i];
+    }
+    g->effect = effect; g->age = 0; g->racer = r;
+    g->life = own ? e->life : e->others_life;
+    g->look = (u32)(chance() * 255.0f);
+    g->size = e->size * (1.0f - chance() * (float)e->sizes / 256.0f);
+    g->roll = e->random_angle ? chance() * 65536.0f * TURN : 0;
+    g->spin = (e->spin_least + chance() * (e->spin_most - e->spin_least)) * TURN;
+}
+
+/* One step of all dust. */
+static void dust_step(u32 tick)
+{
+    for (u32 i = 0; i < GRAINS; i++) {
+        Grain *g = &s_grain[i];
+        const Effect *e = &k_dust[g->effect];
+        if (!g->effect) continue;
+        if (++g->age >= g->life) { g->effect = 0; continue; }
+        g->vx *= e->keep; g->vz *= e->keep; g->vy = g->vy * e->keep - GRAIN * e->pull;
+        if (e->push_every && g->age % e->push_every == 0) { g->vx += either(GRAIN * e->push); g->vy += either(GRAIN * e->push_up); g->vz += either(GRAIN * e->push); }
+        g->x += g->vx; g->y += g->vy; g->z += g->vz;
+        g->roll += g->spin;
+    }
+    for (u32 i = 0; i < 16u; i++) {
+        u32 r = s_wheel[i].racer, effect = s_wheel[i].effect;
+        if (!r || !effect || tick - s_wheel[i].tick > 2u || !sasr_is_ram(r)) continue;
+        const Effect *e = &k_dust[effect];
+        float now[3];
+        for (u32 k = 0; k < 3; k++) now[k] = (float)(s32)rd32(r + 4u + 4u * k) / 4096.0f;
+        if (e->follows && s_wheel[i].since)
+            for (Grain *g = s_grain; g < s_grain + GRAINS; g++)
+                if (g->effect == effect && g->racer == r) { g->x += now[0] - s_wheel[i].x; g->y += now[1] - s_wheel[i].y; g->z += now[2] - s_wheel[i].z; }
+        s_wheel[i].x = now[0]; s_wheel[i].y = now[1]; s_wheel[i].z = now[2];
+        int own = rd32(r + 0x834u) == 0;
+        u32 since = s_wheel[i].since++;
+        if (since % (own ? e->every : e->others_every)) continue;
+        if (s_player && hypotf(now[0] - player(0), now[2] - player(2)) > DUST_FAR) continue;
+        if (hypotf((float)(s32)rd32(r + 0xA60u), (float)(s32)rd32(r + 0xA68u)) < SLOW * 4096.0f) continue;
+        if (!e->wheels) throw_up(r, effect, e, own, 0);
+        else { throw_up(r, effect, e, own, 1); throw_up(r, effect, e, own, -1); }
+    }
+}
+
+/* A piece at a matrix (rows x, y, z, place; world) into the room of the list; 0: full. */
+static int put(u32 file, u32 list, u32 pieces, u32 piece, u32 room, const s32 *m, const s32 *cam, u32 *at)
+{
+    u32 from = rd32(pieces + 8u * piece), size = rd32(pieces + 8u * piece + 4u) - from;
+    u8 *dst = sasr_ram_ptr(list + *at), *src = sasr_ram_ptr(list + from);
+    s32 view[12];
+    if (!dst || !src || *at + size + 60u > room) return 0;
+    const u32 open = 0x1711u, close[2] = { 0x12u, 1u };
+    memcpy(dst, &open, 4);
+    seen(m, cam, view);
+    memcpy(dst + 4, view, 48);
+    memcpy(dst + 52, src, size);
+    memcpy(dst + 52 + size, close, 8);
+    *at += size + 60u;
+    sasr_light_piece(file, piece, m);
+    return 1;
+}
+
 void sasr_track_objects(u32 file, u32 tick)
 {
     if (rd32(file + TOBJ_MARK) != TOBJ_MAGIC) return;
     u32 list = file + LIST_START, t = list + rd32(file + TOBJ_MARK + 4u);
     if (!sasr_is_ram(t) || rd32(t) != TOBJ_MAGIC) return;
-    if (s_file != file) { s_file = file; s_hot_tick = tick - 1u; memset(&s_chomp, 0, sizeof s_chomp); memset(&s_sun, 0, sizeof s_sun); memset(s_run, 0, sizeof s_run); s_view.since = 0; }
+    if (s_file != file) { s_file = file; s_hot_tick = tick - 1u; memset(&s_chomp, 0, sizeof s_chomp); memset(&s_sun, 0, sizeof s_sun); memset(s_run, 0, sizeof s_run); s_view.since = 0;
+        memset(s_grain, 0, sizeof s_grain); memset(s_wheel, 0, sizeof s_wheel); s_dust_tick = tick; }
     s_seen = tick;
+    if (tick - s_dust_tick > 8u) s_dust_tick = tick - 1u;
+    while (s_dust_tick != tick) dust_step(++s_dust_tick);
     s_table = t; s_first = t + 16u + 8u * rd32(t + 8u); s_objects = rd32(t + 12u);
     u32 room = rd32(t + 4u), npiece = rd32(t + 8u), nobj = rd32(t + 12u), pieces = t + 16u, first = pieces + 8u * npiece, at = 0;
     float rx, rz, card[9] = { 0 }, face[9];
-    s32 cam[12], view[12];
+    s32 cam[12];
     for (u32 i = 0; i < 12; i++) cam[i] = (s32)rd32(VIEW_MATRIX + 4u * i);
     card_axes(&rx, &rz);
     card[0] = rx; card[2] = rz; card[4] = 1; card[6] = -rz; card[8] = rx;
@@ -656,6 +792,25 @@ void sasr_track_objects(u32 file, u32 tick)
             m[0] = (s32)(sx * rx);        m[1] = 0;                       m[2] = (s32)(sx * rz);
             m[3] = (s32)(sy * lean * rx); m[4] = (s32)(sy * (1.0f + up)); m[5] = (s32)(sy * lean * rz);
             m[6] = (s32)(-sz * rz);       m[7] = 0;                       m[8] = (s32)(sz * rx);
+        } else if (kind == DUST) {
+            for (Grain *g = s_grain; g < s_grain + GRAINS; g++) {
+                if (g->effect != (u32)p[0]) continue;
+                const Effect *e = &k_dust[g->effect];
+                u32 count = (u32)p[1], half = (u32)p[2], look = g->age * count * (half ? 2u : 1u) / g->life;
+                if (half) { if ((look >= count) != (half == 2u)) continue; look %= count; }
+                if (g->effect == 8u) look = g->look % count;
+                Pose q;
+                s32 w[12];
+                memset(&q, 0, sizeof q);
+                float age = 255.0f * (float)g->age / (float)g->life, in = (float)e->in, out = (float)e->out;
+                float big = age < in ? e->from + (e->mid - e->from) * age / in : age < out ? e->mid : e->mid + (e->to - e->mid) * (age - out) / (255.0f - out);
+                q.high = g->size * big; q.wide = q.high * e->wide; q.deep = 1; q.roll = g->roll;
+                memcpy(w, m, sizeof w);
+                w[9] = (s32)(g->x * 4096.0f); w[10] = (s32)(g->y * 4096.0f); w[11] = (s32)(g->z * 4096.0f);
+                facing(&q, face, w);
+                if (piece + look >= npiece || !put(file, list, pieces, piece + look, room, w, cam, &at)) break;
+            }
+            continue;
         } else if (kind == PART) {      /* its own pose in the space of the object it hangs on */
             Pose b, q;
             u32 on = first + 4u * OBJ_WORDS * rd32(o + 108u);
@@ -699,17 +854,7 @@ void sasr_track_objects(u32 file, u32 tick)
         u32 flip = rd32(o + 172u);
         if (flip && rd32(o + 148u) != CHOMP) piece += tick / (flip >> 8) % (flip & 255u);
         if (piece >= npiece) continue;
-        u32 from = rd32(pieces + 8u * piece), size = rd32(pieces + 8u * piece + 4u) - from;
-        u8 *dst = sasr_ram_ptr(list + at), *src = sasr_ram_ptr(list + from);
-        if (!dst || !src || at + size + 60u > room) break;
-        const u32 open = 0x1711u, close[2] = { 0x12u, 1u };
-        memcpy(dst, &open, 4);
-        seen(m, cam, view);
-        memcpy(dst + 4, view, 48);
-        memcpy(dst + 52, src, size);
-        memcpy(dst + 52 + size, close, 8);
-        at += size + 60u;
-        sasr_light_piece(file, piece, m);
+        if (!put(file, list, pieces, piece, room, m, cam, &at)) break;
     }
     if (!at) { wr32(list, 0); at = 4u; }
     wr32(file + LIST_SIZE, at);

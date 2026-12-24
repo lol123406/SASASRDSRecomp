@@ -21,6 +21,8 @@ enum { DOPPLER = 1, FIXED = 2, INVERTED = 4 };
 #define SETTINGS 0x027E0064u            /* -> settings: +0x11F = effects volume, 0..10 */
 #define STAR 0xE8                       /* a racer that nothing stops runs into something */
 #define HITS 4096                       /* voices of hits: from this key on */
+#define ROLLS 8192                      /* and of the ground */
+#define TOP_SPEED 15.0f                 /* of racers, world units a step */
 
 typedef struct { u32 how, object, clip, falloff, flags, first, n; } Cue;
 typedef struct { float outer, mid, mid_volume, inner, volume; } Falloff;
@@ -37,6 +39,7 @@ static const u8 *s_values;
 static struct { float eye[3], side[3], ahead[3]; } s_ear;
 static struct { int key; float x, y, z; u32 falloff; } s_hit[8];
 static struct { u32 racer, object, tick; } s_contact[32];
+static struct { u32 racer, clip, playing, tick; } s_roll[8];       /* ground under the wheels */
 static struct { float level, still; s32 wait; } s_around;
 
 static s32 value(const Cue *c, u32 i)
@@ -55,6 +58,7 @@ void sasr_track_sounds_load(const char *name)
     memset(s_state, 0, sizeof s_state);
     memset(s_hit, 0, sizeof s_hit);
     memset(s_contact, 0, sizeof s_contact);
+    memset(s_roll, 0, sizeof s_roll);
     memset(&s_around, 0, sizeof s_around);
     sasr_fx_stop_all();
     snprintf(p, sizeof p, "/Expansions/%s.snd", name);
@@ -181,14 +185,47 @@ static void ambient(u32 i, const Cue *c, u32 steps, int key, int endless)
     else if (in) sasr_fx_start(key, (int)c->clip, vol, vol, 0);
 }
 
+/* A racer drives over ground that makes a sound. */
+void sasr_track_sounds_roll(u32 racer, u32 clip, u32 tick)
+{
+    u32 i = 0, old = 0;
+    for (; i < 8u && s_roll[i].racer != racer; i++) if (tick - s_roll[i].tick > tick - s_roll[old].tick) old = i;
+    if (i == 8u) i = old;
+    s_roll[i].racer = racer; s_roll[i].clip = clip; s_roll[i].tick = tick ? tick : 1u;
+    if (!s_ncue) sasr_track_sounds(tick);           /* a track without map objects has nothing else that calls it */
+}
+
+/* StartKartSurfaceSoundWhileRequested: its pitch climbs by 22 semitones up to the top speed; full volume from a third of that on. */
+static void rolling(u32 tick)
+{
+    for (u32 i = 0; i < 8u; i++) {
+        u32 r = s_roll[i].racer;
+        int key = ROLLS + (int)i, plays = sasr_fx_playing(key);
+        float left, right, v = 0;
+        int near = r && s_roll[i].tick && tick - s_roll[i].tick <= 2u;
+        if (near) {
+            v = hypotf((float)(s32)rd32(r + 0xA60u), (float)(s32)rd32(r + 0xA68u)) / 4096.0f / TOP_SPEED * 1408.0f;
+            Falloff f = k_falloff[rd32(r + 0x834u) == 0 ? OWN : OTHERS];
+            float quiet = v < 508.0f ? v / 508.0f : 1.0f;
+            f.volume *= quiet; f.mid_volume *= quiet;
+            near = heard((float)(s32)rd32(r + 4u) / 4096.0f, (float)(s32)rd32(r + 8u) / 4096.0f, (float)(s32)rd32(r + 12u) / 4096.0f, &f, &left, &right);
+        }
+        if (!near) { if (plays) sasr_fx_stop(key); continue; }
+        float pitch = v / 64.0f > 30.0f ? 30.0f : v / 64.0f;
+        if (plays && s_roll[i].playing == s_roll[i].clip) sasr_fx_move(key, left, right, pitch);
+        else if (sasr_fx_start(key, (int)s_roll[i].clip, left, right, pitch)) s_roll[i].playing = s_roll[i].clip;
+    }
+}
+
 void sasr_track_sounds(u32 tick)
 {
     u32 steps = tick - s_tick;
-    if (!s_ncue || !steps) return;
+    if (!steps) return;
     s_tick = tick;
     if (steps > 8u) steps = 1;
     if (!listen()) return;
     sasr_fx_tick();
+    rolling(tick);
     float l, r, at[3];
     for (u32 i = 0; i < s_ncue; i++) {
         const Cue *c = &s_cue[i];

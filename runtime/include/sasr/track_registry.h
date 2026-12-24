@@ -56,6 +56,7 @@ void sasr_track_objects(uint32_t file, uint32_t tick);
  * (1: it just was, 2: a star or the like).
  * Objects that give way when hit do so here. */
 enum { SASR_TOUCH_NONE, SASR_TOUCH_SPIN, SASR_TOUCH_SOLID, SASR_TOUCH_BUMP };
+void sasr_track_dust(uint32_t racer, uint32_t effect, uint32_t tick);   /* every update on ground that throws it up */
 int sasr_track_objects_touch(uint32_t racer, uint32_t tick, int proof, float *nx, float *nz);
 /* The camera stays where it was while the player's kart sinks: puts the kept eye and target there; 0: it is free. */
 int sasr_track_camera_held(int32_t *eye, int32_t *target);
@@ -66,6 +67,7 @@ int sasr_track_objects_carry(uint32_t racer, uint32_t tick, float *way, float *t
 void sasr_track_sounds_load(const char *name);
 void sasr_track_sounds(uint32_t tick);
 void sasr_track_sounds_touch(uint32_t object, uint32_t racer, uint32_t tick, int star);
+void sasr_track_sounds_roll(uint32_t racer, uint32_t clip, uint32_t tick);     /* every update on such ground */
 uint32_t sasr_track_objects_player(void);                       /* the player's racer; 0: none yet */
 int32_t sasr_track_object_step(uint32_t object, uint32_t tick); /* step of its motion; -1: gone, or waits */
 int32_t sasr_track_object_hit(uint32_t object, uint32_t tick);  /* steps since it was hit; -1: it was not */

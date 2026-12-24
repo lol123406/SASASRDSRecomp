@@ -65,7 +65,7 @@ def check_objects(data, name):
         at = 16 + 8 * npiece + mo.OBJECT * i
         behaviour, piece = struct.unpack_from('<2I', table, at)
         track, phase, hit, *_, owner = struct.unpack_from('<3I4iI', table, at + 80)
-        assert behaviour <= mo.TRAIL and (piece < npiece or piece == 0xFFFF) and owner <= i, name
+        assert behaviour <= mo.DUST and (piece < npiece or piece == 0xFFFF) and owner <= i, name
         assert hit & 15 <= mo.BOX and (hit >> 4 & 15) <= mo.CRUSH and hit >> 8 <= mo.GONE, name
         used += pieces[piece][1] - pieces[piece][0] + 60 if piece < npiece else 0
         ride, *_, first, n, corners = struct.unpack_from('<I3i3I', table, at + 120)
@@ -128,6 +128,10 @@ def check(mods, row):
     assert sum(e['type'] == track_en.sthash(b'ReplayCamera') for e in entities) == mk.mkds_cams.COUNT
     pad = (mods / 'Expansions' / (name + '.pad')).read_bytes()
     assert struct.unpack_from('<I', pad)[0] == int(row['boosts']) == (len(pad) - 4) // 44
+    gnd = (mods / 'Expansions' / (name + '.gnd')).read_bytes()
+    sorts = [struct.unpack_from('<2f2I', gnd, o) for o in range(8, len(gnd), 16)]
+    assert gnd[:4] == b'GRND' and struct.unpack_from('<I', gnd, 4)[0] == len(sorts) <= 16 and sorts[0] == (1, 1, 0, 0), name
+    assert all(0 < v <= 1 and 0 < g <= 1 and (n == 0 or n in mk.mkds_sounds.LOOPS) and d < 9 for v, g, n, d in sorts), name
     trk = dict(line.split(' ', 1) for line in (mods / 'Expansions' / (name + '.trk')).read_text().splitlines() if line[0] != '#')
     assert trk['music'].split()[0] in SONGS[mods], (name, trk['music'])
     fog = bytes.fromhex(trk.get('fog', ''))
