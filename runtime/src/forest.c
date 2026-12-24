@@ -132,6 +132,8 @@ typedef struct {
     u32 nuvx;
     s16 cur_obj;             /* object of the branch being flattened */
     s16 cur_node;            /* moving node of the branch being flattened, -1 = static */
+    s16 cur_face;            /* its Ctx.face index, -1 = it does not turn to the camera */
+    Arr face;
     u32 *tex_off;            /* resource offset of each texture (forest-relative, this forest only) */
     int tex_base;            /* first texture of this forest */
     int tree;
@@ -273,7 +275,9 @@ static void add_prim(Ctx *c, u32 po, u32 mi, const Aff *W, s16 lod, u8 entry, co
         P->mode = mode <= SASR_FO_ADDITIVE ? (u8)mode : SASR_FO_OPAQUE;
         P->aref = P->mode == SASR_FO_ALPHATEST ? 0.5f : P->mode >= SASR_FO_BLEND ? rf(r, mat + 0x14) : 0.0f;
         P->two_sided = cull == 2;
-        P->rgba[0] = (u8)(col >> 24); P->rgba[1] = (u8)(col >> 16); P->rgba[2] = (u8)(col >> 8); P->rgba[3] = (u8)col;
+        /* Tracks are drawn by STMatCentricRender: lighting off, vertex colours in place of the material's
+         * (GL_COLOR_MATERIAL). Icicle Valley has black materials under baked colours. */
+        if (rig || !(fl & 8)) { P->rgba[0] = (u8)(col >> 24); P->rgba[1] = (u8)(col >> 16); P->rgba[2] = (u8)(col >> 8); P->rgba[3] = (u8)col; }
         if (nt) {
             u32 st = r32(r, tl);
             u32 a = r->b + st;
@@ -296,7 +300,7 @@ static void add_prim(Ctx *c, u32 po, u32 mi, const Aff *W, s16 lod, u8 entry, co
     P->tree = (u8)c->tree; P->br = c->cur_branch; P->mi = (u16)mi;
     P->branch = branch;
     P->object = c->cur_obj;
-    P->node = c->cur_node;
+    P->node = c->cur_face >= 0 ? (s16)(-2 - c->cur_face) : c->cur_node;     /* -2 - face: until nnode is known */
     /* PrimitiveProperties byte 0: texture transform (SuRenderMaterial::Set loads its matrix). */
     u32 ti = r32(r, po + 0x60) & 0xFFu;
     P->uvx = -1;
@@ -502,6 +506,32 @@ int sasr_forest_bind(SasrForestModel *m, const u32 *hash, int n, float unit)
     return found;
 }
 
+/* A mesh branch that turns to the camera. Its card should lie across local Z; Sunshine Tour's PINATA lies
+ * across X, which the APK's own rule would show edge-on: that one is turned a quarter, to look as on the DS. */
+static s16 add_face(Ctx *c, u32 mo, const Aff *W)
+{
+    Rd *r = &c->r;
+    u32 so = r32(r, r32(r, r32(r, mo + 0x14)) + 0x98), n = r32(r, so + 0xC), stride = r16(r, so + 8);
+    if (r->bad || !n || n > 65536 || stride < 12) return -1;
+    const u8 *v = gptr(r, r32(r, so + 0x10), n * stride);
+    SasrFoFace *f = r->bad || c->face.n > 1000 ? NULL : arr_add(&c->face, 1);
+    if (!f) return -1;
+    float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+    for (u32 i = 0; i < n; i++) for (int k = 0; k < 3; k++) {
+        float p;
+        memcpy(&p, v + i * stride + 4 * k, 4);
+        lo[k] = fminf(lo[k], p); hi[k] = fmaxf(hi[k], p);
+    }
+    f->side = hi[0] - lo[0] < 0.25f * (hi[2] - lo[2]);
+    for (int k = 0; k < 3; k++) {
+        f->pos[k] = W->m[k][3];
+        f->scale[k] = sqrtf(W->m[0][k] * W->m[0][k] + W->m[1][k] * W->m[1][k] + W->m[2][k] * W->m[2][k]);
+    }
+    Aff inv = aff_inv(W);
+    memcpy(f->inv, inv.m, sizeof f->inv);
+    return (s16)(c->face.n - 1);
+}
+
 static void parse_tree(Ctx *c, u32 to)
 {
     Rd *r = &c->r;
@@ -585,6 +615,7 @@ static void parse_tree(Ctx *c, u32 to)
         c->cur_branch = (u16)i;
         c->cur_node = node0 >= 0 && ((SasrFoNode *)c->node.p)[node0 + (int)i].dyn ? (s16)(node0 + (int)i) : -1;
         if (hidden) continue;
+        c->cur_face = c->only_tree < 0 && (flags & 11) == 9 && c->cur_node < 0 ? add_face(c, r32(r, bo + 0x14), &W[i]) : -1;
         if (flags & 8) add_mesh(c, r32(r, bo + 0x14), &W[i], lod, (u8)entry, name);
         else if ((flags & 0x10) && lod_of[i] >= 0) {
             u32 n = c->lod.n ? ((SasrFoLod *)c->lod.p)[lod_of[i]].n : 0, el = r32(r, bo + 0x18);
@@ -674,6 +705,7 @@ static SasrForestModel *parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size, cons
     c.only_tree = only_tree;
     c.skin.esz = sizeof(SasrFoSkin);
     c.tex.esz = sizeof(SasrFoTex); c.vtx.esz = sizeof(SasrFoVtx); c.idx.esz = 2; c.prim.esz = sizeof(SasrFoPrim); c.lod.esz = sizeof(SasrFoLod); c.names.esz = 4; c.obj.esz = sizeof(SasrFoObject);
+    c.face.esz = sizeof(SasrFoFace); c.cur_face = -1;
     c.node.esz = sizeof(SasrFoNode); c.anim.esz = sizeof(SasrFoAnim); c.uvx.esz = sizeof(SasrFoUvx);
     /* Siff chunks: FORE payload = {count; {hash, names*, forest*, sig_off}[count]} (payload-relative). */
     int ok = 0;
@@ -704,6 +736,7 @@ static SasrForestModel *parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size, cons
     M->names = c.names.p; M->nnames = (int)c.names.n;
     M->obj = c.obj.p; M->nobj = (int)c.obj.n;
     M->node = c.node.p; M->nnode = (int)c.node.n;
+    M->face = c.face.p; M->nface = (int)c.face.n;
     M->anim = c.anim.p; M->nanim = (int)c.anim.n;
     M->uvx = c.uvx.p; M->nuvx = (int)c.uvx.n;
     if (ok && only_tree < 0) {
@@ -731,6 +764,7 @@ static SasrForestModel *parse(u8 *sif, u32 sif_size, u8 *sig, u32 sig_size, cons
         }
     }
     sweep_objects(M);
+    for (int i = 0; i < M->nprim; i++) if (M->prim[i].node < -1) M->prim[i].node = (s16)(M->nnode - 2 - M->prim[i].node);
     /* LOD switch centres: the middle of everything they switch. */
     for (int l = 0; l < M->nlod; l++) {
         float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
@@ -1006,6 +1040,28 @@ void sasr_forest_pose(const SasrForestModel *m, u32 ticks, float frac, float *de
     free(world);
 }
 
+void sasr_forest_face(const SasrForestModel *m, const float V[16], float *delta)
+{
+    float ax[3][3];                             /* the camera's right, up, back in world space */
+    for (int a = 0; a < 3; a++) {
+        float l = sqrtf(V[a] * V[a] + V[4 + a] * V[4 + a] + V[8 + a] * V[8 + a]);
+        for (int k = 0; k < 3; k++) ax[a][k] = l > 0.0f ? V[4 * k + a] / l : a == k ? 1.0f : 0.0f;
+    }
+    for (int i = 0; i < m->nface; i++) {
+        const SasrFoFace *f = &m->face[i];
+        Aff W, inv, d;
+        for (int k = 0; k < 3; k++) {
+            W.m[k][0] = (f->side ? -ax[2][k] : ax[0][k]) * f->scale[0];
+            W.m[k][1] = ax[1][k] * f->scale[1];
+            W.m[k][2] = (f->side ? ax[0][k] : ax[2][k]) * f->scale[2];
+            W.m[k][3] = f->pos[k];
+        }
+        memcpy(inv.m, f->inv, sizeof inv.m);
+        d = aff_mul(&W, &inv);
+        memcpy(delta + 12 * i, d.m, sizeof d.m);
+    }
+}
+
 /* Swept bounds of the moving objects: their primitives' boxes through the pose every 4 frames of
  * their tree's animation (the prop test in hle/hq_track.c compares DS props with them). */
 static void sweep_objects(SasrForestModel *M)
@@ -1069,7 +1125,7 @@ void sasr_forest_release(SasrForestModel *m)
 {
     if (!m || __atomic_sub_fetch(&m->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
     free(m->tex); free(m->vtx); free(m->idx); free(m->prim); free(m->lod); free(m->names); free(m->obj);
-    free(m->node); free(m->anim); free(m->uvx); free(m->vol); free(m->vis);
+    free(m->node); free(m->face); free(m->anim); free(m->uvx); free(m->vol); free(m->vis);
     free(m->skin); free(m->br_hash); free(m->br_parent); free(m->br_world); free(m->bone);
     free(m->sif); free(m->sig);
     free(m);

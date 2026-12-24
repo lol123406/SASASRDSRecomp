@@ -97,7 +97,7 @@ static void clusters_free(void) { free(s_cl); free(s_cl_of); s_cl = NULL; s_cl_o
 
 static u16 *s_order;         /* primitive draw list */
 static float *s_key;
-static float *s_delta;       /* 12 per node: pose of s_pose_ticks */
+static float *s_delta;       /* 12 per node: pose of s_pose_ticks; then 12 per face, this view's */
 static float *s_node_mvp;    /* 16 per node, valid where s_node_stamp == s_stamp */
 static u32 *s_node_stamp, s_stamp, s_pose_ticks;
 static float s_pose_frac, s_uv_frac;
@@ -364,10 +364,11 @@ static void upload(SasrForestModel *m)
     s_tex_wrap = calloc((size_t)(s_ntex ? s_ntex : 1), 1);
     s_order = malloc(sizeof(u16) * (size_t)m->nprim);
     s_key = malloc(sizeof(float) * (size_t)m->nprim);
-    if (m->nnode) {
-        s_delta = calloc((size_t)m->nnode * 12u, sizeof(float));
-        s_node_mvp = malloc(sizeof(float) * 16u * (size_t)m->nnode);
-        s_node_stamp = calloc((size_t)m->nnode, sizeof(u32));
+    int nmove = m->nnode + m->nface;
+    if (nmove) {
+        s_delta = calloc((size_t)nmove * 12u, sizeof(float));
+        s_node_mvp = malloc(sizeof(float) * 16u * (size_t)nmove);
+        s_node_stamp = calloc((size_t)nmove, sizeof(u32));
         if (!s_delta || !s_node_mvp || !s_node_stamp) {
             free(s_delta); free(s_node_mvp); free(s_node_stamp);
             s_delta = NULL; s_node_mvp = NULL; s_node_stamp = NULL;
@@ -475,8 +476,9 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight 
     }
     float cam[3];
     camera_pos(n->world_to_view, cam);
-    int anim = m->nnode && s_delta;
-    if (anim && (!s_posed || n->anim_ticks != s_pose_ticks || n->anim_frac != s_pose_frac)) {
+    int anim = s_delta != NULL;
+    if (anim && m->nface) sasr_forest_face(m, n->world_to_view, s_delta + 12 * m->nnode);
+    if (anim && m->nnode && (!s_posed || n->anim_ticks != s_pose_ticks || n->anim_frac != s_pose_frac)) {
         sasr_forest_pose(m, n->anim_ticks, n->anim_frac, s_delta);
         s_pose_ticks = n->anim_ticks; s_pose_frac = n->anim_frac; s_posed = 1;
     }
@@ -484,7 +486,7 @@ int hqd_draw(const SasrGxNative *n, int translucent, float wmin, const HqdLight 
         sasr_forest_uv(m, n->anim_ticks, n->anim_frac, s_uv);
         s_uv_ticks = n->anim_ticks; s_uv_frac = n->anim_frac; s_uv_set = 1;
     }
-    if (anim && !++s_stamp) { memset(s_node_stamp, 0, sizeof(u32) * (size_t)m->nnode); s_stamp = 1; }
+    if (anim && !++s_stamp) { memset(s_node_stamp, 0, sizeof(u32) * (size_t)(m->nnode + m->nface)); s_stamp = 1; }
     float reach[3][4], span[3] = { 0 };         /* world -> v_sh, and how much it changes over a world unit */
     if (var == HQD_SHADOW) {
         float vw = (float)(n->vp[2] - n->vp[0] + 1), vh = (float)(n->vp[3] - n->vp[1] + 1);

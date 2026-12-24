@@ -40,7 +40,8 @@ typedef struct {
     u8 tree;
     const char *branch;     /* branch name (inside the sif buffer), "" when none */
     s16 object;             /* SasrForestModel.obj index, -1 = scene geometry */
-    s16 node;               /* SasrForestModel.node moving it (its branch or one above animates), -1 = static */
+    s16 node;               /* SasrForestModel.node moving it (its branch or one above animates), -1 = static;
+                               nnode + i = SasrForestModel.face i */
     s16 uvx;                /* SasrForestModel.uvx transforming its texture coordinates, -1 = none */
     u16 br, mi;             /* branch in its tree, place in that branch's mesh (the visibility lists' names) */
 } SasrFoPrim;
@@ -84,6 +85,14 @@ typedef struct { float lo[3], hi[3], slo[3], shi[3]; u8 moving; } SasrFoObject;
  * inside it. Course pieces exist twice (detailed, and coarse for far away): the lists pick which. */
 typedef struct { float m[3][3], c[3], ext[3]; } SasrFoVol;  /* inside: |m[a] . (p - c)| <= ext[a] */
 
+/* A branch that turns to the camera (SuBranch flags & 3 == 1, SuRenderInstance::DoCamFacing): it keeps its
+ * place and scale and takes the camera's axes. Icicle Valley's SNOWY1-4, Sunshine Tour's PINATA. */
+typedef struct {
+    float pos[3], scale[3];
+    float inv[12];          /* default world^-1 */
+    u8 side;                /* the card lies across local X, not Z */
+} SasrFoFace;
+
 #define SASR_FO_MAX_LOD 8
 typedef struct {
     float centre[3];        /* world centre of everything it switches */
@@ -108,6 +117,7 @@ typedef struct SasrForestModel {
                                the APK kept under its name matches exactly (hle/hq_track.c) */
     float bmin[3], bmax[3];
     SasrFoNode *node; int nnode;
+    SasrFoFace *face; int nface;
     SasrFoAnim *anim; int nanim;
     SasrFoUvx *uvx; int nuvx;
     int uvx_anim;           /* some uvx animates */
@@ -141,6 +151,8 @@ int sasr_forest_bind(SasrForestModel *m, const u32 *hash, int n, float unit);
  * counted): writes 12 floats per node (delta matrix, 3x4 row-major, column vectors), only for nodes
  * with dyn set. */
 void sasr_forest_pose(const SasrForestModel *m, u32 ticks, float frac, float *delta);
+/* The same for the branches that turn to the camera (12 floats per face). view: SasrGxNative.world_to_view. */
+void sasr_forest_face(const SasrForestModel *m, const float view[16], float *delta);
 /* Texture matrices at the same time: 6 floats per uvx, u' = o[0] u + o[1] v + o[2],
  * v' = o[3] u + o[4] v + o[5]. */
 void sasr_forest_uv(const SasrForestModel *m, u32 ticks, float frac, float *mtx);

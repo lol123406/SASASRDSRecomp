@@ -100,7 +100,7 @@ inverse bind matrices.
 
 **SuRenderMaterial** (`SuRenderMaterial::Set`, Ghidra 0x1aff0c; `forest.py` Material):
 - `+4` flags: 0x10 = **self-illuminated** (lighting off; colour = material colour × vertex colour). Otherwise it is lit
-  with the fixed-function lights (`SuRenderPrimitive::SetupHWLights`).
+  with the fixed-function lights (`SuRenderPrimitive::SetupHWLights`); tracks are drawn unlit, see "Camera facing and lit materials".
 - `+0x10` mode:
   - 0 opaque.
   - 1 alpha test ≥ 0.5.
@@ -127,7 +127,7 @@ inverse bind matrices.
 - `racers/<name>.sif` has three trees: 0 = kart + driver (`lod_static` car, `lod_skin` driver with about 13 bones,
   wheels), 1 = the driver standing (Super Sonic etc., about 21 bones), 2 = an effect (star flash).
 - Sonic: LOD 0/1/2 = 930/506/369 triangles; textures up to 256².
-- Still to map: the DS racer model and its animation states.
+- Animation: the DS joints drive the APK mesh (see "Runtime: racers").
 
 ## Tracks
 **Coordinates are DS world space.** APK render vertices are DS fx32 world positions / 4096, with no transform. About
@@ -213,8 +213,7 @@ slabs on Treetops, a wall in front of Shibuya's shops). From `VisManager` (Ghidr
      animation (and >= 25% in those boxes). True duplicates 0.62-0.99, wrong-model tests at most 0.20.
    Branch names: `g_*`, `lodGroup#`, `lod#`, `group#` are exporter containers; any other name is an object
    (Anim_Tree_#, TURRET#, CLAW_#, chand#, ...). Kept: props the APK lacks (flames, light quads) and tiny props.
-4. Materials: modes above (done), texture matrices (done, 4c). Still open: the lit path's light setup
-   (`SetupHWLights`) vs the DS light vectors.
+4. Materials: modes above (done), texture matrices (done, 4c), camera facing and lit materials (done, below).
 4b. Branch animation (done, see Animation): `forest.c` keeps one node per branch of each animated tree (default local
    pose, default world and its inverse, channel offsets checked at load); prims under a moving branch carry its node.
    `sasr_forest_pose(ticks)` gives delta = animated world · default world⁻¹ per node; `hq_draw.c` draws those prims
@@ -225,7 +224,17 @@ slabs on Treetops, a wall in front of Shibuya's shops). From `VisManager` (Ghidr
    (`SasrFoUvx`, defaults + channel offsets), primitives carry theirs (`SasrFoPrim.uvx`); `sasr_forest_uv(ticks)`
    gives a 2x3 UV matrix each, `hq_draw.c` evaluates them once per tick and sets u_uvs/u_uvt per primitive (vertex
    shader). 16 tracks: 247 primitives, 220 of them animated; C equals the Python decoder (≤ 5e-6).
-5. Racers: skinning + mapping the DS racer's pose/animation onto the APK skeleton (bone names Pelvis/Spine/…).
+5. Racers (done, see "Runtime: racers").
+
+## Camera facing and lit materials (2026-12-23)
+- **Camera facing** (`SuRenderInstance::DoCamFacing`): branch `flags & 3 == 1` keeps its position and scale and takes the
+  camera's axes (X right, Y up, Z back). Used only by Icicle Valley `SNOWY1-4` and `PINATA` in Sunshine Tour `_low`, whose
+  card lies across local X (`SasrFoFace.side`: X = -back, Z = right, matches the DS picture). Type 2 (axis-locked) exists in
+  the code but no used track has it. `forest.c` `add_face`/`sasr_forest_face`; `hq_draw.c` recomputes them per draw, so
+  the in-between 120 fps pictures get their own.
+- **Lit materials**: `STTrack::Render` ends in `STMatCentricRender::EndRender_Internal`: GL lighting off, GL_COLOR_MATERIAL
+  on, so vertex colours replace the material colour, and no track file has lights (only `racers/carlights.sif`). `forest.c`
+  therefore ignores the material colour on tracks when the stream has vertex colours. Racers use the DS lights.
 
 ## Runtime: racers (2026-12-23)
 The APK kept the DS node names (STHash), rest pose and world units, so an APK racer is skinned to the **DS nodes with the

@@ -11,3 +11,17 @@ entry 0x020F9880   # bl from glue
 entry 0x020F32E4   # code pointer in glue literal pool (0x02060B74); first runtime miss
 # Not seeds: 0x020EF0E4, 0x020F11E4, 0x020F9DCC, 0x020F9F4C are also referenced from glue literal pools
 # but decode to garbage after a few instructions (data tables handed to the decoder, most likely).
+
+# The game's aligned memory copies (forward 0x020D5354, backward 0x020D5644): dsd ends both at the
+# branch to their unrolled loops (one per alignment), used above 8 bytes. Without them time trials
+# stopped at 0x020D53F8 while loading (found 2026-12-23).
+region 0x020D53F8 0x020D5644 arm
+entry 0x020D53F8
+entry 0x020D5434
+entry 0x020D54CC
+entry 0x020D5564
+region 0x020D5700 0x020D5958 arm
+entry 0x020D5700
+entry 0x020D573C
+entry 0x020D57D8
+entry 0x020D5874
