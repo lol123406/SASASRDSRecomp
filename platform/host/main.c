@@ -29,6 +29,7 @@
 #include "sasr/hq.h"
 #include "sasr/scene_light.h"
 #include "sasr/shiny.h"
+#include "sasr/net.h"
 #include "win_gl.h"
 #include "audio_win.h"
 #include "sasr/sound.h"
@@ -350,6 +351,8 @@ int main(int argc, char **argv)
     signal(SIGILL, on_crash);
     signal(SIGFPE, on_crash);
     const char *path = NULL, *wav = NULL, *mods = NULL, *portdata = NULL, *save = NULL, *cfg = NULL, *apk = NULL, *lightdir = NULL;
+    const char *netcfg = NULL, *netpeers[8];
+    int n_netpeers = 0, netport = 0, netid = 0;
     int light = -1, shiny = -1, night = 0, bloom = -1, msaa = -1, aniso = -1, res3d = 0;
     int audio = 1, hq_mask = -1, fps120 = -1;
     for (int i = 1; i < argc; i++) {
@@ -444,6 +447,13 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-save") && i + 1 < argc) save = argv[++i];
         else if (!strcmp(argv[i], "-nosave")) save = "";
         else if (!strcmp(argv[i], "-cfg") && i + 1 < argc) cfg = argv[++i];   /* port settings file */
+        /* Local multiplayer (sasr/net.h): -netcfg FILE (MAC, port, peers; default: a random MAC each
+         * run), -netpeer HOST[:PORT] (repeatable), -netport N (discovery port), -netid N (second
+         * instance on one PC: a different MAC). */
+        else if (!strcmp(argv[i], "-netcfg") && i + 1 < argc) netcfg = argv[++i];
+        else if (!strcmp(argv[i], "-netpeer") && i + 1 < argc) { if (n_netpeers < 8) netpeers[n_netpeers++] = argv[++i]; else i++; }
+        else if (!strcmp(argv[i], "-netport") && i + 1 < argc) netport = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-netid") && i + 1 < argc) netid = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-nocfg")) cfg = "";
         else if (!strcmp(argv[i], "-apk") && i + 1 < argc) apk = argv[++i];
         else if (!strcmp(argv[i], "-noapk")) apk = "";
@@ -579,6 +589,10 @@ int main(int argc, char **argv)
     else if (s_gl && s_gl_visible && audio && s_throttle) { sasr_audio_config(48000, 2400); sasr_host_audio_open(48000); }
     g_sasr_platform.vblank = on_vblank;
     s_t0 = clock();
+    sasr_net_load(netcfg);
+    if (netid) sasr_net_set_mac_salt((u32)netid * 0x010101u);
+    if (netport > 0) sasr_net_set_port((u16)netport);
+    for (int i = 0; i < n_netpeers; i++) sasr_net_add_peer(netpeers[i]);
     Cpu *c = sasr_boot(rom, (size_t)size);
     sasr_run(c);
     return 0;

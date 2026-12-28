@@ -4,6 +4,7 @@
 #include "sasr/sound.h"
 #include "sasr/save.h"
 #include "sasr/frame_tick.h"
+#include "sasr/net.h"
 
 #define NEVER (~(u64)0)
 
@@ -57,6 +58,7 @@ static void on_line(void)
     }
     IO16(0x004) = stat;
     IO16(0x006) = (u16)s_line;
+    if (g_sasr_wm7_active) sasr_wm7_tick(s_line);   /* wireless service (wm7.c) */
     sasr_sched(EV_HBLANK, s_line_start + 1606u);
     s_when[EV_LINE] = s_line_start + SASR_CYCLES_PER_LINE;
 }

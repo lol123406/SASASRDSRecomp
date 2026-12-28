@@ -5,6 +5,7 @@
 #include <time.h>
 #include "sasr/runtime.h"
 #include "sasr/sound.h"
+#include "sasr/net.h"
 
 void sasr_trace_dump(int n);
 static void fw_build(void);
@@ -34,6 +35,7 @@ void sasr_arm7_reset(void)
     wr32(0x027FFF8Cu, 0xFFFFFFFEu);
     fw_build();
     sasr_snd_reset();
+    sasr_wm7_reset();
 }
 
 void sasr_arm7_ipcsync(u32 arm9_out, int irq)
@@ -304,6 +306,7 @@ void sasr_arm7_fifo_recv(u32 word)
     case TAG_RTC: rtc_request(data); return;
     case 6: tp_request(data); return;
     case 7: sasr_snd_fifo(data); return;
+    case 10: sasr_wm7_command(data); return;   /* wireless (wm7.c) */
     case 11: card_request(data); return;
     default: break;
     }
@@ -315,6 +318,9 @@ void sasr_arm7_fifo_recv(u32 word)
 
 void sasr_arm7_vblank(void)
 {
+    /* HW_VBLANK_COUNT_BUF: the ARM7 counts VBlanks here (OS_GetVBlankCount); the game's scripts
+     * time things with it (native n11_2: the multiplayer "START IN" countdown). */
+    wr32(0x027FFC3Cu, rd32(0x027FFC3Cu) + 1u);
     /* ARM7-only buttons, NitroSDK HW_BUTTON_XY_BUF layout: the ARM9's PAD_Read ORs this word with
      * KEYINPUT, so X / Y / DEBUG sit at bits 10 / 11 / 13 (active low, EXTKEYIN << 10) and bit 15
      * is the "lid closed" flag (PAD_DetectFold). Bits 0-9 must stay 0. */

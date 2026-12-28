@@ -85,6 +85,8 @@ add_library(sasr_runtime STATIC
   runtime/src/video/raster3d.c
   runtime/src/video/texture.c
   runtime/src/arm7hle.c
+  runtime/src/wm7.c
+  runtime/src/net_udp.c
   runtime/src/save.c
   runtime/src/sound/snd_driver.c
   runtime/src/sound/snd_hw.c
@@ -123,6 +125,9 @@ add_library(sasr_runtime STATIC
   runtime/src/touchpad.c
   runtime/src/portcfg.c)
 target_include_directories(sasr_runtime PUBLIC runtime/include)
+if(WIN32)
+  target_link_libraries(sasr_runtime PUBLIC ws2_32)   # wm7.c / net_udp.c (local multiplayer)
+endif()
 target_compile_options(sasr_runtime PRIVATE ${SASR_WARN} -fwrapv)
 target_include_directories(sasr_runtime PRIVATE third_party/minimp3)
 # Vendored decoder (official APK music): compiled as is, without the project's warnings.

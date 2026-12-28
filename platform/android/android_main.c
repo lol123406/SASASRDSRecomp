@@ -66,6 +66,7 @@
 #include "sasr/shiny.h"
 #include "sasr/portcfg.h"
 #include "sasr/analog.h"
+#include "sasr/net.h"
 #include "audio_sles.h"
 #include "crash_report.h"
 #include "storage.h"
@@ -549,6 +550,68 @@ static void core_keeper_start(void)
     if (!pthread_create(&t, NULL, core_keeper, NULL)) SLOG_I("cpuquiet kernel: keeping a second core online");
 }
 
+static jobject call_obj(JNIEnv *env, jobject o, const char *name, const char *sig);
+
+/* Local multiplayer: a Wi-Fi multicast lock while the wireless service runs, so LAN broadcasts
+ * (game beacons) reach the app on devices that filter them. The game thread only records the
+ * wish; the glue thread (attached to the VM, net_lock_poll) makes the JNI calls: JNI from the game
+ * thread crashed (SIGSEGV on attach/call there, Odin 3). */
+static volatile int s_net_lock_want, s_net_lock_have;
+static void net_power(int on) { __atomic_store_n(&s_net_lock_want, on, __ATOMIC_RELEASE); }
+
+static void net_lock_poll(JNIEnv *env)
+{
+    static jobject lock;
+    static int failed;
+    int want = __atomic_load_n(&s_net_lock_want, __ATOMIC_ACQUIRE);
+    if (want == s_net_lock_have || failed) return;
+    ANativeActivity *a = s_app->activity;
+    if ((*env)->PushLocalFrame(env, 16) != 0) { (*env)->ExceptionClear(env); return; }
+    if (!lock) {
+        jobject app = call_obj(env, a->clazz, "getApplicationContext", "()Landroid/content/Context;");
+        jclass cc = app ? (*env)->GetObjectClass(env, app) : NULL;
+        jmethodID gs = cc ? (*env)->GetMethodID(env, cc, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;") : NULL;
+        jobject wifi = gs ? (*env)->CallObjectMethod(env, app, gs, (*env)->NewStringUTF(env, "wifi")) : NULL;
+        if (wifi && !(*env)->ExceptionCheck(env)) {
+            jclass wc = (*env)->GetObjectClass(env, wifi);
+            jmethodID cm = (*env)->GetMethodID(env, wc, "createMulticastLock", "(Ljava/lang/String;)Landroid/net/wifi/WifiManager$MulticastLock;");
+            jobject l = cm ? (*env)->CallObjectMethod(env, wifi, cm, (*env)->NewStringUTF(env, "sasr-multiplayer")) : NULL;
+            if (l && !(*env)->ExceptionCheck(env)) {
+                jclass lc = (*env)->GetObjectClass(env, l);
+                jmethodID rc = (*env)->GetMethodID(env, lc, "setReferenceCounted", "(Z)V");
+                if (rc) (*env)->CallVoidMethod(env, l, rc, JNI_FALSE);
+                lock = (*env)->NewGlobalRef(env, l);
+            }
+        }
+    }
+    if (lock && !(*env)->ExceptionCheck(env)) {
+        jclass lc = (*env)->GetObjectClass(env, lock);
+        jmethodID m = (*env)->GetMethodID(env, lc, want ? "acquire" : "release", "()V");
+        if (m) (*env)->CallVoidMethod(env, lock, m);
+    }
+    if ((*env)->ExceptionCheck(env) || !lock) {
+        (*env)->ExceptionClear(env);
+        failed = 1;
+        SLOG_W("net: no Wi-Fi multicast lock (LAN games may not be found on this device; peer addresses still work)");
+    } else {
+        s_net_lock_have = want;
+        SLOG_I("net: Wi-Fi multicast lock %s", want ? "held" : "released");
+    }
+    (*env)->PopLocalFrame(env, NULL);
+}
+
+static void net_setup(const char *dir)
+{
+    char path[512], v[PROP_VALUE_MAX] = { 0 };
+    snprintf(path, sizeof path, "%s/network.txt", dir);
+    sasr_net_load(path);
+    if (__system_property_get("debug.sasr.netpeer", v) > 0) {      /* comma separated, for tests */
+        for (char *t = strtok(v, ","); t; t = strtok(NULL, ",")) sasr_net_add_peer(t);
+    }
+    if (prop_int("debug.sasr.netlock", 1)) g_sasr_net_power = net_power;
+    g_sasr_wm7_trace = prop_int("debug.sasr.wm7trace", 0);   /* 0 = no multicast lock (tests) */
+}
+
 static void *game_main(void *arg)
 {
     (void)arg;
@@ -806,6 +869,7 @@ static void start_game(void)
         return;
     }
     s_game_started = 1;
+    net_setup(dir);
     if (prop_int("debug.sasr.audio", 1)) {
         int lat_ms = prop_int("debug.sasr.audiolat", 40);
         if (lat_ms < 10) lat_ms = 10;
@@ -1244,5 +1308,10 @@ void android_main(struct android_app *app)
         render_if_pending();
         cutout_poll();
         display_poll();
+        if (s_net_lock_want != s_net_lock_have) {
+            ANativeActivity *na = app->activity;
+            if (s_main_env || (*na->vm)->AttachCurrentThread(na->vm, &s_main_env, NULL) == 0) net_lock_poll(s_main_env);
+            else s_main_env = NULL;
+        }
     }
 }
