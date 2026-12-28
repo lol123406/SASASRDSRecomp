@@ -79,6 +79,8 @@ Each section names its source doc, so details can be checked there before relyin
 - Adreno reserves `layout` as an identifier in GLSL ES 1.00.
 - MSAA: `GL_EXT_multisampled_render_to_texture` on Adreno and Mali (up to 4x, resolved in tile memory). After changing a renderbuffer's sample count attach it again: the Adreno 740 otherwise
   reports 0x8D56 (incomplete multisample). Tegra 4: only `GL_NV_framebuffer_multisample` + `_blit`, and its GPU has no room for it at 720p; its anisotropic limit is 8x.
+- 3D resolution (VIDEO SETTINGS, `video.res3d`, `debug.sasr.res3d` 1/2/4): full = the window height, half, quarter, never below the DS 192 lines. Old GPUs on 1440p screens
+  need it: Adreno 330 (LG G3) spends 28-31 ms per race frame at 2560x1440, 15-20 ms at half. Changing it remakes the 3D targets at the next list (no blank frame).
 - `adb install -g` fails on the Shield (Android 4.4: "Unknown option: -g"): install there without it, and check the result line.
 - Choose feature defaults per **GPU family from GL_VENDOR/GL_RENDERER**, never by device name. Keep a `debug.<proj>.*` system-property override per feature. Families: tegra / mali / adreno / powervr / generic.
 - A separate GL submission thread gained +24% (Shield), +19% (Adreno 740) and +54% (Mali-G57) in MC3.

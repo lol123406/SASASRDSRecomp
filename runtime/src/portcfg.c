@@ -15,6 +15,7 @@ _Static_assert(SASR_CFG_HQ + SASR_HQ_COUNT <= SASR_CFG_HQ_AVAIL, "APK switch ids
 _Static_assert(SASR_CFG_HQ_AVAIL + SASR_HQ_COUNT <= SASR_CFG_PAD, "APK availability ids run into the controller map");
 _Static_assert(SASR_CFG_PAD + SASR_PAD_COUNT <= SASR_CFG_ANALOG, "controller map ids run into the analog controls");
 _Static_assert(SASR_CFG_ANALOG + SASR_AN_COUNT <= SASR_CFG_TOUCH, "analog control ids run into the touch controls");
+_Static_assert(SASR_CFG_TOUCH + SASR_TC_COUNT <= SASR_CFG_VIDEO2, "touch control ids run into the second video range");
 
 static const struct { const char *key; int count, def; } k_vid[SASR_VID_COUNT] = {
     [SASR_VID_FIDELITY]   = { "video.fidelity",   2, 0 },
@@ -81,6 +82,12 @@ static const struct { const char *key; int count, def; } k_tc[SASR_TC_COUNT] = {
 };
 static volatile int s_tc[SASR_TC_COUNT] = { 0, 1 };
 
+/* Second video range (sasr/portcfg.h SASR_CFG_VIDEO2) */
+static const struct { const char *key; int count, def; } k_v2[SASR_V2_COUNT] = {
+    [SASR_V2_RES3D] = { "video.res3d", 3, 0 },
+};
+static int s_v2[SASR_V2_COUNT] = { 0 };
+
 /* Defaults until sasr_portcfg_load (headless tools may never call it). */
 static int s_vid[SASR_VID_COUNT] = { 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0 };
 static u8 s_pad[SASR_PAD_COUNT];
@@ -109,6 +116,7 @@ void sasr_portcfg_defaults(int group)
 {
     if (group == 0) {
         for (int i = 0; i < SASR_VID_COUNT; i++) s_vid[i] = k_vid[i].def;
+        for (int i = 0; i < SASR_V2_COUNT; i++) s_v2[i] = k_v2[i].def;
         apply_video();
     } else if (group == 2) {
         for (int i = 0; i < SASR_HQ_COUNT; i++) s_hq[i] = 1;
@@ -135,6 +143,8 @@ static void parse_line(char *line)
     if (!strcmp(k, "video.fps120")) { s_vid[SASR_VID_FPS] = 1 + clampv(atoi(v), 2); return; }    /* before 30 fps: 0 60, 1 120 */
     for (int i = 0; i < SASR_VID_COUNT; i++)
         if (!strcmp(k, k_vid[i].key)) { s_vid[i] = clampv(atoi(v), k_vid[i].count); return; }
+    for (int i = 0; i < SASR_V2_COUNT; i++)
+        if (!strcmp(k, k_v2[i].key)) { s_v2[i] = clampv(atoi(v), k_v2[i].count); return; }
     for (int i = 0; i < SASR_HQ_COUNT; i++)
         if (!strcmp(k, k_hq_key[i])) { s_hq[i] = clampv(atoi(v), 2); return; }
     for (int i = 0; i < SASR_AN_COUNT; i++)
@@ -152,6 +162,7 @@ static void parse_line(char *line)
 void sasr_portcfg_load(const char *path)
 {
     for (int i = 0; i < SASR_VID_COUNT; i++) s_vid[i] = k_vid[i].def;
+    for (int i = 0; i < SASR_V2_COUNT; i++) s_v2[i] = k_v2[i].def;
     for (int i = 0; i < SASR_HQ_COUNT; i++) s_hq[i] = 1;
     for (int i = 0; i < SASR_AN_COUNT; i++) s_an[i] = k_an[i].def;
     for (int i = 0; i < SASR_TC_COUNT; i++) s_tc[i] = k_tc[i].def;
@@ -183,6 +194,8 @@ int sasr_portcfg_save(void)
     fprintf(f, "# SASR port settings (written by the game's settings screens; safe to edit)\n");
     fprintf(f, "# video: fidelity 0-1, wide3d 0-1, hud_edges 0-1, map_native 0-1, map_follow 0-1, map_size 0-2, lighting 0-2, shadow_racers 0-1, shadow_track 0-1, reflections 0-1, refl_filter 0-1, mood 0-1, bloom 0-1, fps 0-2 (races: 30, 60, 120 on 120 Hz displays), msaa 0-2 (off, 2x, 4x), aniso 0-4 (off, 2x, 4x, 8x, 16x)\n");
     for (int i = 0; i < SASR_VID_COUNT; i++) fprintf(f, "%s = %d\n", k_vid[i].key, sasr_portcfg_get(i));
+    fprintf(f, "# res3d 0-2: 3D picture size full, half, quarter\n");
+    for (int i = 0; i < SASR_V2_COUNT; i++) fprintf(f, "%s = %d\n", k_v2[i].key, s_v2[i]);
     fprintf(f, "# official Android APK assets next to the ROM: 0 DS, 1 APK (used only when the APK is found)\n");
     for (int i = 0; i < SASR_HQ_COUNT; i++) fprintf(f, "%s = %d\n", k_hq_key[i], s_hq[i]);
     fprintf(f, "# controller: none a b x y l r start select up down left right\n");
@@ -201,6 +214,7 @@ int sasr_portcfg_save(void)
 int sasr_portcfg_count(int id)
 {
     if (id >= 0 && id < SASR_VID_COUNT) return k_vid[id].count;
+    if (id >= SASR_CFG_VIDEO2 && id < SASR_CFG_VIDEO2 + SASR_V2_COUNT) return k_v2[id - SASR_CFG_VIDEO2].count;
     if (id >= SASR_CFG_ANALOG && id < SASR_CFG_ANALOG + SASR_AN_COUNT) return k_an[id - SASR_CFG_ANALOG].count;
     if (id >= SASR_CFG_TOUCH && id < SASR_CFG_TOUCH + SASR_TC_COUNT) return k_tc[id - SASR_CFG_TOUCH].count;
     if (id >= SASR_CFG_HQ && id < SASR_CFG_HQ + SASR_HQ_COUNT) return 2;
@@ -214,6 +228,7 @@ int sasr_portcfg_get(int id)
     ensure_pad();
     if (id == SASR_VID_FIDELITY) return sasr_fidelity_level();   /* also set by debug options */
     if (id >= 0 && id < SASR_VID_COUNT) return s_vid[id];
+    if (id >= SASR_CFG_VIDEO2 && id < SASR_CFG_VIDEO2 + SASR_V2_COUNT) return s_v2[id - SASR_CFG_VIDEO2];
     if (id >= SASR_CFG_ANALOG && id < SASR_CFG_ANALOG + SASR_AN_COUNT) return s_an[id - SASR_CFG_ANALOG];
     if (id >= SASR_CFG_TOUCH && id < SASR_CFG_TOUCH + SASR_TC_COUNT) return s_tc[id - SASR_CFG_TOUCH];
     if (id >= SASR_CFG_HQ && id < SASR_CFG_HQ + SASR_HQ_COUNT) return s_hq[id - SASR_CFG_HQ];
@@ -229,6 +244,11 @@ int sasr_portcfg_set(int id, int value)
         s_vid[id] = clampv(value, k_vid[id].count);
         apply_video();
         return s_vid[id];
+    }
+    if (id >= SASR_CFG_VIDEO2 && id < SASR_CFG_VIDEO2 + SASR_V2_COUNT) {
+        s_v2[id - SASR_CFG_VIDEO2] = clampv(value, k_v2[id - SASR_CFG_VIDEO2].count);
+        apply_video();
+        return s_v2[id - SASR_CFG_VIDEO2];
     }
     if (id >= SASR_CFG_ANALOG && id < SASR_CFG_ANALOG + SASR_AN_COUNT)
         return s_an[id - SASR_CFG_ANALOG] = clampv(value, k_an[id - SASR_CFG_ANALOG].count);

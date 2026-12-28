@@ -20,6 +20,7 @@ void sasr_glr_apply_settings(void)
     int aa = sasr_portcfg_get(SASR_VID_MSAA), af = sasr_portcfg_get(SASR_VID_ANISO);
     g_sasr_glr_msaa = aa > 0 ? 1 << aa : 0;
     g_sasr_glr_aniso = af > 0 ? 1 << af : 0;
+    g_sasr_glr_res3d = 1 << sasr_portcfg_get(SASR_CFG_VIDEO2 + SASR_V2_RES3D);    /* 1, 2, 4 */
     g_sasr_light_level = sasr_portcfg_get(SASR_VID_LIGHTING);
     g_sasr_light_night = sasr_portcfg_get(SASR_VID_MOOD);
     g_sasr_bloom = sasr_portcfg_get(SASR_VID_BLOOM) ? 80 : 0;

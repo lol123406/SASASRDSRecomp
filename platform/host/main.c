@@ -350,7 +350,7 @@ int main(int argc, char **argv)
     signal(SIGILL, on_crash);
     signal(SIGFPE, on_crash);
     const char *path = NULL, *wav = NULL, *mods = NULL, *portdata = NULL, *save = NULL, *cfg = NULL, *apk = NULL, *lightdir = NULL;
-    int light = -1, shiny = -1, night = 0, bloom = -1, msaa = -1, aniso = -1;
+    int light = -1, shiny = -1, night = 0, bloom = -1, msaa = -1, aniso = -1, res3d = 0;
     int audio = 1, hq_mask = -1, fps120 = -1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-v")) g_sasr_log_level = SASR_LOG_DEBUG;
@@ -366,6 +366,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-light") && i + 1 < argc) light = atoi(argv[++i]);   /* scene lighting 0-2 (F8) */
         else if (!strcmp(argv[i], "-msaa") && i + 1 < argc) msaa = atoi(argv[++i]);     /* 0, 2, 4 samples */
         else if (!strcmp(argv[i], "-aniso") && i + 1 < argc) aniso = atoi(argv[++i]);   /* 0, 2, 4, 8, 16 */
+        else if (!strcmp(argv[i], "-res3d") && i + 1 < argc) res3d = atoi(argv[++i]);   /* 3D size divisor 1, 2, 4 (VIDEO > 3D RESOLUTION) */
         else if (!strcmp(argv[i], "-bloom") && i + 1 < argc) bloom = atoi(argv[++i]);   /* glow in races, percent (VIDEO > BLOOM = 80) */
         else if (!strcmp(argv[i], "-night")) night = 1;       /* MOOD NIGHT, with -light 1 or 2 */
         else if (!strcmp(argv[i], "-shiny") && i + 1 < argc) shiny = atoi(argv[++i]);   /* shiny mode: sum of 1 racer shadows, 2 track shadows, 4 reflections, 8 filtered (F9) */
@@ -559,6 +560,7 @@ int main(int argc, char **argv)
         if (bloom >= 0) g_sasr_bloom = bloom;
         if (msaa >= 0) g_sasr_glr_msaa = msaa;
         if (aniso >= 0) g_sasr_glr_aniso = aniso;
+        if (res3d > 0) g_sasr_glr_res3d = res3d;
     }
 
     if (s_gl) {

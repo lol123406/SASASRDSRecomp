@@ -76,6 +76,13 @@ enum {
     SASR_TC_COUNT
 };
 #define SASR_CFG_TOUCH 72
+/* More video settings (ids 0..15 are full), ids SASR_CFG_VIDEO2 + n; part of the video defaults
+ * (group 0) and applied the same way (g_sasr_video_apply). */
+enum {
+    SASR_V2_RES3D,          /* 3D picture size: 0 full (the screen height), 1 half, 2 quarter (never below the DS 192 lines) */
+    SASR_V2_COUNT
+};
+#define SASR_CFG_VIDEO2 80
 #define SASR_CFG_HQ 16
 #define SASR_CFG_HQ_AVAIL 24
 #define SASR_CFG_PAD 32

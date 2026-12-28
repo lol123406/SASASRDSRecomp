@@ -6,6 +6,11 @@
   mipmaps only while AF is on), UVB program variants (`v_ub`: reads stay inside each polygon's texels, else thin lines along edges). The video setting ids are now full (16): new ones need another range.
   Turbine Loop, DS models: Thor + RG Slide keep 59.83 steps/s at 120 pictures with 4x + 16x; RG with all effects too drops to about 95 pictures/s. Shield: AF free (its GPU stops at 8x),
   MSAA 2x 56 fps, 4x 44 fps. Odin 3: full speed with 4x + 16x + all effects. User check pending. Not smoothed: menus, edges inside cut-out textures (trees, fences).
+- **3D RESOLUTION OPTION (2026-12-26, user request after the G3 tests): VIDEO SETTINGS row 3D RESOLUTION FULL / HALF / QUARTER, default full.** `video.res3d` (0-2) is the first id of a
+  second video range, **`SASR_CFG_VIDEO2` = 80** + `SASR_V2_*` (portcfg.h; ids 0-15 are full; part of video defaults/apply), Android `debug.sasr.res3d` / host `-res3d` = divisor 1/2/4.
+  gl_renderer.c: `g_sasr_glr_res3d` -> `res3d_latch()` at the latch sets `s_base_w/h` (from `s_full_h` = config lines, min 192); `draw_3d` remakes the targets when `s_h3d != s_base_h`
+  (the pending list keeps `xscale`, its width is taken at draw time). Host Turbine Loop: state hashes equal at 1/2/4, HUD/minimap unchanged. Menu checked on the S6 by touch: switches live
+  (log `GL: 3D picture WxH (half)`), saved on leaving. Race speed: G3 (cooler) full ~31 / half ~40 / quarter ~38 fps; Nexus 4 51 / 48 / 43 (both CPU-bound: game thread 19-25 ms).
 - **30 FPS OPTION (2026-12-24, user request): FRAME RATE 30 / 60 / 120 in VIDEO SETTINGS.** Races draw every second step, logic and input stay
   60 Hz (docs/FRAME_INTERPOLATION.md "30 fps"). Race state identical to 60 fps on host. Shield Turbine Loop: 12 + 2.5 ms of work per
   33 ms picture (60 fps: 11.5 of 16.7). Thor/Odin/RG: 59.83 steps/s, each picture 4 refreshes (`present_at_step`). Old settings files (`video.fps120`) are read. User check of the feel pending.
@@ -161,6 +166,15 @@
   - One decompiler warning: pcode error at 0x0206B8B4 in `func_0206b4c0` (the emitter also reports a dead end there: the code falls off at 0x0206B8B4).
 
 ## Device performance (2026-12-17; ms per frame: game-thread emulation + GL while the game waits; present+swap overlaps emulation)
+**Compatibility devices (2026-12-26, user connected 4 more; `build_android.py --install nexus4,s6,g3,v20`):** 0.3.0-beta1 universal APK installed, ROM + official.apk in games/sasr on each; all boot (logos, movie, title, menus), no crash, device.txt written. Scripted Turbine Loop race (devvis.sh recipe, `ff_easy`, hq 1, `build/turbine_input.txt`, race starts at frame 9831):
+| Device | SoC / GPU, ABI | Window, 3D | Race |
+|---|---|---|---|
+| Galaxy S6 edge+ SM-G925W8 (API 24) | Exynos 7420 / Mali-T760, arm64 | 2560x1440, 59 Hz | 59.6 fps, every frame 1 refresh; emu 10.5-11 ms |
+| LG V20 H873 (API 28) | SD 820 / Adreno 530, arm64 | 2880x1440, 3D 2560x1440 | 59.5 steps/s; emu 13-14 ms |
+| Nexus 4 (API 22) **weakest** | S4 Pro APQ8064 1.5 GHz / Adreno 320 (GLES 3.0, no AF), v7a | 1280x768 | 46 pictures/s, 51 steps/s: CPU-bound, emu 18 ms (GL 5.5 ms). Movie 53 fps |
+| LG G3 D852 (API 23) | SD 801 / Adreno 330 (GLES 3.0), v7a | 2560x1440 | ~27 pictures/s, menus ~40 fps: **thermal**: only cpu0+cpu3 online at ~1.0 GHz (of 2.46), 65-70 C, from boot; `debug.sasr.scale 4` (768 lines) changes nothing (emu 18-22 ms either way). Too slow to reach the race in 200 s; hashes equal the S6 up to 9600 |
+G3 with an active cooler on the screen (user, 2026-12-26): idle 45 C (was 56), cpu3 cap back to 2.46 GHz at start, but LG's thermal-engine still caps 1.73 GHz at ~200 s / 1.5 GHz at ~300 s (70-75 C). Race reached at 236 s; race ~31 steps/s at 1440p (GL issue+present+swap 28-31 ms = Adreno 330 at 1440p is also a limit), ~40 steps/s with `debug.sasr.scale 4` (GL 9-17 ms, 3D draw 6-7 ms). Remaining limit: the CPU stays at 960-1037 MHz with cpu1/2 hotplugged off even while uncapped: LG "grid" interactive governor (`optimal_max_freq=960000`, target_loads 85/90) never ramps because sasr-game shows ~85% of one core (it waits on the render side each frame), emu 22-24 ms. No public perf-hint API on API 23 (sustained perf mode = 24+, PerformanceHintManager = 31+). Ideas, none done: a 3D resolution setting or a GPU-based default below window height for old GPUs; cut game-thread cost (ds2d/gx, see the Shield profile).
+Open: Nexus 4 state hash differs from the S6 at frame 10800 (main word 2 only; armv7 vs arm64 or an outside touch, not checked: compare with the Shield (also v7a) on the same script). V20 run had its movie skipped at 2961 (touch on the device), so its hashes shift; race fine. Large audio underrun counts on Nexus 4/G3 follow from running below 60. Both slow devices are CPU-limited on the game thread, so the fix is game-thread cost (see the Shield profile below), not resolution.
 Menus with the UI layout (main menu, 167 polygons / 63 draws per frame): Shield 9.0–9.3 + 1.0–1.2, Thor 1.34 + 0.40, Odin 1.0 + 0.13, RG Slide 3.25 + 0.48. The table's menu column is the older dual layout.
 | Device | Logos | Menus (dual-screen 3D) | Tutorial race |
 |---|---|---|---|

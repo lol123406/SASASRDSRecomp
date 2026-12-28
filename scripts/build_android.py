@@ -36,7 +36,9 @@ ABIS = {
     'armeabi-v7a': ('android-ndk-r25c', 19),
     'arm64-v8a': ('android-ndk-r27d', 21),
 }
-DEVICES = {'shield': '051341380375210595F2', 'thor': 'a2daa9ff', 'odin': '2cace07c', 'rgslide': 'RGSLD005312080'}
+DEVICES = {'shield': '051341380375210595F2', 'thor': 'a2daa9ff', 'odin': '2cace07c', 'rgslide': 'RGSLD005312080',
+           # compatibility devices (2026-12-26): Nexus 4 + G3 are 32-bit only (armeabi-v7a)
+           'nexus4': '050692b0961acc02', 's6': '1215fcdc6b641704', 'g3': 'LGD8529d176e48', 'v20': 'LGH873b612e462'}
 ADB = TC / 'platform-tools' / 'adb.exe'
 
 

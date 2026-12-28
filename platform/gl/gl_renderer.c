@@ -492,6 +492,7 @@ static int s_pic[SASR_INTERP_MAX], s_npic, s_ipic;
 static int s_real3d = 1;                            /* s_cur3d holds a list of the game, not one in between */
 int g_sasr_glr_want120, g_sasr_glr_want30, g_sasr_glr_late;
 int g_sasr_glr_msaa, g_sasr_glr_aniso;
+int g_sasr_glr_res3d = 1;
 static int s_direct;                                /* 30 fps: the list just built is this picture's, not the next one's */
 float g_sasr_glr_display_hz;
 int sasr_glr_interp_on(void) { return g_sasr_glr_want120 && g_sasr_glr_display_hz >= 100.0f; }
@@ -524,6 +525,22 @@ static float s_crop_v0, s_crop_v1 = 1.0f;   /* movie: visible rows of the top sc
 
 /* 3D target width for a widening factor (20.12); the same rounding everywhere. */
 static int s_base_w = 768, s_base_h = 576;   /* 3D target size of a 4:3 (unwidened) frame */
+static int s_full_h = 576, s_res_div = 1;    /* s_base_h at full size (the config), and the divisor in use */
+/* VIDEO SETTINGS 3D size (g_sasr_glr_res3d), taken at the latch, before the list is built: the new
+ * size is used from the next list drawn: draw_3d remakes the targets just before drawing it, after the
+ * composite has shown the last picture, so no frame is blank. Kept to the DS 192 lines at least. */
+static void res3d_latch(void)
+{
+    int div = g_sasr_glr_res3d == 4 ? 4 : g_sasr_glr_res3d == 2 ? 2 : 1;
+    if (div == s_res_div) return;
+    int h = s_full_h / div;
+    if (h < 192) h = s_full_h < 192 ? s_full_h : 192;
+    s_res_div = div;
+    if (h == s_base_h) return;
+    s_base_h = h;
+    s_base_w = (s_base_h * 4 + 2) / 3;
+    SLOG_I("GL: 3D picture %dx%d (%s)", s_base_w, s_base_h, div == 1 ? "full" : div == 2 ? "half" : "quarter");
+}
 static int width_3d(s32 xscale) { return (int)(((s64)s_base_w * (xscale > 4096 ? xscale : 4096) + 4095) >> 12); }
 /* Widening factor for an output aspect: (W/H) / (4/3). */
 static s32 wide_factor(int W, int H) { return (s32)(4096.0 * ((double)W / (double)H) / (4.0 / 3.0)); }
@@ -1534,7 +1551,7 @@ static int decal_receivers(Decal *D, int npr, const float bx[4])
  * game is stopped (vertices, batches, UI records into s_vtx / s_batch / s_rec); draw_3d issues the
  * GL work from that while the game runs on. */
 static struct {
-    int pending, uvb /* s_ub is filled */, racers /* APK racers in it (hq_racer_draw.h) */; u32 nv, npoly; int nb, npr, want_w, bloom_at /* bloom goes before this batch, the first of the 2D over the scene; -1 = none */; u32 disp3d, clear, fog_clear; float aref;
+    int pending, uvb /* s_ub is filled */, racers /* APK racers in it (hq_racer_draw.h) */; u32 nv, npoly; int nb, npr, xscale /* widening, 20.12: the width is taken at the size in use when drawn */, bloom_at /* bloom goes before this batch, the first of the 2D over the scene; -1 = none */; u32 disp3d, clear, fog_clear; float aref;
     /* HQ track (sasr/hq_track.h): the list's SASR_GXN_TRACK native draw and its model (one
      * reference, taken here with the game stopped); its GXP_REPLACED polygons are left out. */
     SasrForestModel *hq_model; SasrGxNative hq; float hq_wmin;
@@ -1859,7 +1876,7 @@ static void build_3d(const SasrGxFrame *F)
     if (g_sasr_glr_pick && s_light.on) light_pick(s_vtx, nv);
     s_l3.pending = 1;
     s_l3.nv = nv; s_l3.npoly = F->npoly; s_l3.nb = nb; s_l3.npr = npr; s_l3.disp3d = disp3d;
-    s_l3.want_w = width_3d(F->xscale);
+    s_l3.xscale = F->xscale;
     s_l3.aref = (disp3d & 4u) ? ((float)(IO16(0x340) & 31u) + 0.5f) / 31.0f : 0.5f / 31.0f;
     s_l3.clear = fog_on ? s_l3.fog_clear : IO32(0x350);
     s_build_ms = now_ms() - t_start;
@@ -2113,8 +2130,12 @@ static void draw_3d(void)
     if (s_l3.hq_model) s_hq_idle = 0;
     else if (++s_hq_idle == 600) hqd_reset();
     u32 nv = s_l3.nv, disp3d = s_l3.disp3d;
-    int nb = s_l3.nb, want_w = s_l3.want_w;
-    if (want_w > s_w3d) alloc_3d_targets(want_w);
+    int nb = s_l3.nb, want_w = width_3d(s_l3.xscale);
+    if (s_h3d != s_base_h) {
+        /* 3D size changed (res3d_latch): at least the 16:9 width, as at start, so widening does not remake them again. */
+        int w = width_3d(wide_factor(16, 9));
+        alloc_3d_targets(want_w > w ? want_w : w);
+    } else if (want_w > s_w3d) alloc_3d_targets(want_w);
     const Target3D *shown = &s_t3d[s_cur3d];
     s_cur3d = free_target();
     Target3D *T = &s_t3d[s_cur3d];
@@ -3246,6 +3267,7 @@ void sasr_glr_latch(int out_w, int out_h)
     }
     double t0 = now_ms();
     s_npic = s_ipic = s_direct = 0;
+    res3d_latch();
     ui_layout_latch();
     memcpy(s_toon_lat, &g_io[0x380], sizeof s_toon_lat);
     /* The 3D list swapped in at this VBlank (drawn after the composite, which still shows the
@@ -3485,8 +3507,10 @@ int sasr_glr_init(const SasrGlConfig *cfg)
         s_stencil = !s_cfg.gles || (ext && strstr(ext, "GL_OES_packed_depth_stencil")) ? 1 : 2;
     }
     msaa_init();
-    s_base_h = s_cfg.lines > 0 ? s_cfg.lines : 192 * s_cfg.scale;
+    s_base_h = s_full_h = s_cfg.lines > 0 ? s_cfg.lines : 192 * s_cfg.scale;
     s_base_w = (s_base_h * 4 + 2) / 3;
+    s_res_div = 1;
+    res3d_latch();      /* the saved setting, before the targets are first made */
     SLOG_I("GL: %s / %s, 3D %dx%d (widened to the output aspect in the race)", (const char *)p_glGetString(GL_VERSION),
            (const char *)p_glGetString(GL_RENDERER), s_base_w, s_base_h);
     static const char *const a3[] = { "a_pos", "a_col", "a_uv" };

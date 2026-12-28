@@ -35,6 +35,9 @@ extern int g_sasr_glr_want30;
 /* Races: samples per pixel of the 3D picture (0 = off, 2, 4) and the most texture samples along a slanted
  * surface (0 = off, 2..16). Wishes: the renderer takes what the GPU can do, from the next list on. */
 extern int g_sasr_glr_msaa, g_sasr_glr_aniso;
+/* 3D picture size: 1 full (SasrGlConfig lines / scale), 2 half, 4 quarter; never below the DS 192 lines.
+ * A wish: the renderer takes it at the next latch and remakes the 3D targets before the next list is drawn. */
+extern int g_sasr_glr_res3d;
 extern int g_sasr_glr_late;     /* atomic: the game is behind its clock: no pictures in between until it has caught up */
 extern float g_sasr_glr_display_hz;         /* set by the platform; 0 = unknown */
 int sasr_glr_interp_on(void);               /* wanted and possible (also outside races) */

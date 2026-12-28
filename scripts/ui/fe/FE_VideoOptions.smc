@@ -8,9 +8,10 @@ base FE_Race_rules;
 const TITLE_ID = u"PORT_VIDEO_TITLE";
 const BACK_TO = u"FE_options_menu";
 const TOP_IMAGE = "Resource/SumoToolResources/texture/Topboximg_mainmenu_options";
-// Rows: [label, port setting id (SASR_VID_*), value names...]
+// Rows: [label, port setting id (SASR_VID_*, or SASR_CFG_VIDEO2 80 + n), value names...]
 const ROWS = [["RACE DETAIL", 0, "DS", "HIGH"],
               ["FRAME RATE", 13, "30 FPS", "60 FPS", "120 FPS"],
+              ["3D RESOLUTION", 80, "FULL", "HALF", "QUARTER"],
               ["MSAA", 14, "OFF", "2X", "4X"],
               ["ANISO FILTER", 15, "OFF", "2X", "4X", "8X", "16X"],
               ["LIGHTING", 6, "OFF", "LOW", "HIGH"],
@@ -27,6 +28,7 @@ const ROWS = [["RACE DETAIL", 0, "DS", "HIGH"],
               ["MAP SIZE", 5, "SMALL", "MED", "LARGE"]];
 const HELP = ["HIGH: THE WHOLE TRACK AT FULL\nDETAIL, NO POP-IN. COSTS SPEED.",
               "IN RACES. 30 FPS SAVES POWER.\n120 FPS NEEDS A 120 HZ SCREEN.",
+              "LOWER: FASTER ON SLOW DEVICES,\nSOFTER 3D PICTURE.",
               "SMOOTH EDGES IN RACES.\nCOSTS SPEED ON SLOW DEVICES.",
               "ROADS STAY CLEAR INTO THE\nDISTANCE, WITHOUT SHIMMER.",
               "COLOURED LIGHTS, BOOST FLAMES TOO.\nHIGH IS FOR FAST DEVICES ONLY.",
