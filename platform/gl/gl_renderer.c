@@ -2444,6 +2444,14 @@ static void cutout_shift(const SasrSplitFrame *sp, const int r[4], int W, int H,
         int px = cutout_inset(side, y0, y1, W, H) - (side == 0 ? r[0] : W - r[0] - r[2]);
         if (px > 0) *(side == 0 ? il : ir) = (float)px / (float)r[2];
     }
+    if (g_sasr_video_anchor_watch) {   /* debug (host -anchorwatch): the shift changes */
+        static float pl = -1.0f, pr = -1.0f;
+        if (*il != pl || *ir != pr)
+            SLOG_I("anchorwatch f%ld cutout shift left %.4f right %.4f (rows L %d..%d R %d..%d)", g_sasr_video_anchor_frame,
+                   *il, *ir, sp->anc_y0[SASR_ANCHOR_LEFT], sp->anc_y1[SASR_ANCHOR_LEFT],
+                   sp->anc_y0[SASR_ANCHOR_RIGHT], sp->anc_y1[SASR_ANCHOR_RIGHT]);
+        pl = *il; pr = *ir;
+    }
 }
 
 /* Binds the split composite of engine e (program, layers, uniforms) for a w x h rectangle; returns

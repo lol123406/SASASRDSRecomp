@@ -109,6 +109,12 @@ extern int g_sasr_video_keep_frames;
 extern int g_sasr_video_ref;
 /* Debug: set to 1 and the next OBJ grouping logs every visible OBJ of each engine (then clears). */
 extern int g_sasr_video_oam_log;
+/* Debug (host -anchorwatch): log every plain (not affine, not semi-transparent) OBJ of engine A
+ * whose anchor changes from one grouping to the next while its tile and palette stay the same: a
+ * HUD element jumping between left / centre / right; the GL renderer also logs every change of the
+ * display-cutout shift of the left / right layers. g_sasr_video_anchor_frame = frame number. */
+extern int g_sasr_video_anchor_watch;
+extern long g_sasr_video_anchor_frame;
 
 /* Split frames generalised to a "GPU layer" (V): the layer the GPU supplies at native resolution.
  *   - engine A, BG0 = 3D in normal display mode: V = the live 3D of this frame;

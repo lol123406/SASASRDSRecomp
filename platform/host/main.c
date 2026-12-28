@@ -190,6 +190,7 @@ static void on_vblank(void *user)
     if (s_state_dump_at == s_frames) sasr_state_dump("build/state_host.bin");
     { extern int g_sasr_minimap_log; static int mm_mode = -2; if (mm_mode == -2) mm_mode = g_sasr_minimap_log;
       if (mm_mode == 2) g_sasr_minimap_log = (s_oam_log_at == s_frames + 1) ? -1 : 2; }   /* -mmlog 2: dump with -oamlog */
+    g_sasr_video_anchor_frame = s_frames;
     if (s_oam_log_at == s_frames) {
         g_sasr_video_oam_log = 1;   /* engine A: logged by the anchor grouping (with groups) */
         for (int i = 0; i < 128; i++) {   /* engine B: raw, every OBJ not disabled */
@@ -411,6 +412,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-hash") && i + 1 < argc) s_hash_every = atol(argv[++i]);   /* state hash every N frames */
         else if (!strcmp(argv[i], "-statedump") && i + 1 < argc) s_state_dump_at = atol(argv[++i]);
         else if (!strcmp(argv[i], "-oamlog") && i + 1 < argc) s_oam_log_at = atol(argv[++i]);
+        else if (!strcmp(argv[i], "-anchorwatch")) g_sasr_video_anchor_watch = 1;   /* log HUD OBJs that change anchor, cutout shift changes */
         else if (!strcmp(argv[i], "-divlog") && i + 1 < argc) g_sasr_div_log = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-fixedrtc")) g_sasr_rtc_fixed = 1767268800u;                /* 2026-01-01 12:00 UTC */
         else if (!strcmp(argv[i], "-hide") && i + 1 < argc) {      /* debug: -hide E:MASK (E 0=A 1=B) */

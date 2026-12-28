@@ -62,6 +62,8 @@ typedef struct {
 int g_sasr_video_gpu3d;
 SasrEngineLayout g_sasr_video_layout[2];
 int g_sasr_video_oam_log;
+int g_sasr_video_anchor_watch;
+long g_sasr_video_anchor_frame;
 int g_sasr_video_keep_frames;
 int g_sasr_video_ref;
 
@@ -96,7 +98,10 @@ static int gpu_bank_ok(int b, u32 off)
     return off == s_gpu_woff[b];
 }
 
-enum { OF_SEMI = 1, OF_BITMAP = 2 };
+/* OF_SWEEP: a semi-transparent rotation/scaling OBJ, a passing effect (the boost speed streaks that
+ * sweep across the screen), no HUD element: it does not count in the rows of its anchored layer
+ * (anc_y0/anc_y1), which decide whether that layer must move clear of a display cutout. */
+enum { OF_SEMI = 1, OF_BITMAP = 2, OF_SWEEP = 4 };
 #define ANCHOR_SCREEN 3         /* obj_anchor value of screen-effect OBJs (not a front layer) */
 
 /* ------------------------------------------------------------------ helpers */
@@ -457,7 +462,7 @@ static int render_objs(Engine *E, int y, int allow_v)
             E->obj[x] = c15_to_c18(col) | OPAQUE | (mode == 3 ? (alpha << 18) : 0);
             E->objprio[x] = (u8)prio;
             E->objanc[x] = E->obj_anchor[i];
-            E->objflag[x] = (u8)(mode == 1 ? OF_SEMI : mode == 3 ? OF_BITMAP : 0);
+            E->objflag[x] = (u8)(mode == 1 ? (rs ? OF_SEMI | OF_SWEEP : OF_SEMI) : mode == 3 ? OF_BITMAP : 0);
         }
     }
     return vbank;
@@ -537,6 +542,22 @@ static void group_objs(Engine *E)
             const u8 *o = E->oam + i * 8;
             SLOG_I("oam e%d #%3d attr %04X %04X %04X  box %4d,%4d-%4d,%4d  group %3d (x %d..%d) anchor %d", E->e, i,
                    rd16le(o), rd16le(o + 2), rd16le(o + 4), bx0[i], by0[i], bx1[i], by1[i], r, gx0[r], gx1[r], E->obj_anchor[i]);
+        }
+    }
+    if (g_sasr_video_anchor_watch && E->e == 0) {
+        static u8 prev_anc[128], prev_ok[128];
+        static u16 prev_key[128];
+        for (int i = 0; i < 128; i++) {
+            u32 a0 = rd16le(E->oam + i * 8), a2 = rd16le(E->oam + i * 8 + 4);
+            u16 key = (u16)((a2 & 0x3FFu) | ((a2 >> 12) << 10));
+            int ok = vis[i] && !aff[i] && ((a0 >> 10) & 3u) == 0u;
+            if (ok && prev_ok[i] && prev_key[i] == key && prev_anc[i] != E->obj_anchor[i]) {
+                int r = parent[i];
+                SLOG_I("anchorwatch f%ld #%3d tile %03X pal %u box %d,%d-%d,%d anchor %u -> %u group %d (x %d..%d)",
+                       g_sasr_video_anchor_frame, i, (unsigned)(a2 & 0x3FFu), (unsigned)(a2 >> 12), bx0[i], by0[i],
+                       bx1[i], by1[i], prev_anc[i], E->obj_anchor[i], r, gx0[r], gx1[r]);
+            }
+            prev_ok[i] = (u8)ok; prev_key[i] = key; prev_anc[i] = E->obj_anchor[i];
         }
     }
     if (g_sasr_video_oam_log) g_sasr_video_oam_log = 0;
@@ -762,8 +783,12 @@ static void compose_line(Engine *E, int y, int vl)
                 int an = (anchored && top == 4) ? E->objanc[x] : SASR_ANCHOR_CENTER;
                 E->front[an][y * 256 + x] = c18_to_rgb8(c) | ((a * 255u / 16u) << 24);
                 E->used |= 1u << an;
-                if (y < E->anc_y0[an]) E->anc_y0[an] = (s16)y;
-                if (y >= E->anc_y1[an]) E->anc_y1[an] = (s16)(y + 1);
+                /* Boost streaks reaching a cutout's rows moved the whole layer with POS / LAP
+                 * (or the item slot) in and out every few frames while boosting (Galaxy A25). */
+                if (!(top == 4 && (E->objflag[x] & OF_SWEEP))) {
+                    if (y < E->anc_y0[an]) E->anc_y0[an] = (s16)y;
+                    if (y >= E->anc_y1[an]) E->anc_y1[an] = (s16)(y + 1);
+                }
                 back[x] = c18_to_rgb8(col[2]) | ((t2 >> id[2]) & 1u ? 0xFF000000u : 0u);
                 E->line_c18[x] = c;
                 continue;
