@@ -120,6 +120,7 @@ add_library(sasr_runtime STATIC
   runtime/src/hle/track_sounds.c
   runtime/src/hle/heap.c
   runtime/src/hle/fe_natives.c
+  runtime/src/hle/rival_pool.c
   runtime/src/hle/analog.c
   runtime/src/hle/cheats.c
   runtime/src/touchpad.c

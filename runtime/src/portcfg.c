@@ -16,6 +16,7 @@ _Static_assert(SASR_CFG_HQ_AVAIL + SASR_HQ_COUNT <= SASR_CFG_PAD, "APK availabil
 _Static_assert(SASR_CFG_PAD + SASR_PAD_COUNT <= SASR_CFG_ANALOG, "controller map ids run into the analog controls");
 _Static_assert(SASR_CFG_ANALOG + SASR_AN_COUNT <= SASR_CFG_TOUCH, "analog control ids run into the touch controls");
 _Static_assert(SASR_CFG_TOUCH + SASR_TC_COUNT <= SASR_CFG_VIDEO2, "touch control ids run into the second video range");
+_Static_assert(SASR_CFG_VIDEO2 + SASR_V2_COUNT <= SASR_CFG_GAME, "second video range runs into the gameplay options");
 
 static const struct { const char *key; int count, def; } k_vid[SASR_VID_COUNT] = {
     [SASR_VID_FIDELITY]   = { "video.fidelity",   2, 0 },
@@ -88,6 +89,12 @@ static const struct { const char *key; int count, def; } k_v2[SASR_V2_COUNT] = {
 };
 static int s_v2[SASR_V2_COUNT] = { 0 };
 
+/* Gameplay options (SASR_CFG_GAME) */
+static const struct { const char *key; int count, def; } k_gm[SASR_GM_COUNT] = {
+    [SASR_GM_RIVALS] = { "game.rival_pool", 2, 0 },
+};
+static int s_gm[SASR_GM_COUNT] = { 0 };
+
 /* Defaults until sasr_portcfg_load (headless tools may never call it). */
 static int s_vid[SASR_VID_COUNT] = { 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0 };
 static u8 s_pad[SASR_PAD_COUNT];
@@ -151,6 +158,8 @@ static void parse_line(char *line)
         if (!strcmp(k, k_an[i].key)) { s_an[i] = clampv(atoi(v), k_an[i].count); return; }
     for (int i = 0; i < SASR_TC_COUNT; i++)
         if (!strcmp(k, k_tc[i].key)) { s_tc[i] = clampv(atoi(v), k_tc[i].count); return; }
+    for (int i = 0; i < SASR_GM_COUNT; i++)
+        if (!strcmp(k, k_gm[i].key)) { s_gm[i] = clampv(atoi(v), k_gm[i].count); return; }
     for (int i = 0; i < SASR_PAD_COUNT; i++)
         if (!strcmp(k, k_pad_key[i])) {
             for (int a = 0; a < SASR_ACT_COUNT; a++)
@@ -166,6 +175,7 @@ void sasr_portcfg_load(const char *path)
     for (int i = 0; i < SASR_HQ_COUNT; i++) s_hq[i] = 1;
     for (int i = 0; i < SASR_AN_COUNT; i++) s_an[i] = k_an[i].def;
     for (int i = 0; i < SASR_TC_COUNT; i++) s_tc[i] = k_tc[i].def;
+    for (int i = 0; i < SASR_GM_COUNT; i++) s_gm[i] = k_gm[i].def;
     memcpy(s_pad, k_pad_def, sizeof s_pad);
     s_pad_init = 1;
     s_path[0] = 0;
@@ -204,6 +214,8 @@ int sasr_portcfg_save(void)
     for (int i = 0; i < SASR_AN_COUNT; i++) fprintf(f, "%s = %d\n", k_an[i].key, s_an[i]);
     fprintf(f, "# on-screen touch controls in races: enabled 0-1, size 0 small 1 medium 2 large\n");
     for (int i = 0; i < SASR_TC_COUNT; i++) fprintf(f, "%s = %d\n", k_tc[i].key, s_tc[i]);
+    fprintf(f, "# gameplay: rival_pool 0 any racer (DS), 1 AI opponents from the racers you own\n");
+    for (int i = 0; i < SASR_GM_COUNT; i++) fprintf(f, "%s = %d\n", k_gm[i].key, s_gm[i]);
     int ok = fclose(f) == 0;
     remove(s_path);   /* Windows rename does not replace */
     if (ok) ok = rename(tmp, s_path) == 0;
@@ -217,6 +229,7 @@ int sasr_portcfg_count(int id)
     if (id >= SASR_CFG_VIDEO2 && id < SASR_CFG_VIDEO2 + SASR_V2_COUNT) return k_v2[id - SASR_CFG_VIDEO2].count;
     if (id >= SASR_CFG_ANALOG && id < SASR_CFG_ANALOG + SASR_AN_COUNT) return k_an[id - SASR_CFG_ANALOG].count;
     if (id >= SASR_CFG_TOUCH && id < SASR_CFG_TOUCH + SASR_TC_COUNT) return k_tc[id - SASR_CFG_TOUCH].count;
+    if (id >= SASR_CFG_GAME && id < SASR_CFG_GAME + SASR_GM_COUNT) return k_gm[id - SASR_CFG_GAME].count;
     if (id >= SASR_CFG_HQ && id < SASR_CFG_HQ + SASR_HQ_COUNT) return 2;
     if (id >= SASR_CFG_HQ_AVAIL && id < SASR_CFG_HQ_AVAIL + SASR_HQ_COUNT) return 2;
     if (id >= SASR_CFG_PAD && id < SASR_CFG_PAD + SASR_PAD_COUNT) return SASR_ACT_COUNT;
@@ -231,6 +244,7 @@ int sasr_portcfg_get(int id)
     if (id >= SASR_CFG_VIDEO2 && id < SASR_CFG_VIDEO2 + SASR_V2_COUNT) return s_v2[id - SASR_CFG_VIDEO2];
     if (id >= SASR_CFG_ANALOG && id < SASR_CFG_ANALOG + SASR_AN_COUNT) return s_an[id - SASR_CFG_ANALOG];
     if (id >= SASR_CFG_TOUCH && id < SASR_CFG_TOUCH + SASR_TC_COUNT) return s_tc[id - SASR_CFG_TOUCH];
+    if (id >= SASR_CFG_GAME && id < SASR_CFG_GAME + SASR_GM_COUNT) return s_gm[id - SASR_CFG_GAME];
     if (id >= SASR_CFG_HQ && id < SASR_CFG_HQ + SASR_HQ_COUNT) return s_hq[id - SASR_CFG_HQ];
     if (id >= SASR_CFG_HQ_AVAIL && id < SASR_CFG_HQ_AVAIL + SASR_HQ_COUNT) return sasr_hq_available(id - SASR_CFG_HQ_AVAIL);
     if (id >= SASR_CFG_PAD && id < SASR_CFG_PAD + SASR_PAD_COUNT) return s_pad[id - SASR_CFG_PAD];
@@ -254,6 +268,8 @@ int sasr_portcfg_set(int id, int value)
         return s_an[id - SASR_CFG_ANALOG] = clampv(value, k_an[id - SASR_CFG_ANALOG].count);
     if (id >= SASR_CFG_TOUCH && id < SASR_CFG_TOUCH + SASR_TC_COUNT)
         return s_tc[id - SASR_CFG_TOUCH] = clampv(value, k_tc[id - SASR_CFG_TOUCH].count);
+    if (id >= SASR_CFG_GAME && id < SASR_CFG_GAME + SASR_GM_COUNT)
+        return s_gm[id - SASR_CFG_GAME] = clampv(value, k_gm[id - SASR_CFG_GAME].count);
     if (id >= SASR_CFG_HQ && id < SASR_CFG_HQ + SASR_HQ_COUNT) {
         /* Picked up by the users (snd_music.c checks every driver interval). */
         return s_hq[id - SASR_CFG_HQ] = clampv(value, 2);

@@ -186,7 +186,7 @@ SIFF_TEXT = {
     },
     'MenuScreen': {
         '0xa129793f': 'EXTRAS',                                       # was NINTENDO WFC (main menu)
-        '0x16f504b6': 'NEW MODES AND FEATURES - COMING SOON',
+        '0x16f504b6': 'GAMEPLAY OPTIONS AND NEW MODES',
         '0xc7b833ff': 'RULES, CONTROLS, VIDEO AND AUDIO SETTINGS',
     },
     # Screen headers are looked up in the persistent background scene's table

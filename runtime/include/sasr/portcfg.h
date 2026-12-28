@@ -83,6 +83,12 @@ enum {
     SASR_V2_COUNT
 };
 #define SASR_CFG_VIDEO2 80
+/* Gameplay options (EXTRAS screen), ids SASR_CFG_GAME + n; no defaults group (kept by every reset). */
+enum {
+    SASR_GM_RIVALS,         /* AI opponents: 0 any racer (DS), 1 racers the save owns first (runtime/src/hle/rival_pool.c) */
+    SASR_GM_COUNT
+};
+#define SASR_CFG_GAME 88
 #define SASR_CFG_HQ 16
 #define SASR_CFG_HQ_AVAIL 24
 #define SASR_CFG_PAD 32

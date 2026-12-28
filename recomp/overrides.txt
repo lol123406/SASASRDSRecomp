@@ -35,6 +35,9 @@
 # --- Front-end script natives (runtime/src/hle/fe_natives.c): library 12 = port settings
 #     (sasr/portcfg.h) for the menu scripts; libraries 0..11 go to the original dispatcher.
 0x02054450  hle_fe_native           # FE VM native dispatcher (vm, call record)
+# --- Rival pool (runtime/src/hle/rival_pool.c): AI opponents from the owned racers when the
+#     player turns it on (EXTRAS); off = the original pick.
+0x0204D02C  hle_race_add_ai         # script native 8:7 Race_AddAIRacer
 # --- Track expansion packs (runtime/src/hle/track_registry.c, sasr/track_registry.h): extra registry
 #     entries from /Expansions/<name>.trk; the game's own registration runs unchanged.
 0x02033E9C  hle_track_mgr_ctor          # STTrackManager ctor (registers the 24 tracks + 3 arenas)

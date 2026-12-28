@@ -1,6 +1,6 @@
-// EXTRAS screen (replaces NINTENDO WFC on the main menu, whose online service is gone): a
-// placeholder for the port's own modes and features. Add rows here (see optlist.smh); Back
-// returns to the main menu. Build: scripts/ui/build_fe.py.
+// EXTRAS screen (replaces NINTENDO WFC on the main menu, whose online service is gone): the port's
+// own modes and gameplay options (script native library 12, sasr/portcfg.h SASR_CFG_GAME), saved on
+// leaving. Add rows here (see optlist.smh); Back returns to the main menu. Build: scripts/ui/build_fe.py.
 module FE_Extras;
 base FE_Race_rules;
 #include "optlist.smh"
@@ -8,20 +8,45 @@ base FE_Race_rules;
 const TITLE_ID = u"PORT_EXTRAS_TITLE";
 const BACK_TO = u"FE_main_menu";
 const TOP_IMAGE = "Resource/SumoToolResources/texture/Topboximg_mainmenu_solo_missions";
-const ROWS = ["COMING SOON"];
-const HELP = ["THIS SPACE IS SAVED FOR NEW\nMODES AND FEATURES."];
+// Rows: [label, port setting id (SASR_CFG_GAME 88 + n), value names...]
+const ROWS = [["RIVALS", 88, "ALL", "OWNED"]];
+const HELP = ["OWNED: AI RIVALS ARE RACERS YOU\nHAVE, NEW ONES JOIN AS YOU BUY."];
+
+var row;
 
 func row_count() { return len(ROWS); }
-func row_label(r) { return ROWS[r]; }
-func row_value(r) { return ""; }
+func row_label(r) { return ROWS[r][0]; }
 func row_help(r) { return HELP[r]; }
-func row_pos(r) { return 0; }
-func row_max(r) { return 0; }
-func row_change(r, d) { return 0; }
-func row_confirm(r) { }
-func on_leave() { return 1; }
+func row_max(r) { return len(ROWS[r]) - 2; }
+func row_pos(r) {
+    v = Port_Get(ROWS[r][1]);
+    if (v < 0) { return 0; }
+    return v;
+}
+func row_value(r) {
+    row = ROWS[r];
+    v = row_pos(r);
+    if (v + 2 >= len(row)) { return "?"; }
+    return row[v + 2];
+}
+func row_change(r, d) {
+    v = row_pos(r) + d;
+    if (v < 0 || v >= row_max(r)) { return 0; }
+    Port_Set(ROWS[r][1], v);
+    return 1;
+}
+func row_confirm(r) {
+    if (!row_change(r, 1)) { row_change(r, 1 - row_max(r)); }   // A cycles
+    Sfx_Play(u"Move");
+    draw_sel();
+}
+func on_leave() {
+    Port_Save();
+    return 1;
+}
 
 func Exit() {
+    Port_Save();
     free_buffers();
 }
 
